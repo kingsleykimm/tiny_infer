@@ -8,7 +8,7 @@
 #include <unordered_map>
 
 #include "model.h"
-#include "cuda_common.h"
+#include "../utils/cuda_common.h"
 
 
 enum GGML_type {
@@ -82,7 +82,7 @@ std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
         int ndim;
         std::array<int, 5> shape; // max dimension is 5
         TensorDType tensor_dtype;
-        printf("name_len: %d \n", name_len);
+        // printf("name_len: %d \n", name_len);
         name.resize(name_len);
         shape.fill(0);
         file_stream.read(&name[0], name_len);
@@ -112,7 +112,7 @@ std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
         std::streamoff aligned_pos = ((current_pos + GGML_MEM_ALIGN - 1) / GGML_MEM_ALIGN) * GGML_MEM_ALIGN; // ceiling divsion
         file_stream.seekg(aligned_pos);
         size_t tensor_size = weight.nbytes();
-        printf("weight name: %s, ndim: %d, tensor_size: %zu shape: %s \n", name.c_str(), ndim, tensor_size, weight.shape_to_string().c_str());
+        // printf("weight name: %s, ndim: %d, tensor_size: %zu shape: %s \n", name.c_str(), ndim, tensor_size, weight.shape_to_string().c_str());
         std::byte* check_ptr = (std::byte *) malloc(tensor_size);
         if (check_ptr == nullptr) {
             // error

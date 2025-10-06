@@ -132,12 +132,10 @@ else()
     set(CUDNN_LIBRARIES "")
 endif()
 
+file(GLOB_RECURSE QWEN2C_SOURCES qwen2c/*.cu qwen2c/*.cpp)
+
 # Qwen2c library sources
-set(QWEN2C_SOURCES
-    qwen2c/dtype.cpp
-    qwen2c/model.cpp
-    qwen2c/dataloader.cpp
-)
+set(QWEN2C_SOURCES ${QWEN2C_SOURCES})
 
 # Create object library for qwen2c sources
 add_library(qwen2c_objs OBJECT ${QWEN2C_SOURCES})

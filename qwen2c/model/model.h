@@ -7,7 +7,7 @@
 #include <vector>
 #include <memory>
 
-#include "tensor.h"
+#include "../utils/tensor.h"
 
 class Weight {
     public :

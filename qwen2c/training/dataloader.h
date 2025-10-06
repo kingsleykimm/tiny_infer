@@ -4,7 +4,7 @@
 #include <fstream>
 #include <random>
 #include <vector>
-#include "tensor.h"
+#include "../utils/tensor.h"
 
 class DataLoader {
     public :

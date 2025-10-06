@@ -1,4 +1,4 @@
-#include "../qwen2c/model.h"
+#include "../qwen2c/model/model.h"
 
 void test_model_loader() {
 

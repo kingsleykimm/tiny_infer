@@ -4,7 +4,7 @@
 // utilities for cuda / cpu dtypes
 
 
-
+#include "cuda_common.h"
 #include <cstddef>
 #include <string>
 enum class TensorDType : int {

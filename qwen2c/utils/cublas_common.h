@@ -31,6 +31,11 @@ static const char *_cudaGetErrorEnum(cublasStatus_t error)
 
         case CUBLAS_STATUS_INTERNAL_ERROR:
             return "CUBLAS_STATUS_INTERNAL_ERROR";
+        
+        case CUBLAS_STATUS_NOT_SUPPORTED:
+            return "CUBLAS_STATUS_NOT_SUPPORTED";
+        case CUBLAS_STATUS_LICENSE_ERROR:
+            return "CUBLAS_STATUS_LICENSE_ERROR";
     }
 
     return "<unknown>";
@@ -44,11 +49,11 @@ static const char *_cudaGetErrorEnum(cublasStatus_t error)
 #define CUBLAS_P CUDA_R_16BF
 #endif
 
-size_t workspaceSize = 4 * 1024 * 1024; // for UVA servers
+extern size_t workspaceSize; // for UVA servers
 // size_t workSpaceSize = 32 * 1024 * 1024; // for hopper
-void * workspace = NULL;
+extern void * workspace;
 
-cublasLtHandle_t handle;
+// cublasLtHandle_t handle;
 inline void CUBLAS_CHECK_(cublasStatus_t status, const char * file, int line) {
     if (status != CUBLAS_STATUS_SUCCESS) {
         printf("CUBLAS error at file %s:%d, %s", file, line, _cudaGetErrorEnum(status));

@@ -1,6 +1,7 @@
 #ifndef QWEN2C_CUDA_COMMON_H
 #define QWEN2C_CUDA_COMMON_H
 
+#include <stdio.h>
 #include <cstdlib>
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>

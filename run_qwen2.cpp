@@ -1,6 +1,6 @@
 #include <stdio.h>
 
-#include "qwen2c/model.h"
+#include "qwen2c/model/model.h"
 int main(int argc, const char ** argv) {
     printf("Beginning inference testing");
     std::string model_path = (std::string) argv[0];
