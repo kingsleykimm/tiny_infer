@@ -1,0 +1,62 @@
+// ideas borrowed from llm.c
+#ifndef QWEN2C_CUBLAS_COMMON_H
+#define QWEN2C_CUBLAS_COMMON_H
+#include <stdlib.h>
+#include <stdio.h>
+#include <cublasLt.h>
+static const char *_cudaGetErrorEnum(cublasStatus_t error)
+{
+    switch (error)
+    {
+        case CUBLAS_STATUS_SUCCESS:
+            return "CUBLAS_STATUS_SUCCESS";
+
+        case CUBLAS_STATUS_NOT_INITIALIZED:
+            return "CUBLAS_STATUS_NOT_INITIALIZED";
+
+        case CUBLAS_STATUS_ALLOC_FAILED:
+            return "CUBLAS_STATUS_ALLOC_FAILED";
+
+        case CUBLAS_STATUS_INVALID_VALUE:
+            return "CUBLAS_STATUS_INVALID_VALUE";
+
+        case CUBLAS_STATUS_ARCH_MISMATCH:
+            return "CUBLAS_STATUS_ARCH_MISMATCH";
+
+        case CUBLAS_STATUS_MAPPING_ERROR:
+            return "CUBLAS_STATUS_MAPPING_ERROR";
+
+        case CUBLAS_STATUS_EXECUTION_FAILED:
+            return "CUBLAS_STATUS_EXECUTION_FAILED";
+
+        case CUBLAS_STATUS_INTERNAL_ERROR:
+            return "CUBLAS_STATUS_INTERNAL_ERROR";
+    }
+
+    return "<unknown>";
+}
+
+#if defined(ENABLE_FP32) 
+#define CUBLAS_P CUDA_R_32F
+#elif defined(ENABLE_FP16)
+#define CUBLAS_P CUDA_R_16F
+#else
+#define CUBLAS_P CUDA_R_16BF
+#endif
+
+size_t workspaceSize = 4 * 1024 * 1024; // for UVA servers
+// size_t workSpaceSize = 32 * 1024 * 1024; // for hopper
+void * workspace = NULL;
+
+cublasLtHandle_t handle;
+inline void CUBLAS_CHECK_(cublasStatus_t status, const char * file, int line) {
+    if (status != CUBLAS_STATUS_SUCCESS) {
+        printf("CUBLAS error at file %s:%d, %s", file, line, _cudaGetErrorEnum(status));
+        exit(EXIT_FAILURE);
+    }
+}
+
+#define CUBLAS_CHECK(status) CUBLAS_CHECK_(status, __FILE__, __LINE__);
+
+#endif  // QWEN2C_CUBLAS_COMMON_H
+

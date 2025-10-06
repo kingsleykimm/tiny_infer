@@ -1,5 +1,9 @@
+# makefile is largely adopted from the llm.c makefile, will augment with ggml
+
 CC ?= clang
+CXX ?= clang++
 CFLAGS = -Ofast -Wno-unused-result -Wno-ignored-pragmas -Wno-unknown-attributes
+CXXFLAGS = $(CFLAGS) -std=c++17
 LDFLAGS =
 LDLIBS = -lm
 INCLUDES =
@@ -27,6 +31,12 @@ USE_CUDNN ?= 0
 
 # We will place .o files in the `build` directory (create it if it doesn't exist)
 BUILD_DIR = build
+TEST_DIR = test
+QWEN2C_DIR = qwen2c
+TEST_SOURCES = $(wildcard $(TEST_DIR)/*.cpp)
+TEST_BINS = $(patsubst $(TEST_DIR)/%.cpp,$(BUILD_DIR)/%,$(TEST_SOURCES))
+QWEN2C_SOURCES = $(filter %.cpp,$(wildcard $(QWEN2C_DIR)/*.cpp))
+QWEN2C_OBJECTS = $(patsubst $(QWEN2C_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(QWEN2C_SOURCES))
 ifeq ($(OS), Windows_NT)
   $(shell if not exist $(BUILD_DIR) mkdir $(BUILD_DIR))
   REMOVE_BUILD_OBJECT_FILES := del $(BUILD_DIR)\*.obj
@@ -81,6 +91,7 @@ ifneq ($(OS), Windows_NT)
   $(foreach flag,$(CFLAGS_COND),$(eval $(call check_and_add_flag,$(flag))))
 else
   CFLAGS :=
+  CXXFLAGS :=
   REMOVE_FILES = del *.exe,*.obj,*.lib,*.exp,*.pdb && del
   SHELL_UNAME := Windows
   ifneq ($(shell where nvcc 2> nul),"")
@@ -89,8 +100,10 @@ else
     NVCC :=
   endif
   CC := cl
+  CXX := cl
   CFLAGS = /Idev /Zi /nologo /W4 /WX- /diagnostics:column /sdl /O2 /Oi /Ot /GL /D _DEBUG /D _CONSOLE /D _UNICODE /D UNICODE /Gm- /EHsc /MD /GS /Gy /fp:fast /Zc:wchar_t /Zc:forScope /Zc:inline /permissive- \
    /external:W3 /Gd /TP /wd4996 /Fd$@.pdb /FC /openmp:llvm
+  CXXFLAGS = $(CFLAGS)
   LDFLAGS :=
   LDLIBS :=
   INCLUDES :=
@@ -111,6 +124,7 @@ endif
 # By default, we look for it in HOME/cudnn-frontend/include and ./cudnn-frontend/include
 # Refer to the README for cuDNN install instructions
 ifeq ($(USE_CUDNN), 1)
+  $(module load cudnn) # UVA gpu server specific
   ifeq ($(SHELL_UNAME), Linux)
     ifeq ($(shell [ -d $(HOME)/cudnn-frontend/include ] && echo "exists"), exists)
       $(info ✓ cuDNN found, will run with flash-attention)
@@ -244,47 +258,91 @@ else
 endif
 
 # PHONY means these targets will always be executed
-.PHONY: all train_gpt2 test_gpt2 train_gpt2cu test_gpt2cu train_gpt2fp32cu test_gpt2fp32cu profile_gpt2cu
+.PHONY: all tests compile_commands clean_intellisense
 
-# Add targets
-TARGETS = train_gpt2 test_gpt2
+# Previous project-specific targets (train_gpt2*, CUDA variants) commented out for now
+# TARGETS = train_gpt2 test_gpt2
+# ifneq ($(TEST_BINS),)
+# TARGETS += tests
+# endif
 
-# Conditional inclusion of CUDA targets
+# ifeq ($(NVCC),)
+#     $(info ✗ nvcc not found, skipping GPU/CUDA builds)
+# else
+#     $(info ✓ nvcc found, including GPU/CUDA support)
+#     TARGETS += train_gpt2cu test_gpt2cu train_gpt2fp32cu test_gpt2fp32cu $(NVCC_CUDNN)
+# endif
+
+TARGETS = tests
+
 ifeq ($(NVCC),)
-    $(info ✗ nvcc not found, skipping GPU/CUDA builds)
+  $(error ✗ nvcc not found, required to build sources in $(TEST_DIR) with nvcc)
 else
-    $(info ✓ nvcc found, including GPU/CUDA support)
-    TARGETS += train_gpt2cu test_gpt2cu train_gpt2fp32cu test_gpt2fp32cu $(NVCC_CUDNN)
+  $(info ✓ nvcc found, tests will be built with nvcc)
 endif
 
 $(info ---------------------------------------------)
 
 all: $(TARGETS)
 
-train_gpt2: train_gpt2.c
-	$(CC) $(CFLAGS) $(INCLUDES) $(LDFLAGS) $^ $(LDLIBS) $(OUTPUT_FILE)
+tests: $(TEST_BINS)
 
-test_gpt2: test_gpt2.c
-	$(CC) $(CFLAGS) $(INCLUDES) $(LDFLAGS) $^ $(LDLIBS) $(OUTPUT_FILE)
+$(BUILD_DIR)/%.o: $(QWEN2C_DIR)/%.cpp
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
 
-$(NVCC_CUDNN): llmc/cudnn_att.cpp
-	$(NVCC) -c $(NVCC_FLAGS) $(PFLAGS) $^ $(NVCC_INCLUDES) -o $@
+$(BUILD_DIR)/%: $(TEST_DIR)/%.cpp $(QWEN2C_OBJECTS)
+	$(NVCC) $(NVCC_FLAGS) $(PFLAGS) $(INCLUDES) $(NVCC_INCLUDES) $(LDFLAGS) $(NVCC_LDFLAGS) $^ $(CUDA_OUTPUT_FILE) $(LDLIBS) $(NVCC_LDLIBS)
 
-train_gpt2cu: train_gpt2.cu $(NVCC_CUDNN)
-	$(NVCC) $(NVCC_FLAGS) $(PFLAGS) $^ $(NVCC_LDFLAGS) $(NVCC_INCLUDES) $(NVCC_LDLIBS) $(CUDA_OUTPUT_FILE)
+# train_gpt2: train_gpt2.c
+# 	$(CC) $(CFLAGS) $(INCLUDES) $(LDFLAGS) $^ $(LDLIBS) $(OUTPUT_FILE)
 
-train_gpt2fp32cu: train_gpt2_fp32.cu
-	$(NVCC) $(NVCC_FLAGS) $^ $(NVCC_LDFLAGS) $(NVCC_INCLUDES) $(NVCC_LDLIBS) $(CUDA_OUTPUT_FILE)
+# test_gpt2: test_gpt2.c
+# 	$(CC) $(CFLAGS) $(INCLUDES) $(LDFLAGS) $^ $(LDLIBS) $(OUTPUT_FILE)
 
-test_gpt2cu: test_gpt2.cu $(NVCC_CUDNN)
-	$(NVCC) $(NVCC_FLAGS) $(PFLAGS) $^ $(NVCC_LDFLAGS) $(NVCC_INCLUDES) $(NVCC_LDLIBS) $(CUDA_OUTPUT_FILE)
+# $(NVCC_CUDNN): llmc/cudnn_att.cpp
+# 	$(NVCC) -c $(NVCC_FLAGS) $(PFLAGS) $^ $(NVCC_INCLUDES) -o $@
 
-test_gpt2fp32cu: test_gpt2_fp32.cu
-	$(NVCC) $(NVCC_FLAGS) $^ $(NVCC_LDFLAGS) $(NVCC_INCLUDES) $(NVCC_LDLIBS) $(CUDA_OUTPUT_FILE)
+# train_gpt2cu: train_gpt2.cu $(NVCC_CUDNN)
+# 	$(NVCC) $(NVCC_FLAGS) $(PFLAGS) $^ $(NVCC_LDFLAGS) $(NVCC_INCLUDES) $(NVCC_LDLIBS) $(CUDA_OUTPUT_FILE)
 
-profile_gpt2cu: profile_gpt2.cu $(NVCC_CUDNN)
-	$(NVCC) $(NVCC_FLAGS) $(PFLAGS) -lineinfo $^ $(NVCC_LDFLAGS) $(NVCC_INCLUDES) $(NVCC_LDLIBS)  $(CUDA_OUTPUT_FILE)
+# train_gpt2fp32cu: train_gpt2_fp32.cu
+# 	$(NVCC) $(NVCC_FLAGS) $^ $(NVCC_LDFLAGS) $(NVCC_INCLUDES) $(NVCC_LDLIBS) $(CUDA_OUTPUT_FILE)
+# format is NVCC = nvcc (platform specific), then the NVCC_FLAG, $^ is the input file
+
+# test_gpt2cu: test_gpt2.cu $(NVCC_CUDNN)
+# 	$(NVCC) $(NVCC_FLAGS) $(PFLAGS) $^ $(NVCC_LDFLAGS) $(NVCC_INCLUDES) $(NVCC_LDLIBS) $(CUDA_OUTPUT_FILE)
+
+# test_gpt2fp32cu: test_gpt2_fp32.cu
+# 	$(NVCC) $(NVCC_FLAGS) $^ $(NVCC_LDFLAGS) $(NVCC_INCLUDES) $(NVCC_LDLIBS) $(CUDA_OUTPUT_FILE)
+
+# profile_gpt2cu: profile_gpt2.cu $(NVCC_CUDNN)
+# 	$(NVCC) $(NVCC_FLAGS) $(PFLAGS) -lineinfo $^ $(NVCC_LDFLAGS) $(NVCC_INCLUDES) $(NVCC_LDLIBS)  $(CUDA_OUTPUT_FILE)
 
 clean:
-	$(REMOVE_FILES) $(TARGETS)
+	$(REMOVE_FILES) $(TEST_BINS)
 	$(REMOVE_BUILD_OBJECT_FILES)
+
+# Generate compile_commands.json for CUDA-aware IntelliSense
+# Requires: bear (apt install bear) OR cmake
+# See INTELLISENSE_SETUP.md for full documentation
+compile_commands:
+	@echo "Generating compile_commands.json for CUDA IntelliSense..."
+	@./generate_compile_commands.sh
+	@echo "Done! Restart your IDE to pick up changes."
+
+# Alternative: Use Bear to intercept make commands (if bear is installed)
+compile_commands_bear:
+	@if command -v bear >/dev/null 2>&1; then \
+		echo "Using Bear to generate compile_commands.json..."; \
+		bear -- $(MAKE) clean && bear -- $(MAKE) tests; \
+		echo "Done! Restart your IDE to pick up changes."; \
+	else \
+		echo "Error: bear not found. Install with: sudo apt install bear"; \
+		echo "Or use: make compile_commands (uses universal script)"; \
+		exit 1; \
+	fi
+
+clean_intellisense:
+	$(REMOVE_FILES) compile_commands.json
+	rm -rf build_cmake
+	rm -rf ~/.cache/clangd

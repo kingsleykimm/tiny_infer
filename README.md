@@ -1,2 +1,39 @@
 # qwen2.c
 CUDA/c++ implementation of Qwen2
+
+## Motivation
+
+I started this project after learning how to write CUDA kernels - I wanted to get more familiarity with completing a C++/CUDA project end to end, and what better than to try to implement an open-sourced LLM? I decided to initially begin with an inference only setting and using ggml settings. Training would require implementing backward kernels + using a lot more VRAM than I had available.
+
+## 🎯 CUDA-Aware IntelliSense Setup
+
+This project includes full CUDA-aware IntelliSense support via `compile_commands.json` and clangd!
+
+### Quick Start (3 steps)
+```bash
+# 1. Generate compile_commands.json
+make compile_commands
+
+# 2. Install clangd extension in Cursor/VS Code
+
+# 3. Restart your IDE
+```
+
+**Benefits:**
+- ✅ Accurate autocomplete for CUDA functions (`cudaMalloc`, `cudaMemcpy`, etc.)
+- ✅ Go-to-definition works for `cuda_runtime.h` and device code
+- ✅ Hover documentation for CUDA APIs
+- ✅ Error checking with exact build flags
+- ✅ No manual configuration of include paths needed
+
+**Documentation:**
+- **Quick Start**: See [`INTELLISENSE_QUICKSTART.md`](INTELLISENSE_QUICKSTART.md) (5 min read)
+- **Full Guide**: See [`INTELLISENSE_SETUP.md`](INTELLISENSE_SETUP.md) (complete troubleshooting)
+
+**Keep IntelliSense Fresh:**
+```bash
+# Re-run whenever you change build flags or add files
+make compile_commands
+```
+
+---

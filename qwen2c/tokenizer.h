@@ -1,0 +1,4 @@
+#ifndef QWEN2C_TOKENIZER_H
+#define QWEN2C_TOKENIZER_H
+
+#endif  // QWEN2C_TOKENIZER_H

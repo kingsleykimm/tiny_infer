@@ -6,3 +6,14 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .venv/
+
+# Build artifacts
+build/
+build_cmake/
+*.o
+*.obj
+
+# IntelliSense
+compile_commands.json
+.clangd*
+.cache*
