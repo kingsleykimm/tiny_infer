@@ -46,15 +46,13 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
         cublasLtMatmulDescCreate(&matmulDesc, CUBLAS_COMPUTE_16F, CUDA_R_16F));
   }
   // TODO: Handle more cases here
-  cublasOperation_t no_transpose = CUBLAS_OP_N;
-  cublasOperation_t transpose = CUBLAS_OP_T;
-
+  // cublasOperation_t no_transpose = CUBLAS_OP_N;
+  // cublasOperation_t transpose = CUBLAS_OP_T;
+  cublasOperation_t op_n = CUBLAS_OP_N;
   CUBLAS_CHECK(cublasLtMatmulDescSetAttribute(
-      matmulDesc, CUBLASLT_MATMUL_DESC_TRANSA,
-      transA ? &no_transpose : &transpose, sizeof(transpose)));
+      matmulDesc, CUBLASLT_MATMUL_DESC_TRANSA, &op_n, sizeof(op_n)));
   CUBLAS_CHECK(cublasLtMatmulDescSetAttribute(
-      matmulDesc, CUBLASLT_MATMUL_DESC_TRANSB,
-      transB ? &no_transpose : &transpose, sizeof(transpose)));
+      matmulDesc, CUBLASLT_MATMUL_DESC_TRANSB, &op_n, sizeof(op_n)));
 
   if (bias != nullptr) {
     cublasLtEpilogue_t epilogue = CUBLASLT_EPILOGUE_BIAS;
@@ -63,7 +61,7 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
                                                 &epilogue, sizeof(epilogue)));
 
     CUBLAS_CHECK(cublasLtMatmulDescSetAttribute(
-        matmulDesc, CUBLASLT_MATMUL_DESC_BIAS_POINTER, bias, sizeof(*bias)));
+        matmulDesc, CUBLASLT_MATMUL_DESC_BIAS_POINTER, bias, sizeof(void *)));
   }
 
   // determine layouts now
@@ -132,7 +130,7 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
       pref, CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &workspace_size,
       sizeof(workspace_size)));
   CUBLAS_CHECK(cublasLtMatmulAlgoGetHeuristic(
-      handle, matmulDesc, A_layout, B_layout, C_layout, D_layout, pref, 1,
+      handle, matmulDesc, B_layout, A_layout, C_layout, D_layout, pref, 1,
       heuristic, &returnAlgoCount));
 
   if (returnAlgoCount == 0) {
@@ -145,7 +143,7 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
   CUBLAS_CHECK(cublasLtMatmul(
       handle, matmulDesc, alpha, B, B_layout, A, A_layout, beta, C, C_layout, D,
       D_layout, &heuristic[0].algo, workspace, workspace_size, stream));
-  CUDA_CHECK(cudaGetLastError());
+
   CUBLAS_CHECK(cublasLtMatmulDescDestroy(matmulDesc));
   CUBLAS_CHECK(cublasLtMatrixLayoutDestroy(A_layout));
   CUBLAS_CHECK(cublasLtMatrixLayoutDestroy(B_layout));
@@ -187,8 +185,8 @@ void matmul(cublasLtHandle_t handle, const __nv_bfloat16 *A,
 void matmul(cublasLtHandle_t handle, Tensor &A, Tensor &B, Tensor &C, Tensor &D,
             void *alpha, void *beta, void *bias, cudaStream_t stream,
             bool transA, bool transB, int m, int n, int k, int batch_size,
-            std::byte *workspace) {
-  size_t workspace_size = sizeof(*workspace);
+            std::byte *workspace, size_t workspace_size) {
+
   if (A.dtype == TensorDType::FP32 && D.dtype == TensorDType::FP32) {
     matmul_cublaslt<float, float>(
         handle, A.get_data<float>(), B.get_data<float>(), C.get_data<float>(),

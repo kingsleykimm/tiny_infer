@@ -18,8 +18,20 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
 # Find CUDA
-find_package(CUDAToolkit REQUIRED)
+find_package(CUDAToolkit REQUIRED COMPONENTS cudart cublas cublasLt nvml)
 
+# Fallback: manually locate cudadevrt if CMake didn’t define CUDA::cudadevrt
+if(NOT TARGET CUDA::cudadevrt)
+  find_library(CUDA_cudadevrt_LIBRARY
+    NAMES cudadevrt
+    HINTS ${CUDAToolkit_LIBRARY_DIR} ${CMAKE_CUDA_IMPLICIT_LINK_DIRECTORIES})
+  if(NOT CUDA_cudadevrt_LIBRARY)
+    message(FATAL_ERROR "cudadevrt library not found")
+  endif()
+  add_library(CUDA::cudadevrt STATIC IMPORTED GLOBAL)
+  set_target_properties(CUDA::cudadevrt PROPERTIES
+    IMPORTED_LOCATION "${CUDA_cudadevrt_LIBRARY}")
+endif()
 # Detect GPU compute capability
 if(NOT DEFINED GPU_COMPUTE_CAPABILITY)
     execute_process(
@@ -132,20 +144,118 @@ else()
     set(CUDNN_LIBRARIES "")
 endif()
 
+# libtorch detection and auto-download
+set(TORCH_VERSION 2.7.0)
+
+include(FetchContent)
+
+set(_libtorch_manual_root ${CMAKE_BINARY_DIR}/third_party/libtorch)
+if(EXISTS ${_libtorch_manual_root}/share/cmake/Torch/TorchConfig.cmake)
+    message(STATUS "Detected manual libtorch installation at ${_libtorch_manual_root}")
+    set(Torch_DIR ${_libtorch_manual_root}/share/cmake/Torch CACHE PATH "libtorch directory")
+    list(PREPEND CMAKE_PREFIX_PATH ${_libtorch_manual_root}/share/cmake/Torch)
+    list(PREPEND CMAKE_PREFIX_PATH ${_libtorch_manual_root})
+endif()
+
+if(NOT DEFINED TORCH_VARIANT)
+    set(_gpu_capability 0)
+    if(DEFINED GPU_COMPUTE_CAPABILITY AND GPU_COMPUTE_CAPABILITY)
+        string(REGEX MATCH "^[0-9]+" _cap_match "${GPU_COMPUTE_CAPABILITY}")
+        if(_cap_match)
+            set(_gpu_capability ${_cap_match})
+        endif()
+    endif()
+
+    if(_gpu_capability GREATER_EQUAL 900)
+        set(TORCH_VARIANT cu124)
+    elseif(_gpu_capability GREATER_EQUAL 800)
+        set(TORCH_VARIANT cu122)
+    elseif(_gpu_capability GREATER_EQUAL 700)
+        set(TORCH_VARIANT cu121)
+    else()
+        set(TORCH_VARIANT cpu)
+    endif()
+endif()
+
+set(TORCH_ARCHIVE libtorch-${TORCH_VARIANT}-shared-with-deps-${TORCH_VERSION}.zip)
+set(TORCH_URL https://download.pytorch.org/libtorch/${TORCH_VARIANT}/${TORCH_ARCHIVE})
+
+find_package(Torch QUIET)
+
+if(NOT Torch_FOUND)
+    message(STATUS "libtorch (${TORCH_VERSION}, ${TORCH_VARIANT}) not found locally; downloading ${TORCH_ARCHIVE}")
+
+    set(_libtorch_root ${CMAKE_BINARY_DIR}/third_party/libtorch)
+    set(_libtorch_archive ${_libtorch_root}/${TORCH_ARCHIVE})
+    set(_libtorch_unpack ${_libtorch_root}/libtorch)
+
+    file(MAKE_DIRECTORY ${_libtorch_root})
+
+    if(NOT EXISTS ${_libtorch_archive})
+        message(STATUS "Fetching ${TORCH_URL}")
+        file(DOWNLOAD ${TORCH_URL} ${_libtorch_archive} SHOW_PROGRESS)
+    endif()
+
+    if(NOT EXISTS ${_libtorch_unpack}/share/cmake/Torch/TorchConfig.cmake)
+        message(STATUS "Extracting ${TORCH_ARCHIVE}")
+        set(_libtorch_extract_args xzf)
+        if(TORCH_ARCHIVE MATCHES "\\.zip$")
+            set(_libtorch_extract_args xvf)
+        endif()
+        execute_process(
+            COMMAND ${CMAKE_COMMAND} -E tar ${_libtorch_extract_args} ${_libtorch_archive}
+            WORKING_DIRECTORY ${_libtorch_root}
+            RESULT_VARIABLE _torch_extract_res
+        )
+        if(_torch_extract_res)
+            message(FATAL_ERROR "Failed to extract ${TORCH_ARCHIVE}")
+        endif()
+    endif()
+
+    set(Torch_DIR ${_libtorch_unpack}/share/cmake/Torch CACHE PATH "libtorch directory")
+    list(PREPEND CMAKE_PREFIX_PATH ${_libtorch_unpack}/share/cmake/Torch)
+    list(PREPEND CMAKE_PREFIX_PATH ${_libtorch_unpack})
+    find_package(Torch REQUIRED)
+endif()
+
+if(DEFINED Torch_DIR AND Torch_DIR)
+    message(STATUS "Using libtorch from ${Torch_DIR}")
+else()
+    message(STATUS "Using libtorch from system search paths")
+endif()
+
+if(DEFINED Torch_VERSION)
+    set(TORCH_VERSION ${Torch_VERSION})
+endif()
+
+if(NOT DEFINED TORCH_VARIANT)
+    set(TORCH_VARIANT "custom")
+endif()
+
 file(GLOB_RECURSE QWEN2C_SOURCES qwen2c/*.cu qwen2c/*.cpp)
 
 # Qwen2c library sources
 set(QWEN2C_SOURCES ${QWEN2C_SOURCES})
 
 # Create object library for qwen2c sources
-add_library(qwen2c_objs OBJECT ${QWEN2C_SOURCES})
-target_include_directories(qwen2c_objs PUBLIC ${CMAKE_SOURCE_DIR}/qwen2c)
+add_library(qwen2c STATIC ${QWEN2C_SOURCES})
+target_include_directories(qwen2c PUBLIC ${CMAKE_SOURCE_DIR}/qwen2c ${TORCH_INCLUDE_DIRS})
+target_compile_definitions(qwen2c PUBLIC ${TORCH_DEFINITIONS})
+# target_compile_features(qwen2c PUBLIC cxx_std_17)
+target_link_libraries(qwen2c PUBLIC ${TORCH_LIBRARIES} CUDA::cudart CUDA::cudadevrt)
+set_target_properties(qwen2c PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CUDA_SEPARABLE_COMPILATION ON
+    CUDA_RESOLVE_DEVICE_SYMBOLS ON)
+
 
 # Set properties for object library to ensure proper compilation flags
-set_target_properties(qwen2c_objs PROPERTIES
-    POSITION_INDEPENDENT_CODE ON
-    CXX_STANDARD 17
-)
+# set_target_properties(qwen2c_objs PROPERTIES
+#     POSITION_INDEPENDENT_CODE ON
+#     CXX_STANDARD 17
+#     CUDA_SEPARABLE_COMPILATION ON
+#     CUDA_RESOLVE_DEVICE_SYMBOLS ON
+# )
 
 # Collect test sources
 file(GLOB TEST_SOURCES "test/*.cpp")
@@ -158,37 +268,42 @@ foreach(TEST_SOURCE ${TEST_SOURCES})
     add_executable(${TEST_NAME} ${TEST_SOURCE})
     
     # Link qwen2c objects
-    target_link_libraries(${TEST_NAME} PRIVATE qwen2c_objs)
     
     # Link CUDA libraries
     target_link_libraries(${TEST_NAME} PRIVATE
+        qwen2c
         CUDA::cudart
+        CUDA::cudadevrt
         CUDA::cublas
         CUDA::cublasLt
         CUDA::nvml
+        stdc++
         ${NCCL_LIBRARIES}
         ${MPI_LIBRARIES}
         ${CUDNN_LIBRARIES}
+        ${TORCH_LIBRARIES}
+        m
     )
+
     
     # Add math library
     target_link_libraries(${TEST_NAME} PRIVATE m)
     
     # Set CUDA properties
-    set_target_properties(${TEST_NAME} PROPERTIES
-        CUDA_SEPARABLE_COMPILATION ON
-        CUDA_RESOLVE_DEVICE_SYMBOLS ON
-    )
+    # set_target_properties(${TEST_NAME} PROPERTIES
+    #     CUDA_SEPARABLE_COMPILATION ON
+    #     CUDA_RESOLVE_DEVICE_SYMBOLS ON
+    # )
     
     # Enable CUDA language for the test file
-    set_source_files_properties(${TEST_SOURCE} PROPERTIES LANGUAGE CUDA)
+    # set_source_files_properties(${TEST_SOURCE} PROPERTIES LANGUAGE CUDA)
 endforeach()
 
 # Add run_qwen2 executable if it exists
 if(EXISTS ${CMAKE_SOURCE_DIR}/run_qwen2.cpp)
     add_executable(run_qwen2 run_qwen2.cpp)
-    target_link_libraries(run_qwen2 PRIVATE qwen2c_objs)
     target_link_libraries(run_qwen2 PRIVATE
+        qwen2c
         CUDA::cudart
         CUDA::cublas
         CUDA::cublasLt
@@ -196,6 +311,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/run_qwen2.cpp)
         ${NCCL_LIBRARIES}
         ${MPI_LIBRARIES}
         ${CUDNN_LIBRARIES}
+        ${TORCH_LIBRARIES}
         m
     )
     set_source_files_properties(run_qwen2.cpp PROPERTIES LANGUAGE CUDA)
@@ -216,4 +332,7 @@ message(STATUS "  OpenMP: ${OpenMP_CXX_FOUND}")
 message(STATUS "  NCCL: ${NCCL_LIBRARY}")
 message(STATUS "  MPI: ${MPI_CXX_FOUND}")
 message(STATUS "  cuDNN: ${USE_CUDNN}")
+message(STATUS "  libtorch version: ${TORCH_VERSION}")
+message(STATUS "  libtorch variant: ${TORCH_VARIANT}")
+message(STATUS "  Torch_DIR: ${Torch_DIR}")
 message(STATUS "--------------------------------------------")

@@ -8,6 +8,7 @@
 #include "dtype.h"
 #include <array>
 #include <string>
+#include <vector>
 /*
 Tensor class is a data type that represents contiguous memory store, will be the main building block of the entire backbone
 Going to base this mostly off Pytorch
@@ -22,7 +23,7 @@ struct Tensor {
     std::byte* data = nullptr;
     size_t ndim = 0;
     int rank = 0;
-    int device = -1; // need to set it host (0) or device (> 0)
+    int device = -1; // -1 = host, anything else is 0
     size_t nelem() {
         size_t size = 1;
         for (int i = 0; i < ndim; ++i) {
@@ -54,18 +55,11 @@ struct Tensor {
                 case TensorDType::FP32:
                     stream << reinterpret_cast<float*>(data)[i];
                     break;
-                case TensorDType::FP16:
-                    // Assuming float16 is stored as uint16_t, print as int for now
-                    stream << reinterpret_cast<uint16_t*>(data)[i];
-                    break;
                 case TensorDType::INT32:
                     stream << reinterpret_cast<int32_t*>(data)[i];
                     break;
                 case TensorDType::INT64:
                     stream << reinterpret_cast<int64_t*>(data)[i];
-                    break;
-                case TensorDType::INT8:
-                    stream << static_cast<int>(reinterpret_cast<uint8_t*>(data)[i]);
                     break;
                 default:
                     stream << "?";
@@ -84,6 +78,22 @@ struct Tensor {
 
 };
 
+inline Tensor init_Tensor(std::vector<int> shape, int ndim, std::byte * data, int rank, int device, TensorDType dtype) {
+    Tensor t;
+    assert (ndim <= 5);
+    float acc = 1.0f;
+    for (int i = ndim - 1; i >= 0; --i) {
+        t.shape[i] = shape[i];
+        t.strides[i] = acc;
+        acc *= shape[i];
+    }
+    t.dtype = dtype;
+    t.ndim = ndim;
+    t.rank = rank;
+    t.device = device;
+    t.data = data;
+    return t;
+}
 
 // design a tensor container with mappings from weight to 
 

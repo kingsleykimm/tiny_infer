@@ -4,6 +4,8 @@
 #include "../utils/cublas_common.h"
 #include "../utils/tensor.h"
 
+#define WARPSIZE 32
+
 void matmul(cublasLtHandle_t handle, const float *A, const float *B,
             const float *C, float *D, void *alpha, void *beta, float *bias,
             cudaStream_t stream, bool transA, bool transB, int m, int n, int k,
@@ -26,4 +28,5 @@ void matmul(cublasLtHandle_t handle, Tensor &A, Tensor &B, Tensor &C, Tensor &D,
     bool transA, bool transB, int m, int n, int k, int batch_size,
     std::byte *workspace);
 
+void softmax(Tensor inp, int dim, cudaStream_t stream);
 #endif  // QWEN2C_KERNELS_KERNEL_H

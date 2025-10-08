@@ -4,6 +4,8 @@
 
 #include "dtype.h"
 #include "tensor.h"
+#include "cuda_common.h"
+extern cudaDeviceProp deviceProp;
 
 
 inline cudaDataType_t tensorDType_to_cudaDType(
@@ -33,5 +35,41 @@ inline cudaDataType_t toCudaDType() {
     else if constexpr (std::is_same<T, int32_t>::value) return CUDA_R_32I;
     return CUDA_R_32F;
 }
+
+// cuda compute mappings, TO
+// default trait
+template<typename T> struct compute_t { using type = T; };
+// bfloat16 trait
+template<> struct compute_t<__nv_bfloat16> { using type = float; };
+template<> struct compute_t<__half> {using type = float; };
+template <typename T> using compute_t_t = typename compute_t<T>::type;
+
+// helper function for casting
+template<typename T>
+inline __device__ compute_t_t<T> to_compute(T val) { 
+    if constexpr (std::is_same<T, __nv_bfloat16>::value ) {
+        return  __bfloat162float(val);
+    }
+    else if constexpr (std::is_same<T, __half>::value) {
+        return __half2float(val);
+    }
+    else if constexpr (std::is_same<T, float>::value) {
+        return val;
+    }
+
+ }
+template <typename T>
+inline __device__ T from_compute(compute_t_t<T> val) {
+    if constexpr (std::is_same<T, __nv_bfloat16>::value) {
+        return __float2bfloat16(val);
+    }
+    else if constexpr (std::is_same<T, __half>::value) {
+        return __float2half(val);
+    }
+    else if constexpr (std::is_same<T, float>::value) {
+        return val;
+    }
+}
+
 
 #endif

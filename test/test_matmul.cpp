@@ -56,17 +56,34 @@ void test_matmul() {
     float alpha = 1.0f;
     float beta = 1.0f;
 
+    float * A_d = nullptr; float *B_d = nullptr; float * C_d = nullptr; float * D_d = nullptr;
+    CUDA_CHECK(cudaMalloc(&A_d, sizeof(float) * m * k)); CUDA_CHECK(cudaMalloc(&B_d, sizeof(float) * n * k));
+    CUDA_CHECK(cudaMalloc(&C_d, sizeof(float) * m * n)); CUDA_CHECK(cudaMalloc(&D_d, sizeof(float) * m * n));
+    CUDA_CHECK(cudaMemcpy(A_d, A, sizeof(float) * m * k, cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(B_d, B, sizeof(float) * n * k, cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(C_d, C, sizeof(float) * m * n, cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(D_d, D, sizeof(float) * m * n, cudaMemcpyHostToDevice));
+
     cublasLtHandle_t handle;
     cublasLtCreate(&handle);
     cudaStream_t stream;
     cudaStreamCreate(&stream);
+    std::byte *workspace = nullptr;
     size_t workspaceSize = 4 * 1024 * 1024;
-    std::byte * workspace = (std::byte *)malloc(workspaceSize);
+    // std::byte * workspace = (std::byte *)malloc(workspaceSize);
+    CUDA_CHECK(cudaMalloc(&workspace, workspaceSize));
     printf("Workspace size: %zu \n", workspaceSize);
     printf("Beginning matmul \n");
-    matmul(handle, A, B, C, D, &alpha, &beta, nullptr, stream, false, false, 
+    matmul(handle, A_d, B_d, C_d, D_d, &alpha, &beta, nullptr, stream, false, false, 
         m, n, k, 1, workspace, workspaceSize);
+    CUDA_CHECK(cudaDeviceSynchronize());
     printf("Matmul completed \n");
+    CUDA_CHECK(cudaMemcpy(D, D_d, sizeof(float) * m * n, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaFree(A_d));
+    CUDA_CHECK(cudaFree(B_d));
+    CUDA_CHECK(cudaFree(C_d));
+    CUDA_CHECK(cudaFree(D_d));
+    CUDA_CHECK(cudaFree(workspace));
     
     cpu_sgemm(A, B, C, gt_D, m, n, k, alpha, beta);
     printf("CPU sgemm completed \n");
@@ -78,7 +95,6 @@ void test_matmul() {
     free (C);
     free (D);
     free(gt_D);
-    free (workspace);
     cublasLtDestroy(handle);
     cudaStreamDestroy(stream);
 }   
