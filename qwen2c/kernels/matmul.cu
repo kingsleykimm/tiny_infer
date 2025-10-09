@@ -2,8 +2,8 @@
 
 #include "../utils/cublas_common.h"
 #include "../utils/cuda_common.h"
-#include "../utils/cuda_utils.h"
 #include "../utils/tensor.h"
+#include "../utils/utils.h"
 #include "kernel.h"
 template <typename T> __global__ void silu_kernel(T *D, size_t D_size) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;

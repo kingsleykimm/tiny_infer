@@ -1,26 +1,92 @@
+#include <cstdio>
 #include <torch/torch.h>
+#include <vector>
+
+#include "test_utils.h"
 #include "../qwen2c/kernels/kernel.h"
-void test_softmax_2d(
-) {
-    torch::Tensor A = torch::rand({4, 32, 1024}, torch::TensorOptions().dtype(torch::kFloat32));
-    A = torch::softmax(A, -1);
-    printf("Tenspr A initialized\n");
-    Tensor myT = init_Tensor({4, 32, 1024}, 2, (std::byte *)A.const_data_ptr<float>(), 0, 0, TensorDType::FP32);
-    printf("Tensor myT initialized, performing softmax\n");
-    softmax(myT, -1, NULL);
-    printf("Softmax complete\n");
 
-    torch::Tensor actualT = torch::from_blob(myT.get_data<float *>(), {4, 32, 1024}, torch::TensorOptions().dtype(torch::kFloat32));
-    bool pass = torch::allclose(A, actualT, 1e-04, 1e-04);
-    if (pass) {
-        printf("test_softmax_2d passed!\n");
-    }
-    else {
-        printf("test_softmax_2d failed!\n");
-    }
-}   
+void test_softmax_last_dim_fp32() {
+    const auto options =
+        torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
+    const std::vector<std::vector<int64_t>> shapes = {
+        {4, 32, 1024}, {4, 32, 2048}, {4, 32, 513}, {4, 32, 1}};
 
-int main () {
-    test_softmax_2d();
-    return 0; 
+    bool all_pass = true;
+    for (const auto &shape : shapes) {
+        const std::string shape_str = test_utils::shape_to_string(shape);
+        printf("Running FP32 softmax on shape %s\n", shape_str.c_str());
+
+        torch::Tensor A = torch::rand(shape, options);
+        torch::Tensor expected = torch::softmax(A, -1);
+
+        std::vector<size_t> dims = test_utils::to_size_t_dims(shape);
+        Tensor myT(dims, static_cast<int>(shape.size()),
+                   reinterpret_cast<std::byte *>(A.data_ptr<float>()), 0, 0,
+                   TensorDType::FP32, false);
+        softmax(myT, -1, NULL);
+        CUDA_CHECK(cudaGetLastError());
+        CUDA_CHECK(cudaDeviceSynchronize());
+
+        bool pass = torch::allclose(expected, A, 1e-04, 1e-04);
+        if (pass) {
+            printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
+        } else {
+            printf("\033[0;31m  shape %s failed\033[0m\n", shape_str.c_str());
+        }
+        all_pass &= pass;
+    }
+
+    if (all_pass) {
+        printf("\033[0;32mtest_softmax_last_dim_fp32 passed!\033[0m\n");
+    } else {
+        printf("\033[0;31mtest_softmax_last_dim_fp32 failed!\033[0m\n");
+    }
+}
+
+void test_softmax_last_dim_bf16() {
+    const auto options =
+        torch::TensorOptions().dtype(torch::kBFloat16).device(torch::kCUDA);
+    const std::vector<std::vector<int64_t>> shapes = {
+        {4, 32, 1024}, {4, 32, 2048}, {4, 32, 513}, {4, 32, 1}};
+
+    bool all_pass = true;
+    for (const auto &shape : shapes) {
+        const std::string shape_str = test_utils::shape_to_string(shape);
+        printf("Running BF16 softmax on shape %s\n", shape_str.c_str());
+
+        torch::Tensor A = torch::rand(shape, options);
+        torch::Tensor expected = torch::softmax(A, -1);
+
+        std::vector<size_t> dims = test_utils::to_size_t_dims(shape);
+        auto *data_ptr =
+            reinterpret_cast<__nv_bfloat16 *>(A.data_ptr<c10::BFloat16>());
+        Tensor myT(dims, static_cast<int>(shape.size()),
+                   reinterpret_cast<std::byte *>(data_ptr), 0, 0,
+                   TensorDType::BF16, false);
+        myT.to(0);
+
+        softmax(myT, -1, NULL);
+        CUDA_CHECK(cudaGetLastError());
+        CUDA_CHECK(cudaDeviceSynchronize());
+
+        bool pass = torch::allclose(expected, A, 1e-04, 1e-04);
+        if (pass) {
+            printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
+        } else {
+            printf("\033[0;31m  shape %s failed\033[0m\n", shape_str.c_str());
+        }
+        all_pass &= pass;
+    }
+
+    if (all_pass) {
+        printf("\033[0;32mtest_softmax_last_dim_bf16 passed!\033[0m\n");
+    } else {
+        printf("\033[0;31mtest_softmax_last_dim_bf16 failed!\033[0m\n");
+    }
+}
+
+int main() {
+    test_softmax_last_dim_fp32();
+    test_softmax_last_dim_bf16();
+    return 0;
 }

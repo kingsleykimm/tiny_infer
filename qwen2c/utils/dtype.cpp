@@ -1,4 +1,5 @@
 #include "dtype.h"
+
 size_t get_type_size(TensorDType type) {
 
     switch (type) {
@@ -35,4 +36,19 @@ std::string type_to_string(TensorDType type) {
             return "INT8";
     }
     return "";
+}
+
+
+
+void * dtype_cast_ptr(TensorDType dtype, void * data) {
+    switch (dtype) {
+        case TensorDType::FP32:
+            return reinterpret_cast<float *>(data);
+        case TensorDType::BF16:
+            return reinterpret_cast<__nv_bfloat16 *>(data);
+        case TensorDType::FP16:
+            return reinterpret_cast<__half *>(data);
+        default:
+            return reinterpret_cast<float *>(data);
+    }
 }

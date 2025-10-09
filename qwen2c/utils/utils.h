@@ -1,11 +1,92 @@
 #ifndef QWEN2C_UTILS_H
 #define QWEN2C_UTILS_H
 
-#ifndef TENSOR_H_INCLUDED
+#include "dtype.h"
 #include "tensor.h"
-#endif
+#include "cuda_common.h"
+
+extern cudaDeviceProp deviceProp;
+
+
+inline cudaDataType_t tensorDType_to_cudaDType(
+    TensorDType type
+) {
+    switch (type) {
+        case TensorDType::FP32:
+            return CUDA_R_32F;
+        case TensorDType::FP16:
+            return CUDA_R_16F;
+        case TensorDType::BF16:
+            return CUDA_R_16BF;
+        case TensorDType::INT32:
+            return CUDA_R_32I;
+        default:
+            // You may want to handle error cases more gracefully
+            return CUDA_R_32F;
+    }
+}
+
+template<typename T>
+inline cudaDataType_t toCudaDType() {
+
+    if constexpr (std::is_same<T, float>::value) return CUDA_R_32F;
+    else if constexpr (std::is_same<T, __half>::value) return CUDA_R_16F;
+    else if constexpr (std::is_same<T, __nv_bfloat16>::value) return CUDA_R_16BF;
+    else if constexpr (std::is_same<T, int32_t>::value) return CUDA_R_32I;
+    return CUDA_R_32F;
+}
+
+// cuda compute mappings, TO
+// default trait
+template<typename T> struct compute_t { using type = T; };
+// bfloat16 trait
+template<> struct compute_t<__nv_bfloat16> { using type = float; };
+template<> struct compute_t<__half> {using type = float; };
+template <typename T> using compute_t_t = typename compute_t<T>::type;
+
+// helper function for casting
+template<typename T>
+inline __device__ compute_t_t<T> to_compute(T val) { 
+    if constexpr (std::is_same<T, __nv_bfloat16>::value ) {
+        return  __bfloat162float(val);
+    }
+    else if constexpr (std::is_same<T, __half>::value) {
+        return __half2float(val);
+    }
+    else if constexpr (std::is_same<T, float>::value) {
+        return val;
+    }
+    else {
+        static_assert(sizeof(T) == 0, "dtype is not supported yet");
+    }
+ }
+template <typename T>
+inline __device__ T from_compute(compute_t_t<T> val) {
+    if constexpr (std::is_same<T, __nv_bfloat16>::value) {
+        return __float2bfloat16(val);
+    }
+    else if constexpr (std::is_same<T, __half>::value) {
+        return __float2half(val);
+    }
+    else if constexpr (std::is_same<T, float>::value) {
+        return val;
+    }
+    else {
+        static_assert(sizeof(T) == 0, "dtype is not supported yet");
+    }
+}
+
+// based off llm.c implementation of Nvtx range
+class NvtxRange {
+    public:
+        explicit NvtxRange(const char * s) noexcept; 
+        NvtxRange(const std::string& base_str, int number);
+        ~NvtxRange() noexcept;
+};
+
 
 template <typename T>
 void pad_1d_tensor_right(Tensor tensor, T pad_value, int length);
+
 
 #endif  // QWEN2C_UTILS_H

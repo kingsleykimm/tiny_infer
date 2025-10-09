@@ -13,6 +13,10 @@ build_cmake/
 *.o
 *.obj
 
+# Nsys artifacts
+*.nsys-rep
+*.sqlite
+
 # IntelliSense
 compile_commands.json
 .clangd*

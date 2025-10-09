@@ -102,10 +102,10 @@ std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
         for (size_t i = 0; i < shape.size(); ++i) {
             weight.shape[i] = shape[i];
         }
-        int acc = 1;
+        size_t acc = 1;
         for (int i = ndim - 1; i >= 0; --i) {
             weight.strides[i] = acc;
-            acc *= shape[i];
+            acc *= static_cast<size_t>(shape[i]);
         }
         // make sure to align first
         std::streamoff current_pos = file_stream.tellg();
@@ -132,9 +132,9 @@ std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
         }
         Weight model_weight = {
             name,
-            weight,
+            std::move(weight),
         };
-        model->weights.push_back(model_weight);
+        model->weights.push_back(std::move(model_weight));
     }
     return model;
 }

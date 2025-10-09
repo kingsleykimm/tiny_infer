@@ -17,6 +17,7 @@ class Weight {
             printf("Weight name: %s \n", name.c_str());
             printf("Weight shape %s \n", storage.shape_to_string().c_str());
         }
+                
 };
 
 

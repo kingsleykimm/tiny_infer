@@ -37,3 +37,20 @@ make compile_commands
 ```
 
 ---
+
+## 📝 Running To-Do List
+- [ ] Test and finish RMSNorm
+- [ ] Test and Finish flash-attn
+- [ ] Test and finish RoPE
+- [ ] Test and Finish SwiGLU / FFn
+- [ ] Implement safetensors loading from Huggingface
+- [ ] Implement general n-dimensional softmax, RMSNorm kernel for non-last dimension
+- [ ] Write more comprehensive unit tests for softmax and RMSNorm (edge cases, >2D, non-contiguous)
+- [ ] Add NVTXRange and NVML utils
+- [ ] Add error handling and reporting for CUDA kernel launches
+- [ ] Add CI for build and test (GitHub Actions)
+- [ ] Refactor kernel launch heuristics for better shared memory/block size selection
+
+## Large Todos
+- [ ] Benchmark full inference against Pytorch
+- [ ] Implement backward kernels

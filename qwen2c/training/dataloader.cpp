@@ -47,7 +47,7 @@ void DataLoader::load_file(std::string& data_path, int eos_token_id) {
             input_ids.strides[0] = 1;
             input_ids.data = (std::byte *) malloc (sizeof(int32_t) * sequence.size());
             memcpy(input_ids.data, sequence.data(), sequence.size() * sizeof(int32_t));
-            this->sequences.push_back(input_ids);
+            this->sequences.push_back(std::move(input_ids));
             sequence.clear();
         }
     }
