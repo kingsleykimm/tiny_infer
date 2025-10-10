@@ -39,8 +39,10 @@ make compile_commands
 ---
 
 ## 📝 Running To-Do List
-- [ ] Test and finish RMSNorm
-- [ ] Test and Finish flash-attn
+- [ ] Test and Finish flash-attn, right naive tests + work on batched flash attention
+    - [ ] write a transpose kernel to transpose heads
+    - [ ] write a repeat_interleave() function to test the function repeating across a certain dimension
+    - [ ] how to implement batched flash attention?
 - [ ] Test and finish RoPE
 - [ ] Test and Finish SwiGLU / FFn
 - [ ] Implement safetensors loading from Huggingface

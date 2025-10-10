@@ -81,7 +81,9 @@ struct Tensor {
 
   // remove copy operators and make copying an explicit function
   explicit Tensor();
-  explicit Tensor(const std::vector<size_t> &shape, TensorDType dtype);
+  explicit Tensor(const std::vector<size_t> &shape, TensorDType dtype) noexcept;
+  explicit Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, TensorDType dtype) noexcept;
+  explicit Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, int device, TensorDType dtype) noexcept;
   explicit Tensor(const std::vector<size_t> &shape, int ndim, std::byte *data, 
                   int rank, int device, TensorDType dtype, bool owns_memory) noexcept;
   Tensor(const Tensor &) = delete;

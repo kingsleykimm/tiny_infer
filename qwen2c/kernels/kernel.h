@@ -31,4 +31,6 @@ void matmul(cublasLtHandle_t handle, Tensor &A, Tensor &B, Tensor &C, Tensor &D,
 void softmax(Tensor& inp, int dim, cudaStream_t stream);
 
 void RMSNorm(Tensor &inp, int dim, cudaStream_t stream, std::optional<Tensor>& affines);
+
+void attention(Tensor &Q, Tensor &K, Tensor &V, Tensor &O, Tensor &lse, std::string type, cudaStream_t stream);
 #endif  // QWEN2C_KERNELS_KERNEL_H

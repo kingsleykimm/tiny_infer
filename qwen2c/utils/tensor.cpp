@@ -15,7 +15,7 @@ void Tensor::to(int device) {
         else {
             CUDA_CHECK(cudaMemcpy(d_ptr, this->data, nbytes(), cudaMemcpyDeviceToDevice));
         }
-        if (owns_memory) free(this->data);
+        if (owns_memory && this ->device < 0) free(this->data);
         this->data = (std::byte *) d_ptr;
         owns_memory = true;
     }
@@ -74,7 +74,7 @@ Tensor::Tensor() {
     this->data = nullptr;
 }
 
-Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype) {
+Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype) noexcept {
     size_t ndim = shape.size();
     assert(ndim <= 5);
     size_t acc = 1;
@@ -86,6 +86,38 @@ Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype) {
     this->dtype = dtype;
     this->ndim = static_cast<size_t>(ndim);
     this->device = -1;
+}
+
+Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory,TensorDType dtype) noexcept {
+    size_t ndim = shape.size();
+    assert(ndim <= 5);
+    size_t acc = 1;
+    for (int i = ndim - 1; i >= 0; --i) {
+        this->shape[i] = static_cast<size_t>(shape[i]);
+        this->strides[i] = acc;
+        acc *= static_cast<size_t>(shape[i]);
+    }
+    this->dtype = dtype;
+    this->ndim = static_cast<size_t>(ndim);
+    this->data = (std::byte *)data;
+    this->device = -1;
+    this->owns_memory = owns_memory;
+}
+
+Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, int device, TensorDType dtype) noexcept {
+    size_t ndim = shape.size();
+    assert(ndim <= 5);
+    size_t acc = 1;
+    for (int i = ndim - 1; i >= 0; --i) {
+        this->shape[i] = static_cast<size_t>(shape[i]);
+        this->strides[i] = acc;
+        acc *= static_cast<size_t>(shape[i]);
+    }
+    this->dtype = dtype;
+    this->ndim = static_cast<size_t>(ndim);
+    this->data = (std::byte *)data;
+    this->device = device;
+    this->owns_memory = owns_memory;
 }
 
 Tensor::Tensor(const std::vector<size_t> &shape, int ndim, std::byte *data, 
@@ -153,6 +185,12 @@ Tensor::~Tensor() {
         free(this->data);
     if (device >= 0 && owns_memory)
         CUDA_CHECK(cudaFree(this->data));
+}
+
+void  repeat_interleave (Tensor& self, int dim) {
+    if (dim < 0) {
+        
+    }
 }
 
 Tensor &Tensor::operator+(Tensor &other) {
