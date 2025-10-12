@@ -51,7 +51,7 @@ static const char *_cudaGetErrorEnum(cublasStatus_t error)
 
 extern size_t workspaceSize; // for UVA servers
 // size_t workSpaceSize = 32 * 1024 * 1024; // for hopper
-extern void * workspace;
+extern std::byte * workspace;
 
 // cublasLtHandle_t handle;
 inline void CUBLAS_CHECK_(cublasStatus_t status, const char * file, int line) {

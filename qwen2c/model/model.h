@@ -8,17 +8,8 @@
 #include <memory>
 
 #include "../utils/tensor.h"
+#include "model_blocks.h"
 
-class Weight {
-    public :
-        std::string name;
-        Tensor storage;
-        void print() {
-            printf("Weight name: %s \n", name.c_str());
-            printf("Weight shape %s \n", storage.shape_to_string().c_str());
-        }
-                
-};
 
 
 class Model {
@@ -69,6 +60,8 @@ class Qwen2Model : public Model {
         Qwen2ModelConfig config;
         std::vector<Weight> weights;
         int device;
+        Tensor forward(Tensor& batch);
+        void organize_model();
         void print() {
             printf("Model info for: %s, type: %s \n", model_type.c_str(), type_to_string(dtype).c_str());
             printf("Model config: %s", config.to_str().c_str());
@@ -76,8 +69,14 @@ class Qwen2Model : public Model {
                 weight.print();
             }
         }
+    private:
+        Weight embed_tokens;
+        std::vector<Attention> attention_layers;
+        LayerNorm model_norm;
+        Linear lm_head;
     };
     
+
 
 std::unique_ptr<Model> load_model(const std::string& model_path, int device);
 

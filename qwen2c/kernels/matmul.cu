@@ -24,7 +24,6 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
                      std::byte *workspace, size_t workspace_size) {
   // all matrices are tensors that are assumed to be stored in tensor mode, so I
   // am going to rewire them access tensor.data in order to perform operations
-
   // check alignment
   if ((uintptr_t)A % 16 != 0 || (uintptr_t)B % 16 != 0 ||
       (uintptr_t)C % 16 != 0 || (uintptr_t)D % 16 != 0) {
@@ -86,6 +85,7 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
   } else {
     CUBLAS_CHECK(cublasLtMatrixLayoutCreate(&B_layout, input_type, n, k, n));
   }
+
   CUBLAS_CHECK(cublasLtMatrixLayoutCreate(&C_layout, output_type, n, m, n));
   CUBLAS_CHECK(cublasLtMatrixLayoutCreate(&D_layout, output_type, n, m, n));
 
@@ -182,22 +182,44 @@ void matmul(cublasLtHandle_t handle, const __nv_bfloat16 *A,
       batch_size, workspace, workspace_size);
 }
 
-void matmul(cublasLtHandle_t handle, Tensor &A, Tensor &B, Tensor &C, Tensor &D,
-            void *alpha, void *beta, void *bias, cudaStream_t stream,
-            bool transA, bool transB, int m, int n, int k, int batch_size,
-            std::byte *workspace, size_t workspace_size) {
-
+void matmul(cublasLtHandle_t handle, Tensor &A, Tensor &B,
+            std::optional<Tensor> &C, Tensor &D, void *alpha, void *beta,
+            void *bias, cudaStream_t stream, bool transA, bool transB, int m,
+            int n, int k, int batch_size, std::byte *workspace,
+            size_t workspace_size) {
   if (A.dtype == TensorDType::FP32 && D.dtype == TensorDType::FP32) {
-    matmul_cublaslt<float, float>(
-        handle, A.get_data<float>(), B.get_data<float>(), C.get_data<float>(),
-        D.get_data<float>(), alpha, beta, reinterpret_cast<float *>(bias),
-        stream, transA, transB, m, n, k, batch_size, workspace, workspace_size);
+    if (C == std::nullopt) {
+      float zero = 0;
+      matmul_cublaslt<float, float>(
+          handle, A.get_data<float>(), B.get_data<float>(), D.get_data<float>(),
+          D.get_data<float>(), alpha, &zero, reinterpret_cast<float *>(bias),
+          stream, transA, transB, m, n, k, batch_size, workspace,
+          workspace_size);
+      // assert(*(float *)beta == 0);
+    } else {
+      matmul_cublaslt<float, float>(
+          handle, A.get_data<float>(), B.get_data<float>(),
+          C->get_data<float>(), D.get_data<float>(), alpha, beta,
+          reinterpret_cast<float *>(bias), stream, transA, transB, m, n, k,
+          batch_size, workspace, workspace_size);
+    }
+
   } else if (A.dtype == TensorDType::INT32 && D.dtype == TensorDType::INT32) {
-    matmul_cublaslt<int32_t, int32_t>(
-        handle, A.get_data<int32_t>(), B.get_data<int32_t>(),
-        C.get_data<int32_t>(), D.get_data<int32_t>(), alpha, beta,
-        reinterpret_cast<int32_t *>(bias), stream, transA, transB, m, n, k,
-        batch_size, workspace, workspace_size);
+    if (C == std::nullopt) {
+      int32_t zero = 0;
+      // assert(*(int32_t *)beta == 0);
+      matmul_cublaslt<int32_t, int32_t>(
+          handle, A.get_data<int32_t>(), B.get_data<int32_t>(),
+          D.get_data<int32_t>(), D.get_data<int32_t>(), alpha, &zero,
+          reinterpret_cast<int32_t *>(bias), stream, transA, transB, m, n, k,
+          batch_size, workspace, workspace_size);
+    } else {
+      matmul_cublaslt<int32_t, int32_t>(
+          handle, A.get_data<int32_t>(), B.get_data<int32_t>(),
+          C->get_data<int32_t>(), D.get_data<int32_t>(), alpha, beta,
+          reinterpret_cast<int32_t *>(bias), stream, transA, transB, m, n, k,
+          batch_size, workspace, workspace_size);
+    }
   }
   // else if (A.dtype == TensorDType::FP16 && D.dtype == TensorDType::FP16) {
   //   matmul_cublaslt<__half, __half>(
@@ -207,11 +229,21 @@ void matmul(cublasLtHandle_t handle, Tensor &A, Tensor &B, Tensor &C, Tensor &D,
   //       batch_size, workspace, workspace_size);
   // }
   else if (A.dtype == TensorDType::BF16 && D.dtype == TensorDType::BF16) {
-    matmul_cublaslt<__nv_bfloat16, __nv_bfloat16>(
-        handle, A.get_data<__nv_bfloat16>(), B.get_data<__nv_bfloat16>(),
-        C.get_data<__nv_bfloat16>(), D.get_data<__nv_bfloat16>(), alpha, beta,
-        reinterpret_cast<__nv_bfloat16 *>(bias), stream, transA, transB, m, n,
-        k, batch_size, workspace, workspace_size);
+    if (C == std::nullopt) {
+      __nv_bfloat16 zero = 0;
+      // assert(*(float *)beta == 0);
+      matmul_cublaslt<__nv_bfloat16, __nv_bfloat16>(
+          handle, A.get_data<__nv_bfloat16>(), B.get_data<__nv_bfloat16>(),
+          D.get_data<__nv_bfloat16>(), D.get_data<__nv_bfloat16>(), alpha,
+          &zero, reinterpret_cast<__nv_bfloat16 *>(bias), stream, transA,
+          transB, m, n, k, batch_size, workspace, workspace_size);
+    } else {
+      matmul_cublaslt<__nv_bfloat16, __nv_bfloat16>(
+          handle, A.get_data<__nv_bfloat16>(), B.get_data<__nv_bfloat16>(),
+          C->get_data<__nv_bfloat16>(), D.get_data<__nv_bfloat16>(), alpha,
+          beta, reinterpret_cast<__nv_bfloat16 *>(bias), stream, transA, transB,
+          m, n, k, batch_size, workspace, workspace_size);
+    }
   }
 }
 

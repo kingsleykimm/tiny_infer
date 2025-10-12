@@ -41,10 +41,9 @@ make compile_commands
 ## 📝 Running To-Do List
 - [ ] Test and Finish flash-attn, right naive tests + work on batched flash attention
     - [ ] write a transpose kernel to transpose heads
-    - [ ] write a repeat_interleave() function to test the function repeating across a certain dimension
-    - [ ] how to implement batched flash attention?
-- [ ] Test and finish RoPE
 - [ ] Test and Finish SwiGLU / FFn
+- [ ] Write qwen2 forward function
+- [ ] Modify rms norm to take eps as an optional argument
 - [ ] Implement safetensors loading from Huggingface
 - [ ] Implement general n-dimensional softmax, RMSNorm kernel for non-last dimension
 - [ ] Write more comprehensive unit tests for softmax and RMSNorm (edge cases, >2D, non-contiguous)

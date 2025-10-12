@@ -32,10 +32,87 @@ void Tensor::to(int device) {
 
 void Tensor::reshape(const std::vector<int> new_shape) {
     assert (new_shape.size() <= 5);
+    size_t total_elem = 1;
+    for (int i = 0; i < ndim; ++i) {
+        total_elem *= new_shape[i];
+    }
+    assert (this->nelem() == total_elem); // so that we're not missing any 
     for (int i = 0; i < new_shape.size(); ++i) {
         this->shape[i] = new_shape[i];
     }
+    size_t acc = 1;
+    for (int i = ndim - 1; i >= 0; --i) {
+        this->strides[i] = acc;
+        acc *= shape[i];
+        if (i == 0) break;
+    }
 }
+
+Tensor view(const Tensor& self, const std::vector<size_t> new_shape) {
+    // this method is the cousin of reshape, but it actually returns a full new Tensor copy that DOES NOT own its memory
+    Tensor t (new_shape, self.data, false, self.device, self.dtype);
+    return std::move(t);
+}
+
+Tensor repeat_interleave (Tensor& self, int dim, size_t num_repeats) { // returns on the same device
+    if (dim < 0) {
+        dim += self.ndim;
+    }
+    assert (dim >= 0 && dim <= self.ndim - 1);
+    std::vector<size_t> new_shape(self.ndim);
+    std::copy(self.shape.begin(), self.shape.begin() + self.ndim, new_shape.begin());
+    new_shape[dim] *= num_repeats;
+    Tensor new_T(new_shape, self.dtype);
+    new_T.device = self.device;
+    new_T.ndim = self.ndim;
+    new_T.owns_memory = true;
+    size_t num_elems_in_dim = self.nelem() / self.strides[dim];
+    if (self.device < 0) { // CPU impl
+        std::byte * new_data = (std::byte *) malloc(new_T.nbytes());
+        new_T.data = new_data;
+        for (int i = 0; i < num_elems_in_dim; ++i) {
+            // calculate starting index here of the dim then
+            size_t start_ind = i * self.strides[dim] * get_type_size(self.dtype);
+            for (int rp = 0; rp < num_repeats; ++rp) {
+                memcpy(new_data + rp * self.strides[dim] * get_type_size(self.dtype), self.data + start_ind, self.strides[dim] * get_type_size(self.dtype));
+            }
+            new_data += num_repeats * self.strides[dim] * get_type_size(self.dtype);
+        }
+    }
+    else {
+        std::byte * new_data;
+        CUDA_CHECK(cudaMalloc(&new_data, new_T.nbytes()));
+        new_T.data = new_data;
+        for(int i = 0; i < num_elems_in_dim; ++i) {
+            size_t start_ind = i * self.strides[dim] * get_type_size(self.dtype);
+            
+            for (int rp = 0; rp < num_repeats; ++rp) {
+                CUDA_CHECK(cudaMemcpy(new_data + rp * self.strides[dim] * get_type_size(self.dtype), self.data + start_ind, self.strides[dim] * get_type_size(self.dtype), cudaMemcpyDeviceToDevice ))
+            }
+            new_data += num_repeats * self.strides[dim] * get_type_size(self.dtype);
+            
+        }
+    }
+    return new_T;
+}
+
+Tensor deepcopy(Tensor& self) {
+    std::byte * data = nullptr;
+    if (self.device >= 0) {
+        // CPU to GPU
+        CUDA_CHECK(cudaSetDevice(self.device));
+        CUDA_CHECK(cudaMalloc(&data, self.nbytes()));
+        CUDA_CHECK(cudaMemcpy(data, self.data, self.nbytes(), cudaMemcpyDeviceToDevice));
+    }
+    else {
+        // GPU to CPU
+        data = (std::byte *) malloc(self.nbytes());
+        memcpy(data, self.data, self.nbytes());
+    }
+    Tensor copy({self.shape.begin(), self.shape.end()}, self.ndim, data, true, self.device, self.rank, self.dtype);
+    return copy;
+}
+
 
 Tensor zeros(const std::vector<size_t> & shape, TensorDType dtype) {
     Tensor zeros(shape, dtype);
@@ -64,6 +141,29 @@ Tensor ones(const std::vector<size_t>& shape, TensorDType dtype) {
                 break;
     }
     return ones;
+}
+
+Tensor from_torch_tensor(torch::Tensor tensor) {
+    c10::ScalarType tensor_type = tensor.dtype().toScalarType();
+    TensorDType dtype = from_torch_type(tensor_type);
+    c10::IntArrayRef torch_shape = tensor.sizes();
+    std::vector<size_t> conv_shape(torch_shape.begin(), torch_shape.end());
+    int device;
+    c10::Device torch_device = tensor.device();
+    if (torch_device.is_cuda()) {
+        if (torch_device.has_index()) {
+            device = torch_device.index();
+        }
+        else {
+            device = 0;
+        }
+    }
+    else if (torch_device.is_cpu()) {
+        device = -1;
+    }
+    bool owns_memory = false;
+    void * data = dtype_cast_ptr(dtype, tensor.data_ptr());
+    return Tensor(conv_shape, data, owns_memory, device, dtype);
 }
 
 // Tensor constructors and operators
@@ -120,8 +220,9 @@ Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, 
     this->owns_memory = owns_memory;
 }
 
-Tensor::Tensor(const std::vector<size_t> &shape, int ndim, std::byte *data, 
-               int rank, int device, TensorDType dtype, bool owns_memory) noexcept {
+Tensor::Tensor(const std::vector<size_t> &shape, int ndim, std::byte *data,
+               bool owns_memory, int device, int rank,
+               TensorDType dtype) noexcept {
     assert(ndim <= 5);
     size_t acc = 1;
     for (int i = ndim - 1; i >= 0; --i) {
@@ -129,12 +230,12 @@ Tensor::Tensor(const std::vector<size_t> &shape, int ndim, std::byte *data,
         this->strides[i] = acc;
         acc *= static_cast<size_t>(shape[i]);
     }
-    this->dtype = dtype;
     this->ndim = static_cast<size_t>(ndim);
-    this->rank = rank;
-    this->device = device;
     this->data = data;
     this->owns_memory = owns_memory;
+    this->device = device;
+    this->rank = rank;
+    this->dtype = dtype;
 }
 
 Tensor::Tensor(Tensor &&other) {
@@ -187,11 +288,6 @@ Tensor::~Tensor() {
         CUDA_CHECK(cudaFree(this->data));
 }
 
-void  repeat_interleave (Tensor& self, int dim) {
-    if (dim < 0) {
-        
-    }
-}
 
 Tensor &Tensor::operator+(Tensor &other) {
     if (this->device != other.device) {

@@ -6,7 +6,11 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#ifndef TORCH_H
+#define TORCH_H
 #include "torch/torch.h"
+#endif
+#include "../qwen2c/utils/tensor.h"
 
 namespace test_utils {
 
@@ -48,7 +52,26 @@ inline bool check_tensor_close(const torch::Tensor &tensor1, const torch::Tensor
     return pass;
 }
 
+// overloaded method to check between two custom class tensors
+template <typename ScalarType>
+inline bool check_tensor_close(torch::Tensor& tensor1, Tensor& tensor2, float atol, float rtol) {
+    // load tensor2 data into 
+    std::vector<int64_t> shape_ref_vec(tensor2.shape.begin(), tensor2.shape.begin() + tensor2.ndim);
+    at::IntArrayRef arr(shape_ref_vec);
+    torch::TensorOptions options;
+    options = torch::TensorOptions().device(tensor1.device()).dtype(tensor1.dtype());
+    torch::Tensor tens2 = torch::from_blob(tensor2.get_data<ScalarType>(), arr, options);
+    bool pass = torch::allclose(tensor1, tens2, rtol, atol);
+    if (!pass) {
+        std::cout << "Tensor mismatch" << std::endl;
+        std::cout << "Diff: " << torch::abs(tensor1 - tens2).mean().item().toFloat() << std::endl;
+    }
+    else {
+        std::cout << "Tensor passed" << std::endl;
+    }
+    return pass;
+}
+
 } // namespace test_utils
 
 #endif // TEST_TEST_UTILS_H
-

@@ -9,6 +9,11 @@
 #include <stdlib.h>
 #include <string>
 #include <vector>
+
+#ifndef TORCH_H
+#define TORCH_H
+#include "torch/torch.h"
+#endif
 /*
 Tensor class is a data type that represents contiguous memory store, will be the
 main building block of the entire backbone Going to base this mostly off Pytorch
@@ -84,8 +89,9 @@ struct Tensor {
   explicit Tensor(const std::vector<size_t> &shape, TensorDType dtype) noexcept;
   explicit Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, TensorDType dtype) noexcept;
   explicit Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, int device, TensorDType dtype) noexcept;
-  explicit Tensor(const std::vector<size_t> &shape, int ndim, std::byte *data, 
-                  int rank, int device, TensorDType dtype, bool owns_memory) noexcept;
+  explicit Tensor(const std::vector<size_t> &shape, int ndim, std::byte *data,
+                  bool owns_memory, int device, int rank,
+                  TensorDType dtype) noexcept;
   Tensor(const Tensor &) = delete;
   Tensor &operator=(const Tensor &) = delete;
   // move copy is for NEW Tensors
@@ -95,13 +101,29 @@ struct Tensor {
   ~Tensor();
 
   Tensor &operator+(Tensor &other);
+  
 };
 
 // some nice tensor util functions
 
 Tensor zeros(const std::vector<size_t> & shape, TensorDType dtype);
 Tensor ones(const std::vector<size_t> &shape, TensorDType dtype);
-
+Tensor view(const Tensor& self, const std::vector<size_t> new_shape);
+Tensor repeat_interleave (Tensor& self, int dim, size_t num_repeats);
+Tensor deepcopy(Tensor& self);
+Tensor from_torch_tensor(torch::Tensor tensor);
 // design a tensor container with mappings from weight to
 
+
+
+class Weight {
+  public :
+      std::string name;
+      Tensor storage;
+      void print() {
+          printf("Weight name: %s \n", name.c_str());
+          printf("Weight shape %s \n", storage.shape_to_string().c_str());
+      }
+              
+};
 #endif // QWEN2C_TENSOR_H

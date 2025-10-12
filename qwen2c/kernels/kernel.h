@@ -23,14 +23,16 @@ void matmul(cublasLtHandle_t handle, const __nv_bfloat16 *A,
             bool transA, bool transB, int m, int n, int k, int batch_size,
             std::byte *workspace, size_t workspace_size);
 
-void matmul(cublasLtHandle_t handle, Tensor &A, Tensor &B, Tensor &C, Tensor &D,
+void matmul(cublasLtHandle_t handle, Tensor &A, Tensor &B, std::optional<Tensor> &C, Tensor &D,
     void *alpha, void *beta, void *bias, cudaStream_t stream,
     bool transA, bool transB, int m, int n, int k, int batch_size,
-    std::byte *workspace);
+    std::byte *workspace, size_t workspace_size);
 
 void softmax(Tensor& inp, int dim, cudaStream_t stream);
 
 void RMSNorm(Tensor &inp, int dim, cudaStream_t stream, std::optional<Tensor>& affines);
 
 void attention(Tensor &Q, Tensor &K, Tensor &V, Tensor &O, Tensor &lse, std::string type, cudaStream_t stream);
+
+void RoPE(Tensor &A, float rope_theta, cudaStream_t stream);
 #endif  // QWEN2C_KERNELS_KERNEL_H

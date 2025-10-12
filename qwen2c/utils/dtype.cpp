@@ -48,7 +48,36 @@ void * dtype_cast_ptr(TensorDType dtype, void * data) {
             return reinterpret_cast<__nv_bfloat16 *>(data);
         case TensorDType::FP16:
             return reinterpret_cast<__half *>(data);
+        case TensorDType::INT64:
+            return reinterpret_cast<int64_t *>(data);
+        case TensorDType::INT32:
+            return reinterpret_cast<int32_t *>(data);
+        case TensorDType::INT16:
+            return reinterpret_cast<int16_t *>(data);
+        case TensorDType::INT8:
+            return reinterpret_cast<int8_t *>(data);
         default:
             return reinterpret_cast<float *>(data);
+    }
+}
+
+TensorDType from_torch_type(c10::ScalarType type) {
+    switch(type) {
+        case c10::ScalarType::Float:
+            return TensorDType::FP32;
+        case c10::ScalarType::Half:
+            return TensorDType::FP16;
+        case c10::ScalarType::BFloat16:
+            return TensorDType::BF16;
+        case c10::ScalarType::Long:
+            return TensorDType::INT64;
+        case c10::ScalarType::Int:
+            return TensorDType::INT32;
+        case c10::ScalarType::Short:
+            return TensorDType::INT16;
+        case c10::ScalarType::Char:
+            return TensorDType::INT8;
+        default:
+            return TensorDType::FP32;
     }
 }

@@ -5,6 +5,7 @@
 #include <fstream>
 #include <cstring>
 #include <cassert>
+#include <regex>
 #include <unordered_map>
 
 #include "model.h"
@@ -32,7 +33,6 @@ constexpr uint GGML_MEM_ALIGN = 16;
 std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
     // how many bytes?
     std::unique_ptr<Qwen2Model> model = std::make_unique<Qwen2Model>();
-        
     int ggml_type;
     int vocab_size;
     int hidden_size;
@@ -119,11 +119,11 @@ std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
             printf("Error in malloc for weight %s \n", name.c_str());
             exit(EXIT_FAILURE);
         }
-        if (device == 0) {
+        if (device < 0) {
         weight.data = check_ptr;        
         file_stream.read(reinterpret_cast<char *>(weight.data), tensor_size);
         }
-        else if (device > 0) {
+        else {
             void * device_ptr;
             CUDA_CHECK(cudaMalloc(&device_ptr, tensor_size));
             weight.data = (std::byte *) device_ptr;
@@ -137,6 +137,131 @@ std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
         model->weights.push_back(std::move(model_weight));
     }
     return model;
+}
+
+void Qwen2Model::organize_model() {
+    for (int i = 0; i < this->weights.size(); i++) {
+        std::string name = this->weights[i].name;
+        if (name.find("embed_tokens") != std::string::npos) {
+            this->embed_tokens = std::move(this->weights[i]);
+        }
+        else if (name == "model.norm.weight") {
+            LayerNorm norm;
+            norm.dtype = this->weights[i].storage.dtype;
+            norm.dim = this->weights[i].storage.shape[0];
+            norm.weight = std::move(this->weights[i]);
+            this->model_norm = std::move(norm);
+        }
+        else if (name == "lm_head.weight") {
+            Linear lm_head;
+            lm_head.dtype = this->weights[i].storage.dtype;
+            lm_head.in_dim = this->weights[i].storage.shape[1];
+            lm_head.out_dim = this->weights[i].storage.shape[0];
+            lm_head.weight = std::move(this->weights[i]);
+            this->lm_head = std::move(lm_head);
+        }
+            
+        else if (name.find("model.layers") != std::string::npos) {
+            std::regex layer_num_pattern(R"(model\.layers\.(\d+))");
+            std::smatch layer_num_matches;
+            if (std::regex_search(name, layer_num_matches, layer_num_pattern)) {
+                int layer_num = std::stoi(layer_num_matches[1]);
+                if (layer_num >= this->attention_layers.size()) {
+                    this->attention_layers.push_back(Attention());
+                }
+                if (name.find("self_attn") != std::string::npos) {
+                    std::regex pattern(R"(model\.layers\.(\d+)\.self_attn\.(\w+)\.(\w+))");
+                    std::smatch matches;
+                    if (std::regex_search(name, matches, pattern)) {
+                        std::string proj_type = matches[2];
+                        std::string weight_type = matches[3];
+                        
+                        if (proj_type == "k_proj") {
+                            if (weight_type == "weight") {
+                                this->attention_layers[layer_num].W_k = std::move(this->weights[i]);
+                            }
+                            else if (weight_type == "bias") {
+                                this->attention_layers[layer_num].bias_k = std::move(this->weights[i]);
+                            }
+                        }
+                        else if (proj_type == "v_proj") {
+                            if (weight_type == "weight") {
+                                this->attention_layers[layer_num].W_v = std::move(this->weights[i]);
+                            }
+                            else if (weight_type == "bias") {
+                                this->attention_layers[layer_num].bias_v = std::move(this->weights[i]);
+                            }
+                        }
+                        else if (proj_type == "q_proj") {
+                            if (weight_type == "weight") {
+                                this->attention_layers[layer_num].W_q = std::move(this->weights[i]);
+                            }
+                            else if (weight_type == "bias") {
+                                this->attention_layers[layer_num].bias_q = std::move(this->weights[i]);
+                            }
+                        }
+                        else if (proj_type == "o_proj") {
+                            if (weight_type == "weight") {
+                                this->attention_layers[layer_num].W_o = std::move(this->weights[i]);
+                            }
+                            // else if (weight_type == "bias") {
+                            //     this->attention_layers[layer_num].bias_o = std::move(this->weights[i]);
+                            // }
+                        }
+                    }
+                }
+                else if (name.find("mlp") != std::string::npos) {
+                    std::regex gate_type_pattern(R"(.*mlp\.(\w+).weight)");
+                    std::smatch gate_type_matches;
+                    if (std::regex_search(name, gate_type_matches, gate_type_pattern)) {
+                        std::string gate_type = gate_type_matches[1];
+                        if (gate_type == "up_proj") {
+                            Linear up_proj;
+                            up_proj.dtype = this->weights[i].storage.dtype;
+                            up_proj.in_dim = this->weights[i].storage.shape[1];
+                            up_proj.out_dim = this->weights[i].storage.shape[0];
+                            up_proj.weight = std::move(this->weights[i]);
+                            this->attention_layers[layer_num].mlp_gate.up_proj = std::move(up_proj);
+                        }
+                        else if (gate_type == "down_proj") {
+                            Linear down_proj;
+                            down_proj.dtype = this->weights[i].storage.dtype;
+                            down_proj.in_dim = this->weights[i].storage.shape[1];
+                            down_proj.out_dim = this->weights[i].storage.shape[0];
+                            down_proj.weight = std::move(this->weights[i]);
+                            this->attention_layers[layer_num].mlp_gate.down_proj = std::move(down_proj);
+                        }
+                        else if (gate_type == "gate_proj") {
+                            Linear gate_proj;
+                            gate_proj.dtype = this->weights[i].storage.dtype;
+                            gate_proj.in_dim = this->weights[i].storage.shape[1];
+                            gate_proj.out_dim = this->weights[i].storage.shape[0];
+                            gate_proj.weight = std::move(this->weights[i]);
+                            this->attention_layers[layer_num].mlp_gate.gate_proj = std::move(gate_proj);
+                        }
+
+                    }
+                }
+                else if (name.find("input_layernorm") != std::string::npos) {
+                    LayerNorm input_layernorm;
+                    input_layernorm.dtype = this->weights[i].storage.dtype;
+                    input_layernorm.dim = this->weights[i].storage.shape[0];
+                    input_layernorm.weight = std::move(this->weights[i]);
+                    this->attention_layers[layer_num].input_layernorm = std::move(input_layernorm);
+                }
+                else if (name.find("post_attention_layernorm") != std::string::npos) {
+                    LayerNorm post_layernorm;
+                    post_layernorm.dtype = this->weights[i].storage.dtype;
+                    post_layernorm.dim = this->weights[i].storage.shape[0];
+                    post_layernorm.weight = std::move(this->weights[i]);
+                    this->attention_layers[layer_num].post_attention_norm = std::move(post_layernorm);
+                }
+            }
+
+        }
+
+                
+    }
 }
 
 std::unique_ptr<Model> load_model(const std::string& model_path, int device) {
@@ -158,6 +283,7 @@ std::unique_ptr<Model> load_model(const std::string& model_path, int device) {
         if (model_type == 1) {
             // qwen2
             std::unique_ptr<Qwen2Model> model = load_qwen2(model_file, device);
+            model->organize_model();
             return model;
         }
         else if (model_type == 2) {
@@ -169,4 +295,11 @@ std::unique_ptr<Model> load_model(const std::string& model_path, int device) {
         else {   
         }
     }
+}
+
+/*
+Input batch is of shape (batch_size, seq_len), assume padding
+*/
+Tensor Qwen2Model::forward(Tensor& batch) {
+    
 }

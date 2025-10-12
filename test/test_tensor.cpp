@@ -1,0 +1,121 @@
+#include "../qwen2c/utils/tensor.h"
+#ifndef TORCH_H
+#define TORCH_H
+#include "torch/torch.h"
+#endif
+#include "./test_utils.h"
+#include "utils/dtype.h"
+#include <cassert>
+
+namespace {
+const std::vector<std::vector<int64_t>> repeat_interleave_shapes = {
+    {8},
+    {2, 3},
+    {2, 3, 4},
+    {1, 2, 3, 2}
+};
+
+const std::vector<int> repeat_interleave_dims = {0, 1, 2, 3};
+const std::vector<size_t> repeat_interleave_num_repeats = {2, 3, 2, 4};
+
+// ANSI color codes
+const char* GREEN = "\033[32m";
+const char* RED = "\033[31m";
+const char* RESET = "\033[0m";
+} // namespace
+
+template<typename TensorType, typename ScalarType>
+bool test_repeat_interleave(const std::vector<int64_t>& shape, int dim, size_t num_repeats, int device, torch::ScalarType torch_dtype, TensorDType tensor_dtype) {
+    torch::TensorOptions options;
+    if (device < 0) {
+        options = torch::TensorOptions().device(torch::kCPU).dtype(torch_dtype);
+    }
+    else {
+        if (!torch::cuda::is_available()) {
+            std::cout << "CUDA not available, skipping repeat_interleave test on CUDA device." << std::endl;
+            return true;
+        }
+        options = torch::TensorOptions().device(torch::kCUDA).dtype(torch_dtype);
+    }
+    torch::Tensor t = torch::rand(shape, options);
+    // shape conversion
+    std::vector<size_t> conv_shape(shape.begin(), shape.end());
+    Tensor myT(conv_shape,
+               reinterpret_cast<void *>(t.data_ptr<TensorType>()),
+               false,
+               device,
+               tensor_dtype);
+    Tensor repeated = repeat_interleave(myT, dim, num_repeats);
+    torch::Tensor expected_repeated = torch::repeat_interleave(t, num_repeats, dim);
+    return test_utils::check_tensor_close<ScalarType>(expected_repeated, repeated, 1e-04f, 1e-02f);
+}
+
+void test_repeat_interleave_fp32() {
+    assert(repeat_interleave_shapes.size() == repeat_interleave_dims.size());
+    assert(repeat_interleave_shapes.size() == repeat_interleave_num_repeats.size());
+
+    for (size_t i = 0; i < repeat_interleave_shapes.size(); ++i) {
+        printf("FP32 repeat_interleave -> shape: %s, dim: %d, num_repeats: %zu\n",
+               test_utils::shape_to_string(repeat_interleave_shapes[i]).c_str(),
+               repeat_interleave_dims[i],
+               repeat_interleave_num_repeats[i]);
+        bool cpu_pass = test_repeat_interleave<float, float>(
+            repeat_interleave_shapes[i],
+            repeat_interleave_dims[i],
+            repeat_interleave_num_repeats[i],
+            -1,
+            torch::kFloat32,
+            TensorDType::FP32);
+        bool cuda_pass = test_repeat_interleave<float, float>(
+            repeat_interleave_shapes[i],
+            repeat_interleave_dims[i],
+            repeat_interleave_num_repeats[i],
+            0,
+            torch::kFloat32,
+            TensorDType::FP32);
+        if (cuda_pass & cpu_pass) {
+            printf("%sFP32 tests passed!%s\n", GREEN, RESET);
+        }
+        else {
+            printf("%sFP32 tests failed (CUDA: %s, CPU: %s)%s\n", RED, cuda_pass ? "y" : "n", cpu_pass ? "y" : "n", RESET);
+        }
+    }
+}
+
+void test_repeat_interleave_bf16() {
+    assert(repeat_interleave_shapes.size() == repeat_interleave_dims.size());
+    assert(repeat_interleave_shapes.size() == repeat_interleave_num_repeats.size());
+
+    for (size_t i = 0; i < repeat_interleave_shapes.size(); ++i) {
+        printf("BF16 repeat_interleave -> shape: %s, dim: %d, num_repeats: %zu\n",
+               test_utils::shape_to_string(repeat_interleave_shapes[i]).c_str(),
+               repeat_interleave_dims[i],
+               repeat_interleave_num_repeats[i]);
+        bool cuda_pass = test_repeat_interleave<at::BFloat16, __nv_bfloat16>(
+            repeat_interleave_shapes[i],
+            repeat_interleave_dims[i],
+            repeat_interleave_num_repeats[i],
+            0,
+            torch::kBFloat16,
+            TensorDType::BF16);
+        bool cpu_pass = test_repeat_interleave<at::BFloat16, at::BFloat16>(
+            repeat_interleave_shapes[i],
+            repeat_interleave_dims[i],
+            repeat_interleave_num_repeats[i],
+            -1,
+            torch::kBFloat16,
+            TensorDType::BF16);
+        if (cuda_pass & cpu_pass) {
+            printf("%sBF16 tests passed!%s\n", GREEN, RESET);
+        }
+        else {
+            printf("%sBF16 tests failed (CUDA: %s, CPU: %s)%s\n", RED, cuda_pass ? "y" : "n", cpu_pass ? "y" : "n", RESET);
+        }
+    }
+}
+
+int main() {
+    test_repeat_interleave_fp32();
+    test_repeat_interleave_bf16();
+    return 0;
+}

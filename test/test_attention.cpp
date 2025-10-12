@@ -1,6 +1,9 @@
 #include "kernels/kernel.h"
 #include "test_utils.h"
+#ifndef TORCH_H
+#define TORCH_H
 #include "torch/torch.h"
+#endif
 #include <c10/util/BFloat16.h>
 #include <tuple>
 #include <vector>
@@ -46,21 +49,21 @@ AttentionResult run_attention_case(const std::vector<int64_t> &shape,
         reinterpret_cast<TensorScalar *>(O.data_ptr<TorchScalar>());
 
     Tensor tensQ(dims, static_cast<int>(dims.size()),
-                 reinterpret_cast<std::byte *>(q_ptr), /*rank=*/0, /*device=*/0,
-                 tensor_dtype, /*owns_memory=*/false);
+                 reinterpret_cast<std::byte *>(q_ptr), /*owns_memory=*/false,
+                 /*device=*/0, /*rank=*/0, tensor_dtype);
     Tensor tensK(dims, static_cast<int>(dims.size()),
-                 reinterpret_cast<std::byte *>(k_ptr), 0, 0, tensor_dtype,
-                 false);
+                 reinterpret_cast<std::byte *>(k_ptr), false, 0, 0,
+                 tensor_dtype);
     Tensor tensV(dims, static_cast<int>(dims.size()),
-                 reinterpret_cast<std::byte *>(v_ptr), 0, 0, tensor_dtype,
-                 false);
+                 reinterpret_cast<std::byte *>(v_ptr), false, 0, 0,
+                 tensor_dtype);
     Tensor tensO(dims, static_cast<int>(dims.size()),
-                 reinterpret_cast<std::byte *>(o_ptr), 0, 0, tensor_dtype,
-                 false);
+                 reinterpret_cast<std::byte *>(o_ptr), false, 0, 0,
+                 tensor_dtype);
     const std::vector<size_t> lse_dims = to_size_t_dims(lse_shape);
     Tensor tens_lse(lse_dims, static_cast<int>(lse_dims.size()),
-                    reinterpret_cast<std::byte *>(lse.data_ptr<float>()), 0, 0,
-                    TensorDType::FP32, false);
+                    reinterpret_cast<std::byte *>(lse.data_ptr<float>()), false,
+                    0, 0, TensorDType::FP32);
 
     attention(tensQ, tensK, tensV, tensO, tens_lse, "vanilla", nullptr);
     CUDA_CHECK(cudaGetLastError());

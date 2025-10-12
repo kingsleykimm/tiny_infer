@@ -1,7 +1,10 @@
 #include <cstdio>
 #include <optional>
 #include <string>
-#include <torch/torch.h>
+#ifndef TORCH_H
+#define TORCH_H
+#include "torch/torch.h"
+#endif
 #include <utility>
 #include <vector>
 
@@ -53,8 +56,8 @@ void test_rms_norm_last_dim_fp32() {
                     {static_cast<size_t>(shape.back())};
                 Tensor weight_tensor(
                     affine_dims, 1,
-                    reinterpret_cast<std::byte *>(weights.data_ptr<float>()), 0,
-                    0, TensorDType::FP32, false);
+                    reinterpret_cast<std::byte *>(weights.data_ptr<float>()),
+                    false, 0, 0, TensorDType::FP32);
                 affines.emplace(std::move(weight_tensor));
             } else {
                 expected = torch::rms_norm(input, normalized_shape);
@@ -63,8 +66,8 @@ void test_rms_norm_last_dim_fp32() {
             std::vector<size_t> dims = test_utils::to_size_t_dims(shape);
             Tensor wrapped(
                 dims, static_cast<int>(shape.size()),
-                reinterpret_cast<std::byte *>(input.data_ptr<float>()), 0, 0,
-                TensorDType::FP32, false);
+                reinterpret_cast<std::byte *>(input.data_ptr<float>()), false, 0,
+                0, TensorDType::FP32);
 
             RMSNorm(wrapped, -1, 0, affines);
             CUDA_CHECK(cudaGetLastError());
@@ -121,8 +124,8 @@ void test_rms_norm_last_dim_bf16() {
                     reinterpret_cast<__nv_bfloat16 *>(weights.data_ptr<c10::BFloat16>());
                 Tensor weight_tensor(
                     affine_dims, 1,
-                    reinterpret_cast<std::byte *>(weight_ptr), 0, 0,
-                    TensorDType::BF16, false);
+                    reinterpret_cast<std::byte *>(weight_ptr), false, 0, 0,
+                    TensorDType::BF16);
                 weight_tensor.to(0);
                 affines.emplace(std::move(weight_tensor));
             } else {
@@ -134,8 +137,8 @@ void test_rms_norm_last_dim_bf16() {
                 input.data_ptr<c10::BFloat16>());
             Tensor wrapped(
                 dims, static_cast<int>(shape.size()),
-                reinterpret_cast<std::byte *>(data_ptr), 0, 0,
-                TensorDType::BF16, false);
+                reinterpret_cast<std::byte *>(data_ptr), false, 0, 0,
+                TensorDType::BF16);
             wrapped.to(0);
 
             RMSNorm(wrapped, -1, 0, affines);

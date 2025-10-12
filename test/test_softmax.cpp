@@ -1,5 +1,8 @@
 #include <cstdio>
-#include <torch/torch.h>
+#ifndef TORCH_H
+#define TORCH_H
+#include "torch/torch.h"
+#endif
 #include <vector>
 
 #include "test_utils.h"
@@ -21,8 +24,9 @@ void test_softmax_last_dim_fp32() {
 
         std::vector<size_t> dims = test_utils::to_size_t_dims(shape);
         Tensor myT(dims, static_cast<int>(shape.size()),
-                   reinterpret_cast<std::byte *>(A.data_ptr<float>()), 0, 0,
-                   TensorDType::FP32, false);
+                   reinterpret_cast<std::byte *>(A.data_ptr<float>()),
+                   /*owns_memory=*/false, /*device=*/0, /*rank=*/0,
+                   TensorDType::FP32);
         softmax(myT, -1, NULL);
         CUDA_CHECK(cudaGetLastError());
         CUDA_CHECK(cudaDeviceSynchronize());
@@ -61,8 +65,8 @@ void test_softmax_last_dim_bf16() {
         auto *data_ptr =
             reinterpret_cast<__nv_bfloat16 *>(A.data_ptr<c10::BFloat16>());
         Tensor myT(dims, static_cast<int>(shape.size()),
-                   reinterpret_cast<std::byte *>(data_ptr), 0, 0,
-                   TensorDType::BF16, false);
+                   reinterpret_cast<std::byte *>(data_ptr), false, 0, 0,
+                   TensorDType::BF16);
         myT.to(0);
 
         softmax(myT, -1, NULL);
