@@ -47,6 +47,42 @@ struct Tensor {
     stream << ")";
     return stream.str();
   }
+  std::string to_string(int n) {
+    std::ostringstream stream;
+    stream << "Tensor(name=" << name << ", shape=" << shape_to_string()
+           << ", dtype=" << type_to_string(dtype) << ")\n";
+    stream << "[";
+    std::byte * tmp_buffer = (std::byte *) malloc(get_type_size(dtype) * n);
+    if (device >= 0) {
+      CUDA_CHECK(cudaMemcpy(tmp_buffer, data, get_type_size(dtype) * n, cudaMemcpyDeviceToHost));
+    }
+    else {
+      memcpy(tmp_buffer, data, get_type_size(dtype) * n);
+    }
+    for (size_t i = 0; i < n; i++) {
+      switch (dtype) {
+      case TensorDType::FP32:
+        stream << reinterpret_cast<float *>(tmp_buffer)[i];
+        break;
+      case TensorDType::INT32:
+        stream << reinterpret_cast<int32_t *>(tmp_buffer)[i];
+        break;
+      case TensorDType::INT64:
+        stream << reinterpret_cast<int64_t *>(tmp_buffer)[i];
+        break;
+      case TensorDType::BF16:
+        stream << static_cast<float>(reinterpret_cast<__nv_bfloat16 *>(tmp_buffer)[i]);
+        break;
+      default:
+        stream << "?";
+        break;
+      }
+      stream << ", ";
+    }
+    stream << "]";
+    free(tmp_buffer);
+    return stream.str();
+  }
 
   std::string to_string() {
     std::ostringstream stream;
@@ -105,9 +141,9 @@ struct Tensor {
 };
 
 // some nice tensor util functions
-
-Tensor zeros(const std::vector<size_t> & shape, TensorDType dtype);
-Tensor ones(const std::vector<size_t> &shape, TensorDType dtype);
+Tensor empty(const std::vector<size_t> & shape, TensorDType dtype, int device);
+Tensor zeros(const std::vector<size_t> & shape, TensorDType dtype, int device);
+Tensor ones(const std::vector<size_t> &shape, TensorDType dtype, int device);
 Tensor view(const Tensor& self, const std::vector<size_t> new_shape);
 Tensor repeat_interleave (Tensor& self, int dim, size_t num_repeats);
 Tensor deepcopy(Tensor& self);

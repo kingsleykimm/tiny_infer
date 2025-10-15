@@ -114,18 +114,40 @@ Tensor deepcopy(Tensor& self) {
 }
 
 
-Tensor zeros(const std::vector<size_t> & shape, TensorDType dtype) {
+Tensor empty(const std::vector<size_t> & shape, TensorDType dtype, int device) {
+    Tensor empty(shape, dtype);
+    empty.device = device;
+    empty.owns_memory = true;
+    size_t type_size = get_type_size(dtype);
+    if (device < 0) {
+        empty.data = (std::byte *) malloc(type_size * empty.nelem());
+    }
+    else {
+        CUDA_CHECK(cudaMalloc(&empty.data, empty.nelem() * type_size));
+    }
+    return empty;
+}
+
+Tensor zeros(const std::vector<size_t> & shape, TensorDType dtype, int device) {
     Tensor zeros(shape, dtype);
     zeros.owns_memory = true;
     size_t t_size = get_type_size(dtype);
-    zeros.data = (std::byte *) calloc(zeros.nelem(), t_size);
+    if (device < 0) {
+        zeros.data = (std::byte *) calloc(zeros.nelem(), t_size);
+    }
+    else {
+        CUDA_CHECK(cudaMalloc(&zeros.data, zeros.nbytes()));
+        void * tmp_data = calloc(zeros.nelem(), t_size);
+        CUDA_CHECK(cudaMemcpy(zeros.data, tmp_data, zeros.nelem() * t_size, cudaMemcpyHostToDevice));
+        free(tmp_data);
+    }
     return zeros;
 }
-Tensor ones(const std::vector<size_t>& shape, TensorDType dtype) {
+Tensor ones(const std::vector<size_t>& shape, TensorDType dtype, int device) {
     Tensor ones(shape, dtype);
     ones.owns_memory = true;
     size_t t_size = get_type_size(dtype);
-    ones.data = (std::byte *) malloc(t_size * ones.nelem());
+    void * tmp  = malloc(t_size * ones.nelem());
     switch (dtype) {
         case TensorDType::FP32:
             std::fill_n(ones.get_data<float>(), ones.nelem(), 1);    
@@ -139,6 +161,14 @@ Tensor ones(const std::vector<size_t>& shape, TensorDType dtype) {
         default:
             std::fill_n(ones.get_data<float>(), ones.nelem(), 1);    
                 break;
+    }
+    if (device < 0) {
+        ones.data = (std::byte *) tmp;
+    }
+    else {
+        CUDA_CHECK(cudaMalloc(&ones.data, ones.nbytes()));
+        CUDA_CHECK(cudaMemcpy(ones.data, tmp, ones.nbytes(), cudaMemcpyHostToDevice));
+        free(tmp);
     }
     return ones;
 }

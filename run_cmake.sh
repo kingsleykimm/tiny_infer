@@ -22,10 +22,18 @@ cd "$BUILD_DIR"
 
 # Configure CMake with compile_commands.json generation
 echo -e "${GREEN}Configuring CMake...${NC}"
-cmake .. \
+/sw/ubuntu2204/ebu082025/software/common/compiler/gcc/14.2.0/cmake/3.31.3/bin/cmake .. \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     -DCMAKE_CUDA_COMPILER=$(which nvcc) \
+    -DUSE_CUTLASS=ON \
+    -DCUTLASS_NVCC_ARCHS="89" \
+    -DCUTLASS_ENABLE_TOOLS=OFF \
+    -DCUTLASS_ENABLE_LIBRARY=OFF \
+    -DCUTLASS_ENABLE_EXAMPLES=OFF \
+    -DCUTLASS_ENABLE_TESTS=OFF \
+    -DCUTLASS_ENABLE_HEADERS_ONLY=ON \
+    -DMPI_CXX_FOUND=FALSE \
     -DPRECISION=${PRECISION:-BF16}
 
 # Build

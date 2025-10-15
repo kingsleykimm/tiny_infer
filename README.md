@@ -5,51 +5,28 @@ CUDA/c++ implementation of Qwen2
 
 I started this project after learning how to write CUDA kernels - I wanted to get more familiarity with completing a C++/CUDA project end to end, and what better than to try to implement an open-sourced LLM? I decided to initially begin with an inference only setting and using ggml settings. Training would require implementing backward kernels + using a lot more VRAM than I had available.
 
-## 🎯 CUDA-Aware IntelliSense Setup
 
-This project includes full CUDA-aware IntelliSense support via `compile_commands.json` and clangd!
-
-### Quick Start (3 steps)
-```bash
-# 1. Generate compile_commands.json
-make compile_commands
-
-# 2. Install clangd extension in Cursor/VS Code
-
-# 3. Restart your IDE
-```
-
-**Benefits:**
-- ✅ Accurate autocomplete for CUDA functions (`cudaMalloc`, `cudaMemcpy`, etc.)
-- ✅ Go-to-definition works for `cuda_runtime.h` and device code
-- ✅ Hover documentation for CUDA APIs
-- ✅ Error checking with exact build flags
-- ✅ No manual configuration of include paths needed
-
-**Documentation:**
-- **Quick Start**: See [`INTELLISENSE_QUICKSTART.md`](INTELLISENSE_QUICKSTART.md) (5 min read)
-- **Full Guide**: See [`INTELLISENSE_SETUP.md`](INTELLISENSE_SETUP.md) (complete troubleshooting)
-
-**Keep IntelliSense Fresh:**
-```bash
-# Re-run whenever you change build flags or add files
-make compile_commands
-```
 
 ---
 
 ## 📝 Running To-Do List
 - [ ] Test and Finish flash-attn, right naive tests + work on batched flash attention
-    - [ ] write a transpose kernel to transpose heads
-- [ ] Test and Finish SwiGLU / FFn
+    - [ ] write a transpose kernel to permute head dimension
+    - [ ] Write a hopper supported flash attention kernel
 - [ ] Write qwen2 forward function
+- [ ] opportunities for fusing:
+    - [ ] Fusing residual stream add with matmul
+- [ ] Test and Finish SwiGLU / FFn, using CUTLASS
+    - [ ] Learn how to use CutLASS + CuTE semantics to design a SwiGLU kernel
+- [ ] Write flash attention with TMA and Hopper optimizations
 - [ ] Modify rms norm to take eps as an optional argument
+- [ ] Implement KV cache for inference
+    - [ ] With KV cache quantization
+- [ ] MHA?
 - [ ] Implement safetensors loading from Huggingface
 - [ ] Implement general n-dimensional softmax, RMSNorm kernel for non-last dimension
 - [ ] Write more comprehensive unit tests for softmax and RMSNorm (edge cases, >2D, non-contiguous)
 - [ ] Add NVTXRange and NVML utils
-- [ ] Add error handling and reporting for CUDA kernel launches
-- [ ] Add CI for build and test (GitHub Actions)
 - [ ] Refactor kernel launch heuristics for better shared memory/block size selection
 
 ## Large Todos

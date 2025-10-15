@@ -14,6 +14,18 @@
 
 namespace test_utils {
 
+inline std::string shape_to_string(const std::array<size_t, 5> &shape) {
+    std::ostringstream stream;
+    stream << "(";
+    for (size_t i = 0; i < shape.size(); ++i) {
+        stream << shape[i];
+        if (i + 1 < shape.size()) {
+            stream << ", ";
+        }
+    }
+    stream << ")";
+    return stream.str();
+}
 inline std::string shape_to_string(const std::vector<int64_t> &shape) {
     std::ostringstream stream;
     stream << "(";
@@ -38,6 +50,10 @@ inline std::vector<size_t> to_size_t_dims(const std::vector<int64_t> &shape) {
 
 inline void inspect_tensor(const torch::Tensor &tensor, int n) {
     std::cout <<tensor.flatten().slice(0, 0, n) << std::endl;
+}
+
+inline void inspect_tensor(Tensor &tensor, int n) {
+    std::cout << tensor.Tensor::to_string(n) << std::endl;
 }
 
 inline bool check_tensor_close(const torch::Tensor &tensor1, const torch::Tensor &tensor2, float atol, float rtol) {

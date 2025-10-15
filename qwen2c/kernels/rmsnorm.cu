@@ -82,7 +82,7 @@ void RMSNorm(Tensor &inp, int dim, cudaStream_t stream,
              std::optional<Tensor> &affines) {
   assert(inp.device > -1 && inp.ndim < 5);
   if (affines == std::nullopt) {
-    affines = ones({inp.shape[inp.ndim - 1]}, inp.dtype);
+    affines = ones({inp.shape[inp.ndim - 1]}, inp.dtype, inp.device);
     affines->to(inp.device);
   }
   if (dim < 0) {

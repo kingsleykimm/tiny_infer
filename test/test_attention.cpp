@@ -1,11 +1,13 @@
 #include "kernels/kernel.h"
 #include "test_utils.h"
+#include <c10/core/DeviceType.h>
+#include <c10/core/TensorOptions.h>
+#include <torch/types.h>
 #ifndef TORCH_H
 #define TORCH_H
 #include "torch/torch.h"
 #endif
 #include <c10/util/BFloat16.h>
-#include <tuple>
 #include <vector>
 
 using test_utils::shape_to_string;
@@ -21,7 +23,8 @@ struct AttentionResult {
 template <typename TorchScalar, typename TensorScalar>
 AttentionResult run_attention_case(const std::vector<int64_t> &shape,
                                    torch::ScalarType torch_dtype,
-                                   TensorDType tensor_dtype) {
+                                   TensorDType tensor_dtype,
+                                   bool use_wmma) {
     const auto options =
         torch::TensorOptions().device(torch::kCUDA).dtype(torch_dtype);
     const std::vector<int64_t> lse_shape = {shape[0], shape[1], shape[2]};
@@ -65,7 +68,7 @@ AttentionResult run_attention_case(const std::vector<int64_t> &shape,
                     reinterpret_cast<std::byte *>(lse.data_ptr<float>()), false,
                     0, 0, TensorDType::FP32);
 
-    attention(tensQ, tensK, tensV, tensO, tens_lse, "vanilla", nullptr);
+    attention(tensQ, tensK, tensV, tensO, tens_lse, "vanilla", nullptr, use_wmma);
     CUDA_CHECK(cudaGetLastError());
     CUDA_CHECK(cudaDeviceSynchronize());
 
@@ -103,7 +106,7 @@ void test_flash_attention_fp32() {
         const std::string shape_str = shape_to_string(shape);
         printf("Running FP32 flash attention on shape %s\n", shape_str.c_str());
         const auto result = run_attention_case<float, float>(
-            shape, torch::kFloat32, TensorDType::FP32);
+            shape, torch::kFloat32, TensorDType::FP32, false);
 
         if (result.output_pass && result.lse_pass) {
             printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
@@ -138,7 +141,7 @@ void test_flash_attention_bf16() {
         const std::string shape_str = shape_to_string(shape);
         printf("Running BF16 flash attention on shape %s\n", shape_str.c_str());
         const auto result = run_attention_case<c10::BFloat16, __nv_bfloat16>(
-            shape, torch::kBFloat16, TensorDType::BF16);
+            shape, torch::kBFloat16, TensorDType::BF16, false);
 
         if (result.output_pass && result.lse_pass) {
             printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
@@ -158,10 +161,106 @@ void test_flash_attention_bf16() {
     }
 }
 
+void test_flash_attention_wmma_bf16() {
+    const std::vector<std::vector<int64_t>> shapes = {
+        {1, 8, 32, 128},
+        {2, 8, 64, 128},
+        {1, 4, 16, 64},
+        {2, 2, 32, 256},
+    };
+    bool all_output_pass = true;
+    bool all_lse_pass = true;
+
+    for (const auto &shape : shapes) {
+        const std::string shape_str = shape_to_string(shape);
+        printf("Running BF16 wmma flash attention on shape %s\n", shape_str.c_str());
+        const auto result = run_attention_case<c10::BFloat16, __nv_bfloat16>(
+            shape, torch::kBFloat16, TensorDType::BF16, true);
+
+        if (result.output_pass && result.lse_pass) {
+            printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
+        } else {
+            printf("\033[0;31m  shape %s failed (O:%s, LSE:%s)\033[0m\n",
+                   shape_str.c_str(), result.output_pass ? "y" : "n",
+                   result.lse_pass ? "y" : "n");
+        }
+        all_output_pass &= result.output_pass;
+        all_lse_pass &= result.lse_pass;
+    }
+
+    if (all_output_pass && all_lse_pass) {
+        printf("\033[0;32mtest_flash_attention_wmma_bf16 passed!\033[0m\n");
+    } else {
+        printf("\033[0;31mtest_flash_attention_wmma_bf16 failed!\033[0m\n");
+    }
+
+}
+
+void test_permute_fp32() {
+    const std::vector<std::vector<int64_t>> shapes = {
+        {1, 8, 32, 128},
+        {2, 8, 64, 128},
+        {1, 4, 16, 64},
+        {2, 2, 32, 256},
+    };
+    torch::TensorOptions options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kFloat32);
+
+    for (const auto& shape : shapes) {
+        std::string shape_str = shape_to_string(shape);
+        torch::Tensor t = torch::rand(shape, options);
+        t = torch::transpose(t, 2, 3).contiguous();
+        Tensor inp = from_torch_tensor(t);
+        Tensor out = empty(std::vector<size_t>(shape.begin(), shape.end()), inp.dtype, inp.device);
+        permute(inp, out, 2, 3, NULL);
+        bool pass = test_utils::check_tensor_close<float>(t, out, 1e-3, 1e-5);
+        if (pass) {
+            printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
+        } else {
+            printf("\033[0;31m  shape %s failed (O:%s)\033[0m\n",
+                   shape_str.c_str(), pass ? "y" : "n");
+        }
+    }
+}
+
+void test_permute_bf16() {
+    const std::vector<std::vector<int64_t>> shapes = {
+        {1, 32, 8, 128},
+        {2, 64, 8, 128},
+        {1, 16, 4, 64},
+            {2, 32, 4, 256},
+        };
+
+    torch::TensorOptions options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kBFloat16);
+    for (const auto& shape : shapes) {
+        std::string shape_str = shape_to_string(shape);
+        torch::Tensor t = torch::rand(shape, options);
+        Tensor inp = from_torch_tensor(t);
+        t = torch::transpose(t, 1, 2).contiguous();
+        // perform manual permute here
+        std::vector<size_t> out_shape = std::vector<size_t>(shape.begin(), shape.end());
+        std::swap(out_shape[1], out_shape[2]);        
+        Tensor out = empty(out_shape, inp.dtype, inp.device);
+        test_utils::inspect_tensor(out, 10);
+        permute(inp, out, 1, 2, NULL);
+        test_utils::inspect_tensor(out, 10);
+        bool pass = test_utils::check_tensor_close<__nv_bfloat16>(t, out, 1e-3, 1e-5);
+        if (pass) {
+            printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
+        } else {
+            printf("\033[0;31m  shape %s failed (O:%s,)\033[0m\n",
+                   shape_str.c_str(), pass ? "y" : "n");
+        }
+    }
+}
+
+
 } // namespace
 
 int main() {
     // test_flash_attention_fp32();
-    test_flash_attention_bf16();
+    // test_flash_attention_bf16();
+    // test_flash_attention_wmma_bf16();
+    test_permute_bf16();
+    // test_permute_fp32();
     return 0;
 }

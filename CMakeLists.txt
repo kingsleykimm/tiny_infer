@@ -11,6 +11,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+set(ENV{CUDACXX} /sw/ubuntu2204/ebu082025/software/common/core/cuda/12.8.1/bin/nvcc)
 
 # Output directories
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
@@ -144,6 +145,45 @@ else()
     set(CUDNN_LIBRARIES "")
 endif()
 
+option(USE_CUTLASS "Enable CUTLASS kernels" OFF)
+set(CUTLASS_ROOT "" CACHE PATH "Path to a local CUTLASS checkout to reuse")
+option(CUTLASS_FETCH "Download CUTLASS automatically when CUTLASS_ROOT is not provided" ON)
+set(CUTLASS_TAG "v3.5.1" CACHE STRING "Cutlass git tag or branch to fetch when CUTLASS_FETCH=ON")
+set(CUTLASS_ENABLE_HEADERS_ONLY ON CACHE BOOL "" FORCE)
+set(CUTLASS_ENABLE_LIBRARY OFF CACHE BOOL "" FORCE)
+set(CUTLASS_ENABLE_TOOLS OFF CACHE BOOL "" FORCE)
+set(CUTLASS_ENABLE_PROFILER OFF CACHE BOOL "" FORCE)
+set(CUTLASS_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(CUTLASS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+set(CUTLASS_INCLUDE_DIRS "")
+if(USE_CUTLASS)
+    if(CUTLASS_ROOT)
+        if(NOT EXISTS "${CUTLASS_ROOT}/include/cutlass/cutlass.h")
+            message(FATAL_ERROR "CUTLASS_ROOT (${CUTLASS_ROOT}) does not contain include/cutlass/cutlass.h")
+        endif()
+        set(_cutlass_dir "${CUTLASS_ROOT}")
+        message(STATUS "Using CUTLASS from CUTLASS_ROOT=${CUTLASS_ROOT}")
+    elseif(CUTLASS_FETCH)
+        include(FetchContent)
+        FetchContent_Declare(
+            cutlass
+            GIT_REPOSITORY https://github.com/NVIDIA/cutlass.git
+            GIT_TAG ${CUTLASS_TAG}
+            GIT_SHALLOW TRUE
+        )
+        FetchContent_MakeAvailable(cutlass)
+        set(_cutlass_dir "${cutlass_SOURCE_DIR}")
+        message(STATUS "Fetched CUTLASS into ${_cutlass_dir}")
+    else()
+        message(FATAL_ERROR "USE_CUTLASS is ON but CUTLASS_ROOT is empty and CUTLASS_FETCH is OFF")
+    endif()
+
+    set(CUTLASS_INCLUDE_DIRS
+        ${_cutlass_dir}/include
+        ${_cutlass_dir}/tools/util/include
+    )
+endif()
+
 # libtorch detection and auto-download
 set(TORCH_VERSION 2.7.0)
 
@@ -247,6 +287,11 @@ set_target_properties(qwen2c PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     CUDA_SEPARABLE_COMPILATION ON
     CUDA_RESOLVE_DEVICE_SYMBOLS ON)
+
+if(USE_CUTLASS)
+    target_include_directories(qwen2c PUBLIC ${CUTLASS_INCLUDE_DIRS})
+    target_compile_definitions(qwen2c PUBLIC USE_CUTLASS)
+endif()
 
 
 # Set properties for object library to ensure proper compilation flags

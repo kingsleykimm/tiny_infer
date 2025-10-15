@@ -3,6 +3,8 @@
 #include <nvtx3/nvToolsExt.h>
 #include <nvtx3/nvToolsExtCudaRt.h>
 
+cudaDeviceProp deviceProp;
+
 template <typename T>
 void pad_1d_tensor_right(Tensor tensor, T pad_value, int length) {
     size_t new_length = static_cast<size_t>(length);

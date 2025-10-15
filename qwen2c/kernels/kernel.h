@@ -32,7 +32,12 @@ void softmax(Tensor& inp, int dim, cudaStream_t stream);
 
 void RMSNorm(Tensor &inp, int dim, cudaStream_t stream, std::optional<Tensor>& affines);
 
-void attention(Tensor &Q, Tensor &K, Tensor &V, Tensor &O, Tensor &lse, std::string type, cudaStream_t stream);
+void attention(Tensor &Q, Tensor &K, Tensor &V, Tensor &O, Tensor &lse,
+    std::string type, cudaStream_t stream, bool use_wmma);
 
 void RoPE(Tensor &A, float rope_theta, cudaStream_t stream);
+
+void SwiGLU(Tensor &s, Tensor &gate, Tensor &output, cudaStream_t stream);
+void permute(Tensor &inp, Tensor &out, int dim1, int dim2,
+    cudaStream_t stream);
 #endif  // QWEN2C_KERNELS_KERNEL_H

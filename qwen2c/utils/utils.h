@@ -76,6 +76,15 @@ inline __device__ T from_compute(compute_t_t<T> val) {
     }
 }
 
+template <TensorDType dtype> struct tDType_t { };
+template<> struct tDType_t<TensorDType::FP32> {using type = float; };
+template<> struct tDType_t<TensorDType::BF16> {using type = __nv_bfloat16; };
+template<> struct tDType_t<TensorDType::FP16> {using type = __half; };
+
+template<TensorDType T>
+inline typename tDType_t<T>::type from_tensordtype() {
+}
+
 // based off llm.c implementation of Nvtx range
 class NvtxRange {
     public:

@@ -30,3 +30,19 @@ Tensor LayerNorm::forward(Tensor & input, int dim, cudaStream_t stream) {
     RMSNorm(input_copy, dim, stream, affines); 
     return input_copy;
 }
+
+Tensor MLP::forward(Tensor & input, cublasLtHandle_t handle, cudaStream_t stream) {
+    // put reference to entire swiglu kernel call, or non-fused matmuls + kernel
+}
+
+Tensor Attention::forward(Tensor & input, cublasLtHandle_t handle, cudaStream_t stream) {
+    // matmuls first
+
+    // transpose
+
+    // attention kernel call
+
+    // output multiply
+
+    // layer norm apply
+}

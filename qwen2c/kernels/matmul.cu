@@ -2,14 +2,97 @@
 
 #include "../utils/cublas_common.h"
 #include "../utils/cuda_common.h"
+#include "../utils/cutlass_common.h"
 #include "../utils/tensor.h"
 #include "../utils/utils.h"
 #include "kernel.h"
-template <typename T> __global__ void silu_kernel(T *D, size_t D_size) {
-  int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i < D_size) {
-    T val = D[i];
-    D[i] = val / (1 + expf(-val));
+#include <cuda_runtime.h>
+#include <cutlass/gemm/device/gemm_batched.h>
+
+// swiglu impl
+// based off
+// https://github.com/NVIDIA/cutlass/blob/main/examples/05_batched_gemm/batched_gemm.cu
+// implements C = A * B, when C is zered out / empty
+template <typename input_t, typename accum_t, typename output_t>
+cudaError_t cutlass_matmul(input_t *A, input_t *B, output_t *C, int lda,
+                           int ldb, int ldc, output_t alpha, output_t beta,
+                           int m, int n, int k, int batch_size,
+                           long int batch_stride_A, long int batch_stride_B,
+                           long int batch_stride_C) {
+  using Gemm =
+      cutlass::gemm::device::GemmBatched<input_t, cutlass::layout::RowMajor,
+                                         input_t, cutlass::layout::RowMajor,
+                                         output_t, cutlass::layout::RowMajor>;
+  Gemm gemm_op;
+  cutlass::Status status = gemm_op({{m, n, k},
+                                    {A, lda},
+                                    batch_stride_A,
+                                    {B, ldb},
+                                    batch_stride_B,
+                                    {C, ldc},
+                                    batch_stride_C,
+                                    {C, ldc},
+                                    batch_stride_C,
+                                    {alpha, beta},
+                                    batch_size});
+
+  if (status != cutlass::Status::kSuccess) {
+    printf("Error in cutlass call");
+    return cudaErrorUnknown;
+  }
+  return cudaSuccess;
+}
+
+// host side code
+void cutlass_matmul(Tensor &A, Tensor &B, Tensor &C, Tensor &D, void *alpha,
+                    void *beta) {
+
+  assert(A.dtype == B.dtype && C.dtype == D.dtype);
+  assert(A.device == B.device && B.device == C.device && C.device == D.device);
+  assert(A.ndim == B.ndim && B.ndim == C.ndim && C.ndim == D.ndim &&
+         A.ndim >= 3);
+  int m = A.shape[A.ndim - 2];
+  int k = A.shape[A.ndim - 1];
+  int n = B.shape[A.ndim - 1];
+
+  int lda = k;
+  int ldb = n;
+  int ldc = n;
+  long int batch_stride_A = m * k;
+  long int batch_stride_B = k * n;
+  long int batch_stride_C = m * n;
+  int batch_size = A.shape[0];
+
+  // Dispatch based on input and output dtypes
+  if (A.dtype == TensorDType::FP32 && C.dtype == TensorDType::FP32) {
+    cutlass_matmul<float, float, float>(
+        (float *)A.data, (float *)B.data, (float *)C.data, lda, ldb, ldc,
+        *(float *)alpha, *(float *)beta, m, n, k, batch_size, batch_stride_A,
+        batch_stride_B, batch_stride_C);
+  } else if (A.dtype == TensorDType::FP16 && C.dtype == TensorDType::FP16) {
+    cutlass_matmul<__half, float, __half>(
+        (__half *)A.data, (__half *)B.data, (__half *)C.data, lda, ldb, ldc,
+        *(__half *)alpha, *(__half *)beta, m, n, k, batch_size, batch_stride_A,
+        batch_stride_B, batch_stride_C);
+  } else if (A.dtype == TensorDType::BF16 && C.dtype == TensorDType::BF16) {
+    cutlass_matmul<__nv_bfloat16, float, __nv_bfloat16>(
+        (__nv_bfloat16 *)A.data, (__nv_bfloat16 *)B.data,
+        (__nv_bfloat16 *)C.data, lda, ldb, ldc, *(__nv_bfloat16 *)alpha,
+        *(__nv_bfloat16 *)beta, m, n, k, batch_size, batch_stride_A,
+        batch_stride_B, batch_stride_C);
+  } else if (A.dtype == TensorDType::FP16 && C.dtype == TensorDType::FP32) {
+    cutlass_matmul<__half, float, float>(
+        (__half *)A.data, (__half *)B.data, (float *)C.data, lda, ldb, ldc,
+        *(float *)alpha, *(float *)beta, m, n, k, batch_size, batch_stride_A,
+        batch_stride_B, batch_stride_C);
+  } else if (A.dtype == TensorDType::BF16 && C.dtype == TensorDType::FP32) {
+    cutlass_matmul<__nv_bfloat16, float, float>(
+        (__nv_bfloat16 *)A.data, (__nv_bfloat16 *)B.data, (float *)C.data, lda,
+        ldb, ldc, *(float *)alpha, *(float *)beta, m, n, k, batch_size,
+        batch_stride_A, batch_stride_B, batch_stride_C);
+  } else {
+    printf("Error: Unsupported dtype combination for cutlass_matmul\n");
+    assert(false);
   }
 }
 
