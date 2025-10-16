@@ -5,6 +5,7 @@
 #include "kernels/kernel.h"
 struct Linear {
     TensorDType dtype;
+    std::optional<Tensor> bias;
     size_t in_dim;
     size_t out_dim;
     Weight weight;

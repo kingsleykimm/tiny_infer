@@ -4,6 +4,7 @@
 #include "dtype.h"
 #include "tensor.h"
 #include "cuda_common.h"
+#include <cudaTypedefs.h>
 
 extern cudaDeviceProp deviceProp;
 
@@ -96,6 +97,6 @@ class NvtxRange {
 
 template <typename T>
 void pad_1d_tensor_right(Tensor tensor, T pad_value, int length);
-
+PFN_cuTensorMapEncodeTiled_v12000 get_cuTensorMapEncodeTiled_v12000();
 
 #endif  // QWEN2C_UTILS_H

@@ -11,8 +11,10 @@ I started this project after learning how to write CUDA kernels - I wanted to ge
 
 ## 📝 Running To-Do List
 - [ ] Test and Finish flash-attn, right naive tests + work on batched flash attention
-    - [ ] write a transpose kernel to permute head dimension
-    - [ ] Write a hopper supported flash attention kernel
+    - [ ] Write a hopper supported SwiGLU kernel => flash-attn kernel
+        - [ ] Understand the register matrix fragment formula, for now just do m64n16k16
+        - [ ] Understand how to write a shared memory descriptor.
+        - [ ] Understand the wgmma proxy operations that sychronize tensor core operations
 - [ ] Write qwen2 forward function
 - [ ] opportunities for fusing:
     - [ ] Fusing residual stream add with matmul
@@ -32,3 +34,5 @@ I started this project after learning how to write CUDA kernels - I wanted to ge
 ## Large Todos
 - [ ] Benchmark full inference against Pytorch
 - [ ] Implement backward kernels
+- [ ] Later optimizations:
+    - [ ]

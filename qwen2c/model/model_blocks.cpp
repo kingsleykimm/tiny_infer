@@ -4,7 +4,7 @@
 /*
 Linear layer forward pass, input should be of shape (batch_size, seq_len, in_dim)
 */
-Tensor Linear::forward(Tensor & input, cublasLtHandle_t handle, cudaStream_t stream) {
+Tensor Linear::forward(Tensor & input,cublasLtHandle_t handle, cudaStream_t stream) {
     // matmul always goes WX
     assert (input.ndim == 3);
     size_t batch_size = input.shape[0];
@@ -17,7 +17,7 @@ Tensor Linear::forward(Tensor & input, cublasLtHandle_t handle, cudaStream_t str
     std::optional<Tensor> null_tensor = std::nullopt;
     matmul(handle, this->weight.storage, input, null_tensor, 
         output_tensor, dtype_cast_ptr(input.dtype, &alpha), 
-        dtype_cast_ptr(input.dtype, &beta), nullptr, stream, false, 
+        dtype_cast_ptr(input.dtype, &beta), (this->bias != std::nullopt) ?this->bias.value().get_data<float>() : nullptr, stream, false, 
         false, seq_len, in_dim, out_dim, batch_size, workspace, workspaceSize);
     return output_tensor;
 }
