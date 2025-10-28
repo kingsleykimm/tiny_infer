@@ -9,7 +9,7 @@
 cudaDeviceProp deviceProp;
 
 template <typename T>
-void pad_1d_tensor_right(Tensor tensor, T pad_value, int length) {
+void pad_1d_tensor_right(custom::Tensor tensor, T pad_value, int length) {
     size_t new_length = static_cast<size_t>(length);
     tensor.data = reinterpret_cast<std::byte *>(
         realloc(tensor.data, sizeof(T) * new_length));

@@ -62,7 +62,7 @@ Tensor A, shape: (B, H, N, D)
   N : seq_len
   D: head_dim
 */
-void RoPE(Tensor &A, float rope_theta, cudaStream_t stream) {
+void RoPE(custom::Tensor &A, float rope_theta, cudaStream_t stream) {
   int N = A.shape[A.ndim - 2];
   int D = A.shape[A.ndim - 1];
   size_t num_elements = A.nelem() / (N * D);

@@ -40,12 +40,12 @@ bool test_repeat_interleave(const std::vector<int64_t>& shape, int dim, size_t n
     torch::Tensor t = torch::rand(shape, options);
     // shape conversion
     std::vector<size_t> conv_shape(shape.begin(), shape.end());
-    Tensor myT(conv_shape,
+    custom::Tensor myT(conv_shape,
                reinterpret_cast<void *>(t.data_ptr<TensorType>()),
                false,
                device,
                tensor_dtype);
-    Tensor repeated = repeat_interleave(myT, dim, num_repeats);
+    custom::Tensor repeated = custom::repeat_interleave(myT, dim, num_repeats);
     torch::Tensor expected_repeated = torch::repeat_interleave(t, num_repeats, dim);
     return test_utils::check_tensor_close<ScalarType>(expected_repeated, repeated, 1e-04f, 1e-02f);
 }

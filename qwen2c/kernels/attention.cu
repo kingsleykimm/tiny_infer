@@ -201,7 +201,7 @@ void attention(T *Q, T *K, T *V, T *O, float *lse, std::string type, size_t B,
   Q, K, V are going to be 4D tensors with shape (batch_size, num_heads,
   seq_len, head_dim)
 */
-void attention(Tensor &Q, Tensor &K, Tensor &V, Tensor &O, Tensor &lse,
+void attention(custom::Tensor &Q, custom::Tensor &K, custom::Tensor &V, custom::Tensor &O, custom::Tensor &lse,
                std::string type, cudaStream_t stream, bool use_wmma) {
   // couple of asserts
   assert(Q.device >= 0 && K.device >= 0 && V.device >= 0 && O.device >= 0);

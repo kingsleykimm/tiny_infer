@@ -303,7 +303,9 @@ endif()
 # )
 
 # Collect test sources
-file(GLOB TEST_SOURCES "test/*.cpp")
+file(GLOB TEST_CPP "test/*.cpp")
+file(GLOB TEST_CU "test/*.cu")
+set(TEST_SOURCES ${TEST_CPP} ${TEST_CU})
 
 # Create test executables
 foreach(TEST_SOURCE ${TEST_SOURCES})
@@ -311,7 +313,11 @@ foreach(TEST_SOURCE ${TEST_SOURCES})
     
     # Add executable with CUDA support
     add_executable(${TEST_NAME} ${TEST_SOURCE})
-    
+    if(TEST_SOURCE MATCHES "\\.cu$")
+    set_target_properties(${TEST_NAME} PROPERTIES
+    CUDA_SEPARABLE_COMPILATION ON
+    CUDA_RESOLVE_DEVICE_SYMBOLS ON)
+    endif()
     # Link qwen2c objects
     
     # Link CUDA libraries

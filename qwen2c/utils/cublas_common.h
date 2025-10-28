@@ -53,7 +53,7 @@ extern size_t workspaceSize; // for UVA servers
 // size_t workSpaceSize = 32 * 1024 * 1024; // for hopper
 extern std::byte * workspace;
 
-// cublasLtHandle_t handle;
+extern cublasLtHandle_t handle;
 inline void CUBLAS_CHECK_(cublasStatus_t status, const char * file, int line) {
     if (status != CUBLAS_STATUS_SUCCESS) {
         printf("CUBLAS error at file %s:%d, %s", file, line, _cudaGetErrorEnum(status));

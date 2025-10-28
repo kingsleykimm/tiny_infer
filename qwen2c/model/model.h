@@ -16,7 +16,7 @@ class Model {
     public:
         std::string model_type;
         TensorDType dtype;
-        std::vector<Weight> weights;
+        std::vector<custom::Weight> weights;
         int device;
         virtual void print() = 0;
 };
@@ -58,9 +58,9 @@ class Qwen2Model : public Model {
         std::string model_type = "Qwen2";
         TensorDType dtype;
         Qwen2ModelConfig config;
-        std::vector<Weight> weights;
+        std::vector<custom::Weight> weights;
         int device;
-        Tensor forward(Tensor& batch);
+        custom::Tensor forward(custom::Tensor& batch);
         void organize_model();
         void print() {
             printf("Model info for: %s, type: %s \n", model_type.c_str(), type_to_string(dtype).c_str());
@@ -70,7 +70,7 @@ class Qwen2Model : public Model {
             }
         }
     private:
-        Weight embed_tokens;
+        custom::Weight embed_tokens;
         std::vector<Attention> attention_layers;
         LayerNorm model_norm;
         Linear lm_head;

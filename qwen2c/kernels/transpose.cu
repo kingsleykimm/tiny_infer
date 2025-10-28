@@ -85,7 +85,7 @@ void permute(T *inp, T *out, int dim1, int dim2, size_t *strides,
   CUDA_CHECK(cudaFree(d_shape));
 }
 
-void permute(Tensor &inp, Tensor &out, int dim1, int dim2,
+void permute(custom::Tensor &inp, custom::Tensor &out, int dim1, int dim2,
              cudaStream_t stream) {
   size_t *strides = &(inp.strides[0]);
   size_t *shape = &(inp.shape[0]);

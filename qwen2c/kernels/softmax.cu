@@ -145,7 +145,7 @@ void softmax(T *A, int dim, int ndim, const size_t *shape,
 For softmax, tensor should already be on device at this point, throw error if
 not
 */
-void softmax(Tensor &inp, int dim, cudaStream_t stream) {
+void softmax(custom::Tensor &inp, int dim, cudaStream_t stream) {
   assert(inp.device > -1);
   if (dim < 0) {
     dim += inp.ndim;

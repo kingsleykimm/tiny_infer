@@ -52,8 +52,8 @@ inline void inspect_tensor(const torch::Tensor &tensor, int n) {
     std::cout <<tensor.flatten().slice(0, 0, n) << std::endl;
 }
 
-inline void inspect_tensor(Tensor &tensor, int n) {
-    std::cout << tensor.Tensor::to_string(n) << std::endl;
+inline void inspect_tensor(custom::Tensor &tensor, int n) {
+    std::cout << tensor.to_string(n) << std::endl;
 }
 
 inline bool check_tensor_close(const torch::Tensor &tensor1, const torch::Tensor &tensor2, float atol, float rtol) {
@@ -70,7 +70,7 @@ inline bool check_tensor_close(const torch::Tensor &tensor1, const torch::Tensor
 
 // overloaded method to check between two custom class tensors
 template <typename ScalarType>
-inline bool check_tensor_close(torch::Tensor& tensor1, Tensor& tensor2, float atol, float rtol) {
+inline bool check_tensor_close(torch::Tensor& tensor1, custom::Tensor& tensor2, float atol, float rtol) {
     // load tensor2 data into 
     std::vector<int64_t> shape_ref_vec(tensor2.shape.begin(), tensor2.shape.begin() + tensor2.ndim);
     at::IntArrayRef arr(shape_ref_vec);

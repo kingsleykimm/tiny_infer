@@ -3,20 +3,23 @@
 
 #include "../utils/tensor.h"
 #include "kernels/kernel.h"
+
+typedef struct cublasLtContext* cublasLtHandle_t;
+
 struct Linear {
     TensorDType dtype;
-    std::optional<Tensor> bias;
+    std::optional<custom::Tensor> bias;
     size_t in_dim;
     size_t out_dim;
-    Weight weight;
-    Tensor forward(Tensor & input, cublasLtHandle_t handle, cudaStream_t stream);
+    custom::Weight weight;
+    custom::Tensor forward(custom::Tensor & input, cublasLtContext* handle, cudaStream_t stream);
 };
 
 struct LayerNorm{
     TensorDType dtype;
     size_t dim;
-    Weight weight;
-    Tensor forward(Tensor & input, int dim, cudaStream_t stream);
+    custom::Weight weight;
+    custom::Tensor forward(custom::Tensor & input, int dim, cudaStream_t stream);
 };
 
 // swiglu version
@@ -25,7 +28,7 @@ struct MLP {
     Linear up_proj;
     Linear down_proj;
     Linear gate_proj;
-    Tensor forward(Tensor & input, cublasLtHandle_t handle, cudaStream_t stream);
+    custom::Tensor forward(custom::Tensor & input, cublasLtContext* handle, cudaStream_t stream);
 };
 
 
@@ -38,17 +41,17 @@ struct Attention {
     size_t num_heads;
     size_t num_kv_heads;
     bool is_gqa = false;
-    Weight W_q;
-    Weight bias_q;
-    Weight W_k;
-    Weight bias_k;
-    Weight W_v;
-    Weight bias_v;
-    Weight W_o;
+    custom::Weight W_q;
+    custom::Weight bias_q;
+    custom::Weight W_k;
+    custom::Weight bias_k;
+    custom::Weight W_v;
+    custom::Weight bias_v;
+    custom::Weight W_o;
     MLP mlp_gate;
     LayerNorm input_layernorm;
     LayerNorm post_attention_norm;
-    Tensor forward(Tensor & input, cublasLtHandle_t handle, cudaStream_t stream);
+    custom::Tensor forward(custom::Tensor & input, cublasLtContext* handle, cudaStream_t stream);
 };
 
 #endif

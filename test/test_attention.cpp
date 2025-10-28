@@ -51,20 +51,20 @@ AttentionResult run_attention_case(const std::vector<int64_t> &shape,
     auto *o_ptr =
         reinterpret_cast<TensorScalar *>(O.data_ptr<TorchScalar>());
 
-    Tensor tensQ(dims, static_cast<int>(dims.size()),
+    custom::Tensor tensQ(dims, static_cast<int>(dims.size()),
                  reinterpret_cast<std::byte *>(q_ptr), /*owns_memory=*/false,
                  /*device=*/0, /*rank=*/0, tensor_dtype);
-    Tensor tensK(dims, static_cast<int>(dims.size()),
+    custom::Tensor tensK(dims, static_cast<int>(dims.size()),
                  reinterpret_cast<std::byte *>(k_ptr), false, 0, 0,
                  tensor_dtype);
-    Tensor tensV(dims, static_cast<int>(dims.size()),
+    custom::Tensor tensV(dims, static_cast<int>(dims.size()),
                  reinterpret_cast<std::byte *>(v_ptr), false, 0, 0,
                  tensor_dtype);
-    Tensor tensO(dims, static_cast<int>(dims.size()),
+    custom::Tensor tensO(dims, static_cast<int>(dims.size()),
                  reinterpret_cast<std::byte *>(o_ptr), false, 0, 0,
                  tensor_dtype);
     const std::vector<size_t> lse_dims = to_size_t_dims(lse_shape);
-    Tensor tens_lse(lse_dims, static_cast<int>(lse_dims.size()),
+    custom::Tensor tens_lse(lse_dims, static_cast<int>(lse_dims.size()),
                     reinterpret_cast<std::byte *>(lse.data_ptr<float>()), false,
                     0, 0, TensorDType::FP32);
 
@@ -209,8 +209,8 @@ void test_permute_fp32() {
         std::string shape_str = shape_to_string(shape);
         torch::Tensor t = torch::rand(shape, options);
         t = torch::transpose(t, 2, 3).contiguous();
-        Tensor inp = from_torch_tensor(t);
-        Tensor out = empty(std::vector<size_t>(shape.begin(), shape.end()), inp.dtype, inp.device);
+        custom::Tensor inp = custom::from_torch_tensor(t);
+        custom::Tensor out = custom::empty(std::vector<size_t>(shape.begin(), shape.end()), inp.dtype, inp.device);
         permute(inp, out, 2, 3, NULL);
         bool pass = test_utils::check_tensor_close<float>(t, out, 1e-3, 1e-5);
         if (pass) {
@@ -234,12 +234,12 @@ void test_permute_bf16() {
     for (const auto& shape : shapes) {
         std::string shape_str = shape_to_string(shape);
         torch::Tensor t = torch::rand(shape, options);
-        Tensor inp = from_torch_tensor(t);
+        custom::Tensor inp = custom::from_torch_tensor(t);
         t = torch::transpose(t, 1, 2).contiguous();
         // perform manual permute here
         std::vector<size_t> out_shape = std::vector<size_t>(shape.begin(), shape.end());
         std::swap(out_shape[1], out_shape[2]);        
-        Tensor out = empty(out_shape, inp.dtype, inp.device);
+        custom::Tensor out = custom::empty(out_shape, inp.dtype, inp.device);
         test_utils::inspect_tensor(out, 10);
         permute(inp, out, 1, 2, NULL);
         test_utils::inspect_tensor(out, 10);

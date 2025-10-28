@@ -10,17 +10,11 @@ I started this project after learning how to write CUDA kernels - I wanted to ge
 ---
 
 ## 📝 Running To-Do List
-- [ ] Test and Finish flash-attn, right naive tests + work on batched flash attention
-    - [ ] Write a hopper supported SwiGLU kernel => flash-attn kernel
-        - [ ] Understand the register matrix fragment formula, for now just do m64n16k16
-        - [ ] Understand how to write a shared memory descriptor.
-        - [ ] Understand the wgmma proxy operations that sychronize tensor core operations
+- [ ] Learn Cutlass and write the SwiGLU kernel with CuteLayouts and a Dual matrix
+- [ ] Then write a flash attention Cutlass / Cute matrix
 - [ ] Write qwen2 forward function
 - [ ] opportunities for fusing:
     - [ ] Fusing residual stream add with matmul
-- [ ] Test and Finish SwiGLU / FFn, using CUTLASS
-    - [ ] Learn how to use CutLASS + CuTE semantics to design a SwiGLU kernel
-- [ ] Write flash attention with TMA and Hopper optimizations
 - [ ] Modify rms norm to take eps as an optional argument
 - [ ] Implement KV cache for inference
     - [ ] With KV cache quantization

@@ -23,7 +23,7 @@ void test_softmax_last_dim_fp32() {
         torch::Tensor expected = torch::softmax(A, -1);
 
         std::vector<size_t> dims = test_utils::to_size_t_dims(shape);
-        Tensor myT(dims, static_cast<int>(shape.size()),
+        custom::Tensor myT(dims, static_cast<int>(shape.size()),
                    reinterpret_cast<std::byte *>(A.data_ptr<float>()),
                    /*owns_memory=*/false, /*device=*/0, /*rank=*/0,
                    TensorDType::FP32);
@@ -64,7 +64,7 @@ void test_softmax_last_dim_bf16() {
         std::vector<size_t> dims = test_utils::to_size_t_dims(shape);
         auto *data_ptr =
             reinterpret_cast<__nv_bfloat16 *>(A.data_ptr<c10::BFloat16>());
-        Tensor myT(dims, static_cast<int>(shape.size()),
+        custom::Tensor myT(dims, static_cast<int>(shape.size()),
                    reinterpret_cast<std::byte *>(data_ptr), false, 0, 0,
                    TensorDType::BF16);
         myT.to(0);

@@ -44,8 +44,8 @@ cudaError_t cutlass_matmul(input_t *A, input_t *B, output_t *C, int lda,
 }
 
 // host side code
-void cutlass_matmul(Tensor &A, Tensor &B, Tensor &C, Tensor &D, void *alpha,
-                    void *beta) {
+void cutlass_matmul(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C,
+                    custom::Tensor &D, void *alpha, void *beta) {
 
   assert(A.dtype == B.dtype && C.dtype == D.dtype);
   assert(A.device == B.device && B.device == C.device && C.device == D.device);
@@ -265,11 +265,11 @@ void matmul(cublasLtHandle_t handle, const __nv_bfloat16 *A,
       batch_size, workspace, workspace_size);
 }
 
-void matmul(cublasLtHandle_t handle, Tensor &A, Tensor &B,
-            std::optional<Tensor> &C, Tensor &D, void *alpha, void *beta,
-            void *bias, cudaStream_t stream, bool transA, bool transB, int m,
-            int n, int k, int batch_size, std::byte *workspace,
-            size_t workspace_size) {
+void matmul(cublasLtHandle_t handle, custom::Tensor &A, custom::Tensor &B,
+            std::optional<custom::Tensor> &C, custom::Tensor &D, void *alpha,
+            void *beta, void *bias, cudaStream_t stream, bool transA,
+            bool transB, int m, int n, int k, int batch_size,
+            std::byte *workspace, size_t workspace_size) {
   if (A.dtype == TensorDType::FP32 && D.dtype == TensorDType::FP32) {
     if (C == std::nullopt) {
       float zero = 0;

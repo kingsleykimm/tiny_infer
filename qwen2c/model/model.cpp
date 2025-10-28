@@ -94,7 +94,7 @@ std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
         file_stream.read((char *) &tensor_dtype, 4);
         
         // create Tensor here
-        Tensor weight;
+        custom::Tensor weight;
         weight.dtype = tensor_dtype;
         weight.name = name;
         weight.ndim = (size_t)ndim;
@@ -130,7 +130,7 @@ std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
             file_stream.read(reinterpret_cast<char *> (check_ptr), tensor_size);
             CUDA_CHECK(cudaMemcpy(weight.data, check_ptr, tensor_size, cudaMemcpyHostToDevice));
         }
-        Weight model_weight = {
+        custom::Weight model_weight = {
             name,
             std::move(weight),
         };
@@ -300,6 +300,6 @@ std::unique_ptr<Model> load_model(const std::string& model_path, int device) {
 /*
 Input batch is of shape (batch_size, seq_len), assume padding
 */
-Tensor Qwen2Model::forward(Tensor& batch) {
+custom::Tensor Qwen2Model::forward(custom::Tensor& batch) {
     
 }

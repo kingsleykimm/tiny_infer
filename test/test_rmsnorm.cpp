@@ -42,7 +42,7 @@ void test_rms_norm_last_dim_fp32() {
 
             torch::Tensor input = torch::rand(shape, options);
             torch::Tensor expected;
-            std::optional<Tensor> affines;
+            std::optional<custom::Tensor> affines;
 
             const auto normalized_shape =
                 std::vector<int64_t>{shape.back()};
@@ -54,7 +54,7 @@ void test_rms_norm_last_dim_fp32() {
 
                 std::vector<size_t> affine_dims =
                     {static_cast<size_t>(shape.back())};
-                Tensor weight_tensor(
+                custom::Tensor weight_tensor(
                     affine_dims, 1,
                     reinterpret_cast<std::byte *>(weights.data_ptr<float>()),
                     false, 0, 0, TensorDType::FP32);
@@ -64,7 +64,7 @@ void test_rms_norm_last_dim_fp32() {
             }
 
             std::vector<size_t> dims = test_utils::to_size_t_dims(shape);
-            Tensor wrapped(
+            custom::Tensor wrapped(
                 dims, static_cast<int>(shape.size()),
                 reinterpret_cast<std::byte *>(input.data_ptr<float>()), false, 0,
                 0, TensorDType::FP32);
@@ -108,7 +108,7 @@ void test_rms_norm_last_dim_bf16() {
 
             torch::Tensor input = torch::rand(shape, options);
             torch::Tensor expected;
-            std::optional<Tensor> affines;
+            std::optional<custom::Tensor> affines;
 
             const auto normalized_shape =
                 std::vector<int64_t>{shape.back()};
@@ -122,7 +122,7 @@ void test_rms_norm_last_dim_bf16() {
                     {static_cast<size_t>(shape.back())};
                 auto *weight_ptr =
                     reinterpret_cast<__nv_bfloat16 *>(weights.data_ptr<c10::BFloat16>());
-                Tensor weight_tensor(
+                custom::Tensor weight_tensor(
                     affine_dims, 1,
                     reinterpret_cast<std::byte *>(weight_ptr), false, 0, 0,
                     TensorDType::BF16);
@@ -135,7 +135,7 @@ void test_rms_norm_last_dim_bf16() {
             std::vector<size_t> dims = test_utils::to_size_t_dims(shape);
             auto *data_ptr = reinterpret_cast<__nv_bfloat16 *>(
                 input.data_ptr<c10::BFloat16>());
-            Tensor wrapped(
+            custom::Tensor wrapped(
                 dims, static_cast<int>(shape.size()),
                 reinterpret_cast<std::byte *>(data_ptr), false, 0, 0,
                 TensorDType::BF16);

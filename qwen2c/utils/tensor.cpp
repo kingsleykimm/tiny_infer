@@ -1,7 +1,7 @@
 #include "tensor.h"
 #include "utils/dtype.h"
-
-void Tensor::to(int device) {
+namespace custom {
+void custom::Tensor::to(int device) {
     if (this->device == device || this->data == nullptr) return;
     assert (device >= -1);
     if (device >= 0) {
@@ -30,7 +30,7 @@ void Tensor::to(int device) {
     this->device = device;
 }
 
-void Tensor::reshape(const std::vector<int> new_shape) {
+void custom::Tensor::reshape(const std::vector<int> new_shape) {
     assert (new_shape.size() <= 5);
     size_t total_elem = 1;
     for (int i = 0; i < ndim; ++i) {
@@ -48,13 +48,13 @@ void Tensor::reshape(const std::vector<int> new_shape) {
     }
 }
 
-Tensor view(const Tensor& self, const std::vector<size_t> new_shape) {
+custom::Tensor view(const custom::Tensor& self, const std::vector<size_t> new_shape) {
     // this method is the cousin of reshape, but it actually returns a full new Tensor copy that DOES NOT own its memory
-    Tensor t (new_shape, self.data, false, self.device, self.dtype);
+    custom::Tensor t (new_shape, self.data, false, self.device, self.dtype);
     return std::move(t);
 }
 
-Tensor repeat_interleave (Tensor& self, int dim, size_t num_repeats) { // returns on the same device
+custom::Tensor repeat_interleave (custom::Tensor& self, int dim, size_t num_repeats) { // returns on the same device
     if (dim < 0) {
         dim += self.ndim;
     }
@@ -62,7 +62,7 @@ Tensor repeat_interleave (Tensor& self, int dim, size_t num_repeats) { // return
     std::vector<size_t> new_shape(self.ndim);
     std::copy(self.shape.begin(), self.shape.begin() + self.ndim, new_shape.begin());
     new_shape[dim] *= num_repeats;
-    Tensor new_T(new_shape, self.dtype);
+    custom::Tensor new_T(new_shape, self.dtype);
     new_T.device = self.device;
     new_T.ndim = self.ndim;
     new_T.owns_memory = true;
@@ -96,7 +96,7 @@ Tensor repeat_interleave (Tensor& self, int dim, size_t num_repeats) { // return
     return new_T;
 }
 
-Tensor deepcopy(Tensor& self) {
+custom::Tensor deepcopy(custom::Tensor& self) {
     std::byte * data = nullptr;
     if (self.device >= 0) {
         // CPU to GPU
@@ -109,13 +109,13 @@ Tensor deepcopy(Tensor& self) {
         data = (std::byte *) malloc(self.nbytes());
         memcpy(data, self.data, self.nbytes());
     }
-    Tensor copy({self.shape.begin(), self.shape.end()}, self.ndim, data, true, self.device, self.rank, self.dtype);
+    custom::Tensor copy({self.shape.begin(), self.shape.end()}, self.ndim, data, true, self.device, self.rank, self.dtype);
     return copy;
 }
 
 
-Tensor empty(const std::vector<size_t> & shape, TensorDType dtype, int device) {
-    Tensor empty(shape, dtype);
+custom::Tensor empty(const std::vector<size_t> & shape, TensorDType dtype, int device) {
+    custom::Tensor empty(shape, dtype);
     empty.device = device;
     empty.owns_memory = true;
     size_t type_size = get_type_size(dtype);
@@ -128,8 +128,8 @@ Tensor empty(const std::vector<size_t> & shape, TensorDType dtype, int device) {
     return empty;
 }
 
-Tensor zeros(const std::vector<size_t> & shape, TensorDType dtype, int device) {
-    Tensor zeros(shape, dtype);
+custom::Tensor zeros(const std::vector<size_t> & shape, TensorDType dtype, int device) {
+    custom::Tensor zeros(shape, dtype);
     zeros.owns_memory = true;
     size_t t_size = get_type_size(dtype);
     if (device < 0) {
@@ -143,8 +143,8 @@ Tensor zeros(const std::vector<size_t> & shape, TensorDType dtype, int device) {
     }
     return zeros;
 }
-Tensor ones(const std::vector<size_t>& shape, TensorDType dtype, int device) {
-    Tensor ones(shape, dtype);
+custom::Tensor ones(const std::vector<size_t>& shape, TensorDType dtype, int device) {
+    custom::Tensor ones(shape, dtype);
     ones.owns_memory = true;
     size_t t_size = get_type_size(dtype);
     void * tmp  = malloc(t_size * ones.nelem());
@@ -173,7 +173,7 @@ Tensor ones(const std::vector<size_t>& shape, TensorDType dtype, int device) {
     return ones;
 }
 
-Tensor from_torch_tensor(torch::Tensor tensor) {
+custom::Tensor from_torch_tensor(torch::Tensor tensor) {
     c10::ScalarType tensor_type = tensor.dtype().toScalarType();
     TensorDType dtype = from_torch_type(tensor_type);
     c10::IntArrayRef torch_shape = tensor.sizes();
@@ -193,18 +193,18 @@ Tensor from_torch_tensor(torch::Tensor tensor) {
     }
     bool owns_memory = false;
     void * data = dtype_cast_ptr(dtype, tensor.data_ptr());
-    return Tensor(conv_shape, data, owns_memory, device, dtype);
+    return custom::Tensor(conv_shape, data, owns_memory, device, dtype);
 }
 
 // Tensor constructors and operators
-Tensor::Tensor() {
+custom::Tensor::Tensor() {
     // default constructor
     this->dtype = TensorDType::FP32;
     this->ndim = 0;
     this->data = nullptr;
 }
 
-Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype) noexcept {
+custom::Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype) noexcept {
     size_t ndim = shape.size();
     assert(ndim <= 5);
     size_t acc = 1;
@@ -218,7 +218,7 @@ Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype) noexcept {
     this->device = -1;
 }
 
-Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory,TensorDType dtype) noexcept {
+custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory,TensorDType dtype) noexcept {
     size_t ndim = shape.size();
     assert(ndim <= 5);
     size_t acc = 1;
@@ -234,7 +234,7 @@ Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory,T
     this->owns_memory = owns_memory;
 }
 
-Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, int device, TensorDType dtype) noexcept {
+custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, int device, TensorDType dtype) noexcept {
     size_t ndim = shape.size();
     assert(ndim <= 5);
     size_t acc = 1;
@@ -250,7 +250,7 @@ Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, 
     this->owns_memory = owns_memory;
 }
 
-Tensor::Tensor(const std::vector<size_t> &shape, int ndim, std::byte *data,
+custom::Tensor::Tensor(const std::vector<size_t> &shape, int ndim, std::byte *data,
                bool owns_memory, int device, int rank,
                TensorDType dtype) noexcept {
     assert(ndim <= 5);
@@ -268,7 +268,7 @@ Tensor::Tensor(const std::vector<size_t> &shape, int ndim, std::byte *data,
     this->dtype = dtype;
 }
 
-Tensor::Tensor(Tensor &&other) {
+custom::Tensor::Tensor(custom::Tensor &&other) {
     data = other.data;
     owns_memory = other.owns_memory;
     device = other.device;
@@ -284,7 +284,7 @@ Tensor::Tensor(Tensor &&other) {
     other.device = -1;
 }
 
-Tensor &Tensor::operator=(Tensor &&other) {
+custom::Tensor &custom::Tensor::operator=(custom::Tensor &&other) {
     if (this == &other) {
         return *this;
     }
@@ -311,7 +311,7 @@ Tensor &Tensor::operator=(Tensor &&other) {
     return *this;
 }
 
-Tensor::~Tensor() {
+custom::Tensor::~Tensor() {
     if (device < 0 && owns_memory)
         free(this->data);
     if (device >= 0 && owns_memory)
@@ -319,10 +319,11 @@ Tensor::~Tensor() {
 }
 
 
-Tensor &Tensor::operator+(Tensor &other) {
+custom::Tensor &custom::Tensor::operator+(custom::Tensor &other) {
     if (this->device != other.device) {
         // TODO: implement
     }
     // TODO: implement
     return *this;
+}
 }

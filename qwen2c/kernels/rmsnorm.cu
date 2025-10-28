@@ -78,11 +78,11 @@ void RMSNorm(T *inp, T *affines, int dim, int ndim, size_t *shape,
   }
 }
 
-void RMSNorm(Tensor &inp, int dim, cudaStream_t stream,
-             std::optional<Tensor> &affines) {
+void RMSNorm(custom::Tensor &inp, int dim, cudaStream_t stream,
+             std::optional<custom::Tensor> &affines) {
   assert(inp.device > -1 && inp.ndim < 5);
   if (affines == std::nullopt) {
-    affines = ones({inp.shape[inp.ndim - 1]}, inp.dtype, inp.device);
+    affines = custom::ones({inp.shape[inp.ndim - 1]}, inp.dtype, inp.device);
     affines->to(inp.device);
   }
   if (dim < 0) {
