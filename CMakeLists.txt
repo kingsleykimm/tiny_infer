@@ -18,6 +18,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
+
 # Find CUDA
 find_package(CUDAToolkit REQUIRED COMPONENTS cudart cublas cublasLt nvml)
 
@@ -48,17 +49,21 @@ endif()
 
 message(STATUS "GPU Compute Capability: ${GPU_COMPUTE_CAPABILITY}")
 
-# Set CUDA architectures
-if(GPU_COMPUTE_CAPABILITY)
-    set(CMAKE_CUDA_ARCHITECTURES ${GPU_COMPUTE_CAPABILITY})
-endif()
+# # Set CUDA architectures
+# if(GPU_COMPUTE_CAPABILITY)
+#     set(CMAKE_CUDA_ARCHITECTURES ${GPU_COMPUTE_CAPABILITY})
+# endif()
 
+# need at least hopper
+# if (NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+#     set(CMAKE_CUDA_ARCHITECTURES 90)
+# endif()
 # Compiler flags
 set(CMAKE_CXX_FLAGS_RELEASE "-Ofast -march=native")
 set(CMAKE_CXX_FLAGS_DEBUG "-g -O0")
 
 # CUDA flags
-set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} --threads=0 --use_fast_math -Xcompiler -fPIC")
+set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} --threads=0 --use_fast_math -Xcompiler -fPIC -DNDEBUG --generate-code=arch=compute_90a,code=sm_90a")
 set(CMAKE_CUDA_FLAGS_RELEASE "-O3")
 set(CMAKE_CUDA_FLAGS_DEBUG "-g -G -O0")
 

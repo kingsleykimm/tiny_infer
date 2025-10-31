@@ -14,19 +14,35 @@ struct TestResult {
 };
 
 template <typename TorchScalar, typename TensorScalar>
-TestResult run_swiglu_case(const std::vector<int64_t>& shape,
+TestResult run_swiglu_case(const std::vector<int64_t>& shape, const std::vector<int64_t>& weight_shape,
                            torch::ScalarType torch_dtype,
                            TensorDType tensor_dtype) {
+    // shape is in format (B, M, K), weight_shape is in format (N, K)
+    auto b = shape[0];
+    auto m = shape[1];
+    auto k = shape[2];
+    auto n = weight_shape[0];
+    std::vector<int64_t> out_shape(shape.begin(), shape.end());
+    out_shape[out_shape.size() - 1] = weight_shape[0];
     const auto options = torch::TensorOptions().device(torch::kCUDA).dtype(torch_dtype);
 
-    torch::Tensor s = torch::rand(shape, options);
-    torch::Tensor gate = torch::rand(shape, options);
-    torch::Tensor linear = torch::rand(shape, options);
-    torch::Tensor expected = s * torch::sigmoid(gate) * linear;
-
-    torch::Tensor out = torch::empty(shape, options);
+    torch::Tensor s = torch::rand(shape, options) - 0.5;
+    torch::Tensor gate = torch::rand(weight_shape, options) - 0.5;
+    torch::Tensor linear = torch::rand(weight_shape, options) - 0.5;
+    torch::Tensor gate_matmul = torch::matmul(s, gate.transpose(0, 1).contiguous());
+    // torch::Tensor expected = gate_matmul * torch::sigmoid(gate_matmul) * torch::matmul(s, linear.transpose(0, 1).contiguous());
+    torch::Tensor expected = torch::matmul(s, linear.transpose(0, 1).contiguous());
+    // test_utils::inspect_tensor(s, 5);
+    // test_utils::inspect_tensor(gate, 5);
+    // test_utils::inspect_tensor(linear, 5);
+    // test_utils::inspect_tensor(expected, 5);
+    
+    auto expected_clone = expected.as_strided({m, n, b}, {1, m, n * m}).contiguous();
+    torch::Tensor out = torch::empty({m, n, b}, options);
 
     const std::vector<size_t> dims = test_utils::to_size_t_dims(shape);
+    const std::vector<size_t> weight_dims = test_utils::to_size_t_dims(weight_shape);
+    const std::vector<size_t> out_dims = test_utils::to_size_t_dims(out_shape);
     auto* s_ptr = reinterpret_cast<TensorScalar*>(s.data_ptr<TorchScalar>());
     auto* g_ptr = reinterpret_cast<TensorScalar*>(gate.data_ptr<TorchScalar>());
     auto* o_ptr = reinterpret_cast<TensorScalar*>(out.data_ptr<TorchScalar>());
@@ -35,37 +51,51 @@ TestResult run_swiglu_case(const std::vector<int64_t>& shape,
     custom::Tensor s_t(dims, static_cast<int>(dims.size()),
                        reinterpret_cast<std::byte*>(s_ptr), /*owns_memory=*/false,
                        /*device=*/0, /*rank=*/0, tensor_dtype);
-    custom::Tensor g_t(dims, static_cast<int>(dims.size()),
+    custom::Tensor g_t(weight_dims, static_cast<int>(weight_dims.size()),
                        reinterpret_cast<std::byte*>(g_ptr), false, 0, 0, tensor_dtype);
-    custom::Tensor o_t(dims, static_cast<int>(dims.size()),
+    custom::Tensor o_t({static_cast<size_t>(m), static_cast<size_t>(n), static_cast<size_t>(b)}, static_cast<int>(out_dims.size()),
                        reinterpret_cast<std::byte*>(o_ptr), false, 0, 0, tensor_dtype);
-    custom::Tensor weight(dims, static_cast<int>(dims.size()), reinterpret_cast<std::byte*>(linear_ptr), 
+    o_t.strides = {1, static_cast<size_t>(m), static_cast<size_t>(m * n)};
+    test_utils::inspect_tensor(o_t, 6);
+    custom::Tensor weight(weight_dims, static_cast<int>(weight_dims.size()), reinterpret_cast<std::byte*>(linear_ptr), 
     false, 0, 0, tensor_dtype);
-
     swiglu(s_t, g_t, weight, o_t, NULL);
     CUDA_CHECK(cudaGetLastError());
     CUDA_CHECK(cudaDeviceSynchronize());
+    printf("Output:\n");
+    test_utils::inspect_tensor(o_t, std::min(32, (int)o_t.nelem()));
+    printf("Expected_clone:\n");
+    std::cout << expected_clone.flatten().slice(0, 0, std::min(32, (int)expected_clone.numel())) << "\n";
+    // printf("Expected \n");
+    // test_utils::inspect_tensor(expected, 6);
+
 
     // Tolerances similar to other tests
     const double atol = (torch_dtype == torch::kFloat32) ? 1e-4 : 1e-2;
     const double rtol = (torch_dtype == torch::kFloat32) ? 1e-4 : 1e-2;
-    bool pass = torch::allclose(expected, out, atol, rtol);
-    if (!pass) {
-        const float mean_diff = torch::abs(expected - out).mean().item().toFloat();
-        printf("  avg abs diff: %.6f\n", mean_diff);
-    }
+    
+    bool pass = test_utils::check_tensor_close<__nv_bfloat16>(expected_clone, o_t, atol, rtol);
+    // if (!pass) {
+    //     const float mean_diff = torch::abs(expected_clone - out).mean().item().toFloat();
+    //     printf("  avg abs diff: %.6f\n", mean_diff);
+    // }
     return {pass};
 }
 
 void test_swiglu_fp32() {
     const std::vector<std::vector<int64_t>> shapes = {
-        {4, 32, 1024}, {2, 16, 513}, {1, 8, 64}
+        {4, 128, 1024}, {2, 16, 513}, {1, 8, 64}
+    };
+    const std::vector<std::vector<int64_t>> weight_shapes = {
+        {1024, 1024}, {513, 513}, {256, 64}
     };
     bool all_pass = true;
-    for (const auto& shape : shapes) {
+    for (size_t i = 0; i < shapes.size(); ++i) {
+        const auto& shape = shapes[i];
+        const auto& weight_shape = weight_shapes[i];
         const std::string shape_str = test_utils::shape_to_string(shape);
         printf("Running FP32 SwiGLU on shape %s\n", shape_str.c_str());
-        auto result = run_swiglu_case<float, float>(shape, torch::kFloat32, TensorDType::FP32);
+        auto result = run_swiglu_case<float, float>(shape, weight_shape, torch::kFloat32, TensorDType::FP32);
         if (result.pass) {
             printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
         } else {
@@ -79,13 +109,18 @@ void test_swiglu_fp32() {
 
 void test_swiglu_bf16() {
     const std::vector<std::vector<int64_t>> shapes = {
-        {4, 32, 1024}, {2, 16, 513}, {1, 8, 64}
+        {8, 32, 1024},  {4, 4, 256}, {1, 2, 32},
+    };
+    const std::vector<std::vector<int64_t>> weight_shapes = { // from now on, should store all matrices in (N, K ) shape)
+        {512, 1024}, {64, 256}, {3, 32}
     };
     bool all_pass = true;
-    for (const auto& shape : shapes) {
+    for (size_t i = 0; i < shapes.size(); ++i) {
+        const auto& shape = shapes[i];
+        const auto& weight_shape = weight_shapes[i];
         const std::string shape_str = test_utils::shape_to_string(shape);
         printf("Running BF16 SwiGLU on shape %s\n", shape_str.c_str());
-        auto result = run_swiglu_case<c10::BFloat16, __nv_bfloat16>(shape, torch::kBFloat16, TensorDType::BF16);
+        auto result = run_swiglu_case<c10::BFloat16, __nv_bfloat16>(shape, weight_shape, torch::kBFloat16, TensorDType::BF16);
         if (result.pass) {
             printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
         } else {

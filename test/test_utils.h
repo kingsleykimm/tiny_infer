@@ -74,9 +74,13 @@ inline bool check_tensor_close(torch::Tensor& tensor1, custom::Tensor& tensor2, 
     // load tensor2 data into 
     std::vector<int64_t> shape_ref_vec(tensor2.shape.begin(), tensor2.shape.begin() + tensor2.ndim);
     at::IntArrayRef arr(shape_ref_vec);
+    std::vector<int64_t> strides_vec(tensor2.strides.begin(), tensor2.strides.begin() + tensor2.ndim);
+    at::IntArrayRef strides(strides_vec);
     torch::TensorOptions options;
+    printf("Torch shape: %s\n", shape_to_string(tensor1.sizes().vec()).c_str());
+    printf("Shape: %s, Strides: %s\n", shape_to_string(tensor2.shape).c_str(), shape_to_string(tensor2.strides).c_str());
     options = torch::TensorOptions().device(tensor1.device()).dtype(tensor1.dtype());
-    torch::Tensor tens2 = torch::from_blob(tensor2.get_data<ScalarType>(), arr, options);
+    torch::Tensor tens2 = torch::from_blob(tensor2.get_data<ScalarType>(), arr, strides,options);
     bool pass = torch::allclose(tensor1, tens2, rtol, atol);
     if (!pass) {
         std::cout << "Tensor mismatch" << std::endl;

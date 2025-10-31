@@ -25,10 +25,11 @@ echo -e "${GREEN}Configuring CMake...${NC}"
 /sw/ubuntu2204/ebu082025/software/common/compiler/gcc/14.2.0/cmake/3.31.3/bin/cmake .. \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-    -DCMAKE_CUDA_ARCHITECTURES=90 \
     -DCMAKE_CUDA_COMPILER=$(which nvcc) \
     -DUSE_CUTLASS=ON \
-    -DCUTLASS_NVCC_ARCHS="89 90a" \
+    -DCUDA_VERSION=12.8 \
+    -DCUTLASS_NVCC_ARCHS=90a \
+    -DGPU_COMPUTE_CAPABILITY=90a \
     -DCUTLASS_ENABLE_TOOLS=OFF \
     -DCUTLASS_ENABLE_LIBRARY=OFF \
     -DCUTLASS_ENABLE_EXAMPLES=OFF \
