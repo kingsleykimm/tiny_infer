@@ -55,15 +55,17 @@ message(STATUS "GPU Compute Capability: ${GPU_COMPUTE_CAPABILITY}")
 # endif()
 
 # need at least hopper
-# if (NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-#     set(CMAKE_CUDA_ARCHITECTURES 90)
-# endif()
+if (NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(CMAKE_CUDA_ARCHITECTURES 90a)
+endif()
+# set(TORCH_CUDA_ARCH_LIST 90)
 # Compiler flags
-set(CMAKE_CXX_FLAGS_RELEASE "-Ofast -march=native")
-set(CMAKE_CXX_FLAGS_DEBUG "-g -O0")
+# set(CMAKE_CXX_FLAGS_RELEASE "-Ofast -march=native")
+# set(CMAKE_CXX_FLAGS_DEBUG "-g -O0")
 
 # CUDA flags
-set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} --threads=0 --use_fast_math -Xcompiler -fPIC -DNDEBUG --generate-code=arch=compute_90a,code=sm_90a")
+set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} --threads=0 --use_fast_math -Xcompiler -fPIC")
+set(TORCH_CUDA_ARCH_LIST "9.0a")
 set(CMAKE_CUDA_FLAGS_RELEASE "-O3")
 set(CMAKE_CUDA_FLAGS_DEBUG "-g -G -O0")
 
@@ -151,16 +153,10 @@ else()
 endif()
 
 option(USE_CUTLASS "Enable CUTLASS kernels" OFF)
-set(CUTLASS_ROOT "" CACHE PATH "Path to a local CUTLASS checkout to reuse")
-option(CUTLASS_FETCH "Download CUTLASS automatically when CUTLASS_ROOT is not provided" ON)
-set(CUTLASS_TAG "v3.5.1" CACHE STRING "Cutlass git tag or branch to fetch when CUTLASS_FETCH=ON")
-set(CUTLASS_ENABLE_HEADERS_ONLY ON CACHE BOOL "" FORCE)
-set(CUTLASS_ENABLE_LIBRARY OFF CACHE BOOL "" FORCE)
-set(CUTLASS_ENABLE_TOOLS OFF CACHE BOOL "" FORCE)
-set(CUTLASS_ENABLE_PROFILER OFF CACHE BOOL "" FORCE)
-set(CUTLASS_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(CUTLASS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
-set(CUTLASS_INCLUDE_DIRS "")
+set(CUTLASS_ROOT ${CMAKE_BINARY_DIR}/_deps/cutlass-src)
+option(CUTLASS_FETCH "Download CUTLASS automatically when CUTLASS_ROOT is not provided" OOF)
+set(CUTLASS_TAG "v4.2.0" CACHE STRING "Cutlass git tag or branch to fetch when CUTLASS_FETCH=ON")
+
 if(USE_CUTLASS)
     if(CUTLASS_ROOT)
         if(NOT EXISTS "${CUTLASS_ROOT}/include/cutlass/cutlass.h")
@@ -170,15 +166,31 @@ if(USE_CUTLASS)
         message(STATUS "Using CUTLASS from CUTLASS_ROOT=${CUTLASS_ROOT}")
     elseif(CUTLASS_FETCH)
         include(FetchContent)
+        
+        # Always remove the old CUTLASS directory before fetching
+        set(_cutlass_cache_dir "${CMAKE_BINARY_DIR}/_deps/cutlass-src")
+        # if(EXISTS "${_cutlass_cache_dir}")
+        #     message(STATUS "Removing old CUTLASS cache at ${_cutlass_cache_dir}")
+        #     file(REMOVE_RECURSE "${_cutlass_cache_dir}")
+        # endif()
+        
+        set(CUTLASS_ENABLE_HEADERS_ONLY ON CACHE BOOL "" FORCE)
+        set(CUTLASS_ENABLE_LIBRARY OFF CACHE BOOL "" FORCE)
+        set(CUTLASS_ENABLE_TOOLS OFF CACHE BOOL "" FORCE)
+        set(CUTLASS_ENABLE_PROFILER OFF CACHE BOOL "" FORCE)
+        set(CUTLASS_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
+        set(CUTLASS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+        
         FetchContent_Declare(
             cutlass
             GIT_REPOSITORY https://github.com/NVIDIA/cutlass.git
             GIT_TAG ${CUTLASS_TAG}
             GIT_SHALLOW TRUE
+            UPDATE_DISCONNECTED FALSE
         )
         FetchContent_MakeAvailable(cutlass)
         set(_cutlass_dir "${cutlass_SOURCE_DIR}")
-        message(STATUS "Fetched CUTLASS into ${_cutlass_dir}")
+        message(STATUS "Using CUTLASS from ${_cutlass_dir}")
     else()
         message(FATAL_ERROR "USE_CUTLASS is ON but CUTLASS_ROOT is empty and CUTLASS_FETCH is OFF")
     endif()
@@ -187,10 +199,12 @@ if(USE_CUTLASS)
         ${_cutlass_dir}/include
         ${_cutlass_dir}/tools/util/include
     )
+else()
+    set(CUTLASS_INCLUDE_DIRS "")
 endif()
 
 # libtorch detection and auto-download
-set(TORCH_VERSION 2.7.0)
+set(TORCH_VERSION 2.9.0)
 
 include(FetchContent)
 
@@ -376,6 +390,8 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/run_qwen2.cpp)
         CUDA_RESOLVE_DEVICE_SYMBOLS ON
     )
 endif()
+
+string(APPEND CMAKE_CUDA_FLAGS " -arch=sm_90a")
 
 # Print configuration summary
 message(STATUS "--------------------------------------------")

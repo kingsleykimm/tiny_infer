@@ -1,11 +1,8 @@
-// #include "kernel.h"
-// #include <asm-generic/errno.h>
-// #include <cuda.h>
-// #include <cuda/barrier>
-// #include <cuda_runtime.h>
-// #include <mma.h>
-// #include <type_traits>
-
+#include "kernel.h"
+#include <cute/tensor.hpp>
+#include <cutlass/cutlass.h>
+using namespace cutlass;
+using namespace cute;
 // __device__ CUtensorMap global_tensor_map;
 // // only supported types are ones supported by wgmma call
 // using barrier = cuda::barrier<cuda::thread_scope_block>;
@@ -215,3 +212,57 @@
 //       CU_TENSOR_MAP_L2_PROMOTION_NONE,
 //       CUtensorMapFloatOOBfill::CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
 // }
+
+template <class TQ, class TK, class TV, class TO>
+void kernel_attention(TQ *Query, TK *Key, TV *Value, TO *Output, float lse,
+                      int B, int num_heads, int M, int K, int N,
+                      cudaStream_t stream) {
+
+  int bM = Int<64>{};
+  int bN = Int<64>{};
+  int bK = Int<32>{};
+
+  // make tensors have shape (X, K, num_heads * batch), so blockIdx.z is also
+  // this batch
+  auto dQ = make_stride(K, Int<1>{}, M * K);
+  auto dK = make_stride(K, Int<1>{}, N * K);
+  auto dV = make_stride(K, Int<1>{}, N * K);
+
+  auto mQ = make_tensor(Query, make_shape(M, K, B * num_heads), dQ);
+  auto mK = make_tensor(Key, make_shape(N, K, B * num_heads), dK);
+  auto mV = make_tensor(Value, make_shape(N, K, B * num_heads), dV);
+
+  auto P = Int<1>{};
+  auto sMemQ = tile_to_shape(GMMA::Layout_K_SW64_Atom<TQ>{},
+                             make_shape(bM, bK, 1, P), Step<_2, _1, _3>{});
+  auto sMemK = tile_to_shape(GMMA::Layout_K_SW64_Atom<TK>{},
+                             make_shape(bN, bK, 1, P), Step<_2, _1, _3>{});
+  auto sMemV = tile_to_shape(GMMA::Layout_K_SW64_Atom<TV>{},
+                             make_shape(bN, bK, 1, P), Step<_2, _1, _3>{});
+
+  auto ctaQ = make_tile(bM, bK, 1); // used for O as well
+  auto ctaK = make_tile(bN, bK, 1); // used for V as well
+
+  const auto cluster_layout = make_shape(Int<2>{}, Int<2>{}, Int<1>{});
+  Copy_Atom tma_q = make_tma_atom(SM90_TMA_LOAD_MULTICAST{}, mQ(_, _, 0),
+                                  sMemQ(_, _, _, 0), ctaQ);
+}
+
+void cutlass_attention_bf16_fp32(custom::Tensor &Query, custom::Tensor &Key,
+                                 custom::Tensor &Value, custom::Tensor &O,
+                                 custom::Tensor &lse) {
+  // will be of shape (B, num_heads, M, K) and K will be of shape (B, num_heads,
+  // N, K) V is shape (B, num_heads, N, K), O is shape (B, num_heads, M, K)
+
+  // fused multihead attention also presents the opportunity to fuse the first
+  // matmul as well, but this could be later
+  int B = Query.shape[0];
+  int num_heads = Query.shape[1];
+  int M = Query.shape[2]; // (seq_len)
+  int K = Query.shape[3];
+  int N = Key.shape[2];
+
+  assert(Query.dtype == TensorDType::BF16 && Key.dtype == TensorDType::BF16 &&
+         Value.dtype == TensorDType::BF16 && O.dtype == TensorDType::BF16 &&
+         lse.dtype == TensorDType::FP32);
+}

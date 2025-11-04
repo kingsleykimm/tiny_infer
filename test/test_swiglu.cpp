@@ -1,5 +1,6 @@
 #include "test_utils.h"
 #include "../qwen2c/kernels/kernel.h"
+#include <torch/nn/modules/activation.h>
 #ifndef TORCH_H
 #define TORCH_H
 #include "torch/torch.h"
@@ -29,16 +30,19 @@ TestResult run_swiglu_case(const std::vector<int64_t>& shape, const std::vector<
     torch::Tensor s = torch::rand(shape, options) - 0.5;
     torch::Tensor gate = torch::rand(weight_shape, options) - 0.5;
     torch::Tensor linear = torch::rand(weight_shape, options) - 0.5;
-    torch::Tensor gate_matmul = torch::matmul(s, gate.transpose(0, 1).contiguous());
-    // torch::Tensor expected = gate_matmul * torch::sigmoid(gate_matmul) * torch::matmul(s, linear.transpose(0, 1).contiguous());
-    torch::Tensor expected = torch::matmul(s, linear.transpose(0, 1).contiguous());
+    torch::Tensor gate_matmul = torch::matmul(s, gate.transpose(0, 1));
+    torch::Tensor linear_matmul = torch::matmul(s, linear.transpose(0, 1));
+    torch::Tensor gate_activation = torch::nn::functional::silu(gate_matmul);
+    torch::Tensor expected = linear_matmul;
     // test_utils::inspect_tensor(s, 5);
     // test_utils::inspect_tensor(gate, 5);
     // test_utils::inspect_tensor(linear, 5);
     // test_utils::inspect_tensor(expected, 5);
-    
-    auto expected_clone = expected.as_strided({m, n, b}, {1, m, n * m}).contiguous();
+    auto expected_clone = linear_matmul.permute({1, 2, 0}).clone();
+    // auto expected_clone = expected.as_strided({m, n, b}, {1, m, n * m});
+    // auto expected_clone = expected.reshape({m, n, b}).contiguous();
     torch::Tensor out = torch::empty({m, n, b}, options);
+    // Now strides are (N, 1, M*N) which matches your dC = {1, m, m*n} after accounting for (M,N,B) indexing
 
     const std::vector<size_t> dims = test_utils::to_size_t_dims(shape);
     const std::vector<size_t> weight_dims = test_utils::to_size_t_dims(weight_shape);
@@ -55,17 +59,16 @@ TestResult run_swiglu_case(const std::vector<int64_t>& shape, const std::vector<
                        reinterpret_cast<std::byte*>(g_ptr), false, 0, 0, tensor_dtype);
     custom::Tensor o_t({static_cast<size_t>(m), static_cast<size_t>(n), static_cast<size_t>(b)}, static_cast<int>(out_dims.size()),
                        reinterpret_cast<std::byte*>(o_ptr), false, 0, 0, tensor_dtype);
-    o_t.strides = {1, static_cast<size_t>(m), static_cast<size_t>(m * n)};
-    test_utils::inspect_tensor(o_t, 6);
+    o_t.strides = {static_cast<size_t>(n), static_cast<size_t>(1), static_cast<size_t>(m * n)};
     custom::Tensor weight(weight_dims, static_cast<int>(weight_dims.size()), reinterpret_cast<std::byte*>(linear_ptr), 
     false, 0, 0, tensor_dtype);
     swiglu(s_t, g_t, weight, o_t, NULL);
-    CUDA_CHECK(cudaGetLastError());
-    CUDA_CHECK(cudaDeviceSynchronize());
-    printf("Output:\n");
-    test_utils::inspect_tensor(o_t, std::min(32, (int)o_t.nelem()));
-    printf("Expected_clone:\n");
-    std::cout << expected_clone.flatten().slice(0, 0, std::min(32, (int)expected_clone.numel())) << "\n";
+    // printf("Expected:\n");
+    // test_utils::inspect_tensor(expected_clone, 0, std::min((size_t)expected_clone.numel(), (size_t)265));
+    // printf("Actual:\n");
+    // test_utils::inspect_tensor(o_t, 0, std::min(o_t.nelem(), (size_t)265));
+
+    
     // printf("Expected \n");
     // test_utils::inspect_tensor(expected, 6);
 
@@ -109,7 +112,7 @@ void test_swiglu_fp32() {
 
 void test_swiglu_bf16() {
     const std::vector<std::vector<int64_t>> shapes = {
-        {8, 32, 1024},  {4, 4, 256}, {1, 2, 32},
+        {8, 64, 1024},  {4, 4, 256}, {2, 2, 32}
     };
     const std::vector<std::vector<int64_t>> weight_shapes = { // from now on, should store all matrices in (N, K ) shape)
         {512, 1024}, {64, 256}, {3, 32}

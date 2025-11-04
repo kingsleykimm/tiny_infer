@@ -48,17 +48,17 @@ namespace custom {
       stream << ")";
       return stream.str();
     }
-    std::string to_string(int n) {
+    std::string to_string(int n, int s = 0, int e = -1) {
       std::ostringstream stream;
       stream << "Tensor(name=" << name << ", shape=" << shape_to_string()
              << ", dtype=" << type_to_string(dtype) << ")\n";
       stream << "[";
       std::byte * tmp_buffer = (std::byte *) malloc(get_type_size(dtype) * n);
       if (device >= 0) {
-        CUDA_CHECK(cudaMemcpy(tmp_buffer, data, get_type_size(dtype) * n, cudaMemcpyDeviceToHost));
+        CUDA_CHECK(cudaMemcpy(tmp_buffer, data + s * get_type_size(dtype), get_type_size(dtype) * n, cudaMemcpyDeviceToHost));
       }
       else {
-        memcpy(tmp_buffer, data, get_type_size(dtype) * n);
+        memcpy(tmp_buffer, data + s * get_type_size(dtype), get_type_size(dtype) * n);
       }
       for (size_t i = 0; i < n; i++) {
         switch (dtype) {

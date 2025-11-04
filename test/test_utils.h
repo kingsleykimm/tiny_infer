@@ -49,12 +49,23 @@ inline std::vector<size_t> to_size_t_dims(const std::vector<int64_t> &shape) {
 }
 
 inline void inspect_tensor(const torch::Tensor &tensor, int n) {
-    std::cout <<tensor.flatten().slice(0, 0, n) << std::endl;
+    std::cout << tensor.flatten().slice(0, 0, n) << std::endl;
 }
 
 inline void inspect_tensor(custom::Tensor &tensor, int n) {
-    std::cout << tensor.to_string(n) << std::endl;
+    std::cout << tensor.to_string(n, 0, -1) << std::endl;
 }
+
+inline void inspect_tensor(const torch::Tensor &tensor, int s, int e) {
+    std::cout << tensor.flatten().slice(0, s, e) << std::endl;
+}
+
+
+inline void inspect_tensor(custom::Tensor &tensor, int s, int e) {
+    std::cout << tensor.to_string(e - s, s, e) << std::endl;
+}
+
+
 
 inline bool check_tensor_close(const torch::Tensor &tensor1, const torch::Tensor &tensor2, float atol, float rtol) {
     bool pass = torch::allclose(tensor1, tensor2, atol, rtol);
@@ -77,17 +88,27 @@ inline bool check_tensor_close(torch::Tensor& tensor1, custom::Tensor& tensor2, 
     std::vector<int64_t> strides_vec(tensor2.strides.begin(), tensor2.strides.begin() + tensor2.ndim);
     at::IntArrayRef strides(strides_vec);
     torch::TensorOptions options;
-    printf("Torch shape: %s\n", shape_to_string(tensor1.sizes().vec()).c_str());
+    printf("Torch shape: %s, Strides: %s\n", shape_to_string(tensor1.sizes().vec()).c_str(), shape_to_string(tensor1.strides().vec()).c_str());
     printf("Shape: %s, Strides: %s\n", shape_to_string(tensor2.shape).c_str(), shape_to_string(tensor2.strides).c_str());
     options = torch::TensorOptions().device(tensor1.device()).dtype(tensor1.dtype());
     torch::Tensor tens2 = torch::from_blob(tensor2.get_data<ScalarType>(), arr, strides,options);
+    // std::cout << "Expected: \n";
+    // std::cout << tensor1.flatten().slice(0, 255, std::min(355, (int)tensor1.numel())) << "\n";
+    // std::cout << "Actual: \n";
+    // std::cout << tens2.flatten().slice(0, 255, std::min(355, (int)tens2.numel())) << "\n";
     bool pass = torch::allclose(tensor1, tens2, rtol, atol);
     if (!pass) {
+        int argmax_ind = torch::abs(tensor1 - tens2).argmax().item().toInt();
         std::cout << "Tensor mismatch" << std::endl;
-        std::cout << "Diff: " << torch::abs(tensor1 - tens2).mean().item().toFloat() << std::endl;
+        std::cout << "Ind Diff: " << torch::abs(tensor1 - tens2).argmax().item().toFloat() << std::endl;
+        std::cout << "Diff: " << torch::abs(tensor1 - tens2).max().item().toFloat() << std::endl;
+        std::cout << "Tensor 1 : " << tensor1.flatten()[argmax_ind].item() << std::endl;
+        std::cout << "Tensor 2 : " << tens2.flatten()[argmax_ind].item() << std::endl;
     }
     else {
         std::cout << "Tensor passed" << std::endl;
+        std::cout << "Ind Diff: " << torch::abs(tensor1 - tens2).argmax().item().toFloat() << std::endl;
+        std::cout << "Diff: " << torch::abs(tensor1 - tens2).max().item().toFloat() << std::endl;
     }
     return pass;
 }
