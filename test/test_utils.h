@@ -1,6 +1,8 @@
 #ifndef TEST_TEST_UTILS_H
 #define TEST_TEST_UTILS_H
 
+#include "utils/dtype.h"
+#include <c10/core/Device.h>
 #include <iostream>
 #include <cstdint>
 #include <sstream>
@@ -88,10 +90,10 @@ inline bool check_tensor_close(torch::Tensor& tensor1, custom::Tensor& tensor2, 
     std::vector<int64_t> strides_vec(tensor2.strides.begin(), tensor2.strides.begin() + tensor2.ndim);
     at::IntArrayRef strides(strides_vec);
     torch::TensorOptions options;
-    printf("Torch shape: %s, Strides: %s\n", shape_to_string(tensor1.sizes().vec()).c_str(), shape_to_string(tensor1.strides().vec()).c_str());
-    printf("Shape: %s, Strides: %s\n", shape_to_string(tensor2.shape).c_str(), shape_to_string(tensor2.strides).c_str());
     options = torch::TensorOptions().device(tensor1.device()).dtype(tensor1.dtype());
     torch::Tensor tens2 = torch::from_blob(tensor2.get_data<ScalarType>(), arr, strides,options);
+    printf("Torch shape: %s, Strides: %s\n", shape_to_string(tensor1.sizes().vec()).c_str(), shape_to_string(tensor1.strides().vec()).c_str());
+    printf("Shape: %s, Strides: %s\n", shape_to_string(tens2.sizes().vec()).c_str(), shape_to_string(tens2.strides().vec()).c_str());
     // std::cout << "Expected: \n";
     // std::cout << tensor1.flatten().slice(0, 255, std::min(355, (int)tensor1.numel())) << "\n";
     // std::cout << "Actual: \n";
@@ -112,6 +114,41 @@ inline bool check_tensor_close(torch::Tensor& tensor1, custom::Tensor& tensor2, 
     }
     return pass;
 }
+
+custom::Tensor from_torch_tensor(const torch::Tensor &tensor) {
+    std::vector<size_t> shape_ref_vec(tensor.sizes().vec().begin(), tensor.sizes().vec().end());
+    std::vector<size_t> strides_vec(tensor.strides().vec().begin(), tensor.strides().vec().end());
+
+    TensorDType dtype;
+
+    switch (tensor.scalar_type()) {
+        case torch::kFloat32:
+            dtype = TensorDType::FP32;
+            break;
+        case torch::kFloat16:
+            dtype = TensorDType::FP16;
+            break;
+        case torch::kBFloat16:
+            dtype = TensorDType::BF16;
+            break;
+    }
+
+    int device;
+    torch::Device dev = tensor.device();
+    switch (dev.type()) {
+        case torch::DeviceType::CPU:
+            device = -1;
+            break;
+        case torch::DeviceType::CUDA:
+            device = dev.index();
+            break;
+    }
+    
+
+    custom::Tensor custom_tensor(shape_ref_vec, static_cast<int>(shape_ref_vec.size()), reinterpret_cast<std::byte *>(tensor.data_ptr()), false, device, device, dtype);
+    return std::move(custom_tensor);
+}
+
 
 } // namespace test_utils
 

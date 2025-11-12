@@ -1,5 +1,6 @@
 #include "test_utils.h"
 #include "../qwen2c/kernels/kernel.h"
+#include <ATen/Context.h>
 #include <torch/nn/modules/activation.h>
 #ifndef TORCH_H
 #define TORCH_H
@@ -33,15 +34,16 @@ TestResult run_swiglu_case(const std::vector<int64_t>& shape, const std::vector<
     torch::Tensor gate_matmul = torch::matmul(s, gate.transpose(0, 1));
     torch::Tensor linear_matmul = torch::matmul(s, linear.transpose(0, 1));
     torch::Tensor gate_activation = torch::nn::functional::silu(gate_matmul);
-    torch::Tensor expected = linear_matmul;
+    torch::Tensor expected = linear_matmul * gate_activation;
     // test_utils::inspect_tensor(s, 5);
     // test_utils::inspect_tensor(gate, 5);
     // test_utils::inspect_tensor(linear, 5);
     // test_utils::inspect_tensor(expected, 5);
-    auto expected_clone = linear_matmul.permute({1, 2, 0}).clone();
+    // auto expected_clone = expected.permute({1, 2, 0}).clone();
+    auto expected_clone = expected.clone();
     // auto expected_clone = expected.as_strided({m, n, b}, {1, m, n * m});
     // auto expected_clone = expected.reshape({m, n, b}).contiguous();
-    torch::Tensor out = torch::empty({m, n, b}, options);
+    torch::Tensor out = torch::empty({b, m, n}, options);
     // Now strides are (N, 1, M*N) which matches your dC = {1, m, m*n} after accounting for (M,N,B) indexing
 
     const std::vector<size_t> dims = test_utils::to_size_t_dims(shape);
@@ -57,9 +59,9 @@ TestResult run_swiglu_case(const std::vector<int64_t>& shape, const std::vector<
                        /*device=*/0, /*rank=*/0, tensor_dtype);
     custom::Tensor g_t(weight_dims, static_cast<int>(weight_dims.size()),
                        reinterpret_cast<std::byte*>(g_ptr), false, 0, 0, tensor_dtype);
-    custom::Tensor o_t({static_cast<size_t>(m), static_cast<size_t>(n), static_cast<size_t>(b)}, static_cast<int>(out_dims.size()),
+    custom::Tensor o_t({static_cast<size_t>(b), static_cast<size_t>(m), static_cast<size_t>(n)}, static_cast<int>(out_dims.size()),
                        reinterpret_cast<std::byte*>(o_ptr), false, 0, 0, tensor_dtype);
-    o_t.strides = {static_cast<size_t>(n), static_cast<size_t>(1), static_cast<size_t>(m * n)};
+    // o_t.strides = {static_cast<size_t>(n), static_cast<size_t>(1), static_cast<size_t>(m * n)};
     custom::Tensor weight(weight_dims, static_cast<int>(weight_dims.size()), reinterpret_cast<std::byte*>(linear_ptr), 
     false, 0, 0, tensor_dtype);
     swiglu(s_t, g_t, weight, o_t, NULL);
@@ -139,6 +141,7 @@ void test_swiglu_bf16() {
 
 int main() {
     // test_swiglu_fp32();
+    torch::manual_seed(2);
     test_swiglu_bf16();
     return 0;
 }

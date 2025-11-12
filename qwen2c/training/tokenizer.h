@@ -1,14 +1,12 @@
 #ifndef QWEN2C_TOKENIZER_H
 #define QWEN2C_TOKENIZER_H
 
-namespace tokenizer {
-
-    class Tokenizer {
-        public:
-            Tokenizer();
-            Tokenizer
-        private:
-    };
-}
-
+#include <unordered_map>
+#include <string>
+#include <vector>
+#include <tokenizers_cpp.h>
+using namespace tokenizers;
+auto init_tokenizer( const std::string& model_path);
+std::vector<int32_t> encode (std::unique_ptr<Tokenizer> tokenizer, const std::string& text);
+std::string decode(std::unique_ptr<Tokenizer> tokenizer, const std::vector<int32_t>& tokens);
 #endif  // QWEN2C_TOKENIZER_H

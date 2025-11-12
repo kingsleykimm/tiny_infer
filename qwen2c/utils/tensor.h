@@ -124,6 +124,7 @@ namespace custom {
     // remove copy operators and make copying an explicit function
     explicit Tensor();
     explicit Tensor(const std::vector<size_t> &shape, TensorDType dtype) noexcept;
+    explicit Tensor(const std::vector<size_t> &shape, TensorDType dtype, int device) noexcept;
     explicit Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, TensorDType dtype) noexcept;
     explicit Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, int device, TensorDType dtype) noexcept;
     explicit Tensor(const std::vector<size_t> &shape, int ndim, std::byte *data,
@@ -160,7 +161,10 @@ namespace custom {
         void print() {
             printf("Weight name: %s \n", name.c_str());
             printf("Weight shape %s \n", storage.shape_to_string().c_str());
-        } 
+        };
+        explicit Weight() noexcept : name(""){};
+        explicit Weight(custom::Tensor init) noexcept : name(""), storage(std::move(init)) {};
+        explicit Weight(std::string& name, custom::Tensor init) noexcept : name(name), storage(std::move(init)) {};
   };
 }
   #endif // QWEN2C_TENSOR_H

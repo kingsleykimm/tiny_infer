@@ -430,18 +430,6 @@ __global__ inline __launch_bounds__(
   auto writeState = cutlass::PipelineState<K_PIPE_MAX>{};
   auto readState = cutlass::PipelineState<K_PIPE_MAX>{};
 
-  auto silu_and_mul = [](auto lhs, auto rhs) {
-    cutlass::epilogue::thread::SiLu<float> silu;
-    cutlass::multiplies<float> mul;
-    float val = mul(silu(lhs), rhs);
-    return cutlass::NumericConverter<TC, float>::convert(val);
-  };
-
-  auto silu_func = [](auto x) {
-    cutlass::epilogue::thread::SiLu<float> silu;
-    float val = silu(x);
-    return TC(val);
-  };
   CUTE_NO_UNROLL
   while (tiles_processed < size<3>(tAgA)) {
     // wait first on the consumer here to finish
@@ -503,60 +491,30 @@ __global__ inline __launch_bounds__(
                  Step<_1, _1>{});         // (bM,bN)
   auto tCc_mn = mmaC.partition_C(cta_mn); // (vec, thr_m, thr_n)
 
+  // auto silu_and_mul = [](auto lhs, auto rhs) {
+  //   cutlass::epilogue::thread::SiLu<float> silu;
+  //   cutlass::multiplies<float> mul;
+  //   float val = mul(silu(lhs), rhs);
+  //   return cutlass::NumericConverter<TC, float>::convert(val);
+  // };
+  using FragTypeAcc = remove_cvref_t<decltype(tCrC1(0))>;
+  cutlass::epilogue::thread::SiLu<FragTypeAcc> silu;
+  cutlass::multiplies<FragTypeAcc> mul;
+  cutlass::NumericConverter<TC, FragTypeAcc> converter;
   CUTE_UNROLL
-  for (int i = 0; i < size(tCrC2); ++i) {
+  for (int i = 0; i < size(tCrC); ++i) {
     bool pred = get<0>(tCc_mn(i)) < M && get<1>(tCc_mn(i)) < N;
-    cutlass::arch::global_store<TC, sizeof(TC)>(cute::bfloat16_t(tCrC2(i)),
+    FragTypeAcc val = mul(silu(tCrC1(i)), tCrC2(i));
+    cutlass::arch::global_store<TC, sizeof(TC)>(converter.convert(val),
                                                 &tCgC(i), pred);
   }
-
-  // auto predicator = make_tensor<bool>(shape(tCgC));
-  // auto debug_index = make_tensor<int>(shape(tCgC));
-
-  // // we make an identity tensor, then tile it according to CTA C, then
-  // partition
-  // // it according to thread mma to get the current thread's value coords
-
-  // CUTE_UNROLL
-  // for (int mma = 0; mma < size<0>(tCgC); ++mma) {
-  //   CUTE_UNROLL
-  //   for (int i = 0; i < size<1>(tCgC); ++i) {
-  //     CUTE_UNROLL
-  //     for (int j = 0; j < size<2>(tCgC); ++j) {
-  //       auto coord = tCcC(mma, i, j); // (global_m, global_n, batch)
-  //       if (cute::thread0()) {
-  //         print("coord: %d, mma: %d, i : %d, j: %d", coord, mma, i, j);
-  //       }
-  //       bool in_bounds = get<0>(coord) < M && get<1>(coord) < N;
-  //       predicator(mma, i, j) = in_bounds;
-  //       debug_index(mma, i, j) = get<0>(coord) * N + get<1>(coord);
-  //     }
-  //   }
-  // }
-  // // cute::transform(tCrC1, tCrC2, tCrC, silu_and_mul);
-  // if (cute::thread0()) {
-  //   print("\n");
-  //   print_tensor(predicator);
-  //   print("\n");
-  //   // print_tensor(tCcC);
-  //   // print("\n");
-  // }
-  // int has_nonzero = 0;
-  // CUTE_UNROLL
-  // for (int i = 0; i < size(tCrC2); ++i) {
-  //   if (tCrC2(i) != 0) {
-  //     has_nonzero++;
-  //   }
-  // }
-  // if (has_nonzero > 0) {
-
-  //   printf("Thread %d has_nonzero: %d\n", threadIdx.x, has_nonzero);
-  //   print_tensor(tCrC2, false);
-  //   print_tensor(debug_index, false);
-  // }
-
-  // copy(tCrC2, tCgC);
-  // copy(tCrC2, tCgC);
+  if (blockIdx.x == 0 && blockIdx.y == 7 && threadIdx.x == 0) {
+    printf("Block(0,7): checking coords, M=%d N=%d\n", int(M), int(N));
+    for (int i = 0; i < 4; ++i) {
+      printf("  tCc_mn(%d) = (%d, %d)\n", i, int(get<0>(tCc_mn(i))),
+             int(get<1>(tCc_mn(i))));
+    }
+  }
 }
 
 template <class TA, class TB, class TC, class Alpha, class Beta>
@@ -583,14 +541,14 @@ void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
   auto ctaA = make_shape(bM, bK, Int<1>{});
   auto ctaB = make_shape(bN, bK);
   auto ctaC = make_shape(bM, bN, Int<1>{});
-  auto P = Int<1>{};
+  auto P = Int<3>{};
 
-  auto sMemA =
-      tile_to_shape(GMMA::Layout_K_SW64_Atom<TA>{}, make_shape(bM, bK, P));
+  auto sMemA = tile_to_shape(GMMA::Layout_K_SW64_Atom<TA>{},
+                             make_shape(bM, bK, P), Step<_2, _1, _3>{});
   auto sMemB1 = tile_to_shape(GMMA::Layout_SW64_Atom<TB, GMMA::Major::K>{},
-                              make_shape(bN, bK, P));
+                              make_shape(bN, bK, P), Step<_2, _1, _3>{});
   auto sMemB2 = tile_to_shape(GMMA::Layout_SW64_Atom<TB, GMMA::Major::K>{},
-                              make_shape(bN, bK, P));
+                              make_shape(bN, bK, P), Step<_2, _1, _3>{});
 
   cute::Tensor mA = make_tensor(A, make_shape(m, k, b), dA);
 

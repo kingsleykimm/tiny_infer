@@ -69,7 +69,8 @@ void test_rms_norm_last_dim_fp32() {
                 reinterpret_cast<std::byte *>(input.data_ptr<float>()), false, 0,
                 0, TensorDType::FP32);
 
-            RMSNorm(wrapped, -1, 0, affines);
+            std::optional<custom::Tensor> residual = std::nullopt;
+            RMSNorm(wrapped, -1, 0, residual, affines);
             CUDA_CHECK(cudaGetLastError());
             CUDA_CHECK(cudaDeviceSynchronize());
 
@@ -140,8 +141,8 @@ void test_rms_norm_last_dim_bf16() {
                 reinterpret_cast<std::byte *>(data_ptr), false, 0, 0,
                 TensorDType::BF16);
             wrapped.to(0);
-
-            RMSNorm(wrapped, -1, 0, affines);
+            std::optional<custom::Tensor> residual = std::nullopt;
+            RMSNorm(wrapped, -1, 0, residual, affines);
             CUDA_CHECK(cudaGetLastError());
             CUDA_CHECK(cudaDeviceSynchronize());
 

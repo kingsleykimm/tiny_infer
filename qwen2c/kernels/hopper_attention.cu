@@ -1,268 +1,504 @@
+#include "cute/arch/cluster_sm90.hpp"
+#include "cute/arch/copy_sm90_tma.hpp"
+#include "cute/arch/mma_sm90_gmma.hpp"
+#include "cute/atom/mma_atom.hpp"
+#include "cute/atom/mma_traits_sm90_gmma.hpp"
+#include "cute/config.hpp"
+#include "cute/util/type_traits.hpp"
+#include "cutlass/arch/barrier.h"
+#include "cutlass/arch/memory.h"
+#include "cutlass/fast_math.h"
+#include "cutlass/numeric_conversion.h"
+#include "cutlass/numeric_size.h"
+#include "cutlass/pipeline/sm90_pipeline.hpp"
 #include "kernel.h"
 #include <cute/tensor.hpp>
+#include <cutlass/cluster_launch.hpp>
 #include <cutlass/cutlass.h>
+
+#include "./hopper_softmax.hpp"
 using namespace cutlass;
 using namespace cute;
-// __device__ CUtensorMap global_tensor_map;
-// // only supported types are ones supported by wgmma call
-// using barrier = cuda::barrier<cuda::thread_scope_block>;
-// namespace ptx = cuda::ptx;
-// namespace cde = cuda::device::experimental;
-// /*
-// asm volatile type references:
-// r - 32-bit register
-// l - 64-bit register
-// f - float register
-// d - double register
-// = prefix - output operand (write-only)
-// + prefix - input/output operand (read-write)
-// m - memory operand
-// n - immediate constant
 
-// syntax of ptx instructions are: asm volatile ("instruction" : outputs :
-// inputs : clobbers)
-// */
+struct SoftmaxParams {
+  float scale_softmax_log2;
+  float scale_softmax;
+};
 
-// // writing a H100 native flash attention kernel
-// // some of the inline ptx methods were based off of
-// //
-// https://github.com/pranjalssh/fast.cu/blob/main/examples/matmul/matmul_11.cuh
+// common functions for FMHA
+// convert from c_layout to a_layout (used by acc_to_op)
 
-// // Convert a byte address/offset into the 16‑byte units used by the
-// descriptor
-// // and clamp to the 18-bit field supported by the SM90 descriptor.
-// __device__ static inline uint64_t matrix_descriptor_encode(uint64_t bytes) {
-//   return ((bytes >> 4) & 0x3FFFFULL);
-// }
+template <class ClusterShape>
+CUTLASS_DEVICE bool is_same_row_or_col(int dst_block_id, dim3 block_id,
+                                       ClusterShape cluster_shape) {
+  return (((dst_block_id % cute::size<0>(cluster_shape)) == block_id.x) ||
+          (((dst_block_id / cute::size<0>(cluster_shape)) == block_id.y)));
+}
 
-// // Build a SM90 WGMMA shared‑memory descriptor for bf16/fp16 with 128B
-// swizzle.
-// // KMajor selects the interpretation:
-// //   - true  => K‑major (A operand style). LBO = 64 * sizeof(T).
-// //   - false => MN‑major (B operand style). LBO = 8 * N * sizeof(T) (N=16).
-// // In both cases for 128B swizzle, SBO = 8 * 16B = 128 bytes.
-// // Notes:
-// //  - The descriptor packs fields in 16‑byte units. We compute byte offsets
-// //    then encode with matrix_descriptor_encode().
-// //  - This matches m64n16k16 usage, which is the shape used in this file.
-// template <typename T, bool KMajor,
-//           typename = std::enable_if_t<std::is_same_v<T, __nv_bfloat16> ||
-//                                       std::is_same_v<T, __half>>>
-// __device__ inline uint64_t make_smem_desc(T *ptr) {
-//   constexpr uint32_t elem_bytes = sizeof(T);
-//   // Base shared-memory address (must be 16B aligned for descriptor).
-//   uint64_t desc = 0;
-//   uint32_t smem_addr = static_cast<uint32_t>(__cvta_generic_to_shared(ptr));
-//   desc |= matrix_descriptor_encode(static_cast<uint64_t>(smem_addr));
+template <class TQ, class TK, class TV, class TP, class SMemLayoutQ,
+          class SmemLayoutK, class SmemLayoutV, class SmemLayoutP>
+struct SharedStorage {
 
-//   // Leading-dimension byte offset (LBO)
-//   // For K-major (A): jump one full M column => 64 * sizeof(T)
-//   // For MN-major (B): jump one swizzle group of rows => 8 * N * sizeof(T)
-//   with N=16 uint64_t lbo_bytes = KMajor ? (64ull * elem_bytes) : (8ull *
-//   16ull * elem_bytes); desc |= (matrix_descriptor_encode(lbo_bytes) << 16);
+  array_aligned<TQ, cosize_v<SMemLayoutQ>, 128> Q_arr;
+  array_aligned<TK, cosize_v<SmemLayoutK>, 128> K_arr;
+  array_aligned<TV, cosize_v<SmemLayoutV>, 128> V_arr;
+  array_aligned<TP, cosize_v<SmemLayoutP>, 128> P_arr;
 
-//   // Stride-dimension byte offset (SBO): offset from first 8 columns to next
-//   8
-//   // columns of the 128-bit normalized matrix. This is always 8 * 16B = 128B.
-//   uint64_t sbo_bytes = 128ull;
-//   desc |= (matrix_descriptor_encode(sbo_bytes) << 34);
+  alignas(16) uint64_t tma_barrier[size<2>(SmemLayoutK{}) + _1{}];
+  alignas(16) uint64_t mma_barrier[size<2>(SmemLayoutK{}) + _1{}];
+};
 
-//   // Swizzle selector in the top bits: 2 => 128B swizzle on SM90.
-//   desc |= (2ull << 62);
-//   return desc;
-// }
+template <class Shape_MNKB, class HeadShapes, class CTA_Tiler, class TQ,
+          class SmemLayoutQ, class TK, class SmemLayoutK, class TV,
+          class SmemLayoutV, class TO, class TMA_Q, class TMA_K, class TMA_V,
+          class TiledMMAQK, class TiledMMAPV, class StrideO, class TP,
+          class TMACopyType, class SmemLayoutP>
+__global__ void __launch_bounds__(decltype(size(TiledMMAQK{}))::value)
+    device_attention_bf16_fp32(Shape_MNKB p_shape, HeadShapes head_shapes,
+                               CTA_Tiler cta_tiler, const TQ *Q_ptr,
+                               SmemLayoutQ sQ_layout,
+                               CUTE_GRID_CONSTANT TMA_Q const tma_load_q,
+                               const TK *K_ptr, SmemLayoutK sK_layout,
+                               CUTE_GRID_CONSTANT TMA_K const tma_load_k,
+                               const TV *V_ptr, SmemLayoutV sV_layout,
+                               CUTE_GRID_CONSTANT TMA_V const tma_load_v,
+                               TO *O_ptr, SmemLayoutP sP_layout,
+                               TiledMMAQK tiled_mma_qk, TiledMMAPV tiled_mma_pv,
+                               StrideO dO, float *lse, float scale) {
+  auto [M, N, K, B] = p_shape; // B = batch_size * num_heads
+  auto [num_q_heads, num_k_heads] = head_shapes;
+  auto [bM, bN, bK, bB] = cta_tiler;
+  cute::Tensor mQ = tma_load_q.get_tma_tensor(make_shape(M, K, B));
+  cute::Tensor mK = tma_load_k.get_tma_tensor(
+      make_shape(N, K, B / num_q_heads * num_k_heads));
+  cute::Tensor mV = tma_load_v.get_tma_tensor(
+      make_shape(K, N, B / num_q_heads * num_k_heads));
+  cute::Tensor mO = make_tensor(make_gmem_ptr(O_ptr), make_shape(M, K, B), dO);
+  // (bM, bK, bL, k) -> (bM, bK, k)
+  assert(num_q_heads >= num_k_heads && num_q_heads % num_k_heads == 0);
 
-// // WMMA_M = 64, WMMA_N = 16, warpGroupSize = 128 => 64 * 16 / 128 = 8 elemens
-// // per thread
-// // only fp16 or bf16 is allowed for K = 16, since the wgmma instruction pulls
-// // the entire K dimension of each operand in a single transaction, which is
-// // fixed at 256 bytes / operand per instruction
-// template <int ScaleD, int ScaleA, int ScaleB, int TransA, int TransB>
-// __device__ __forceinline__ void wgmma16(float d[1][8], __nv_bfloat16 *sA,
-//                                         __nv_bfloat16 *sB) {
-//   // A is K‑major; B is MN‑major (we set TransB=1 when issuing WGMMA below).
-//   uint64_t a_desc = make_smem_desc<__nv_bfloat16, true>(sA);
-//   uint64_t b_desc = make_smem_desc<__nv_bfloat16, false>(sB);
-//   asm volatile("wgmma.mma_async.sync.aligned.m64n16k16.f32.bf16.bf16 "
-//                "{%0, %1, %2, %3, %4, %5, %6, %7},"
-//                "%8, %9, %10, %11, %12, %13, %14"
-//                : "+f"(d[0][0]), "+f"(d[0][1]), "+f"(d[0][2]), "+f"(d[0][3]),
-//                  "+f"(d[0][4]), "+f"(d[0][5]), "+f"(d[0][6]), "+f"(d[0][7])
-//                : "l"(a_desc), "l"(b_desc), "n"(ScaleD), "n"(ScaleA),
-//                  "n"(ScaleB), "n"(TransA), "n"(TransB));
-// }
+  int batch_size = B / num_q_heads;
+  int batch_idx =
+      blockIdx.z / num_q_heads; // (batch_size * num_q_heads) / num_q_heads
+                                // floor div = current batch_idx
+  int q_head_idx = blockIdx.z;
+  int k_head_idx = (blockIdx.z % num_q_heads) / (num_q_heads / num_k_heads) +
+                   batch_idx * num_k_heads;
+  // in the case of GQA, the numerator gets the current q_head, and then we
+  // divide by the multiple,
+  cute::Tensor gQ = local_tile(
+      mQ, make_tile(get<0>(cta_tiler), get<2>(cta_tiler), get<3>(cta_tiler)),
+      make_coord(blockIdx.x, _, q_head_idx))(_, _, 0, _);
+  // (bN, bK, bL, n_tiles) -> (bN, bK, n_tiles), with tiler (bN, bK, bB)
+  // (bN, bK, n_tiles, k_tiles )
+  cute::Tensor gK_nk = local_tile(mK, take<1, 4>(cta_tiler),
+                                  make_coord(_, _, k_head_idx))(_, _, 0, _, _);
 
-// // not implemented yet
-// template <int ScaleD, int ScaleA, int ScaleB, int TransA, int TransB>
-// __device__ __forceinline__ void wgmma32(float d[2][8], __nv_bfloat16 *sA,
-//                                         __nv_bfloat16 *sB) {}
+  cute::Tensor gV_kn = local_tile(mV, take<1, 4>(cta_tiler),
+                                  make_coord(blockIdx.y, _, k_head_idx))(
+      _, _, 0,
+      _); // (bK, bN, bL, n_tiles, k_tiles) -> (bK, bN, n_tiles, k_tiles)
 
-// // this only supports bf16 and fp16
-// template <typename T, int WMMA_M, int WMMA_N, int WMMA_K,
-//           typename = std::enable_if_t<std::is_same_v<T, __nv_bfloat16> ||
-//                                       std::is_same_v<T, __half>>>
-// __global__ void
-// wmma_flash_attn_bf16_fp16(T *Q, T *K, T *V, T *O, float *lse, int BN, int BD,
-//                           size_t N, size_t D, float scale_factor,
-//                           const __grid_constant__ CUtensorMap tensorMapQ,
-//                           const __grid_constant__ CUtensorMap tensorMapK,
-//                           const __grid_constant__ CUtensorMap tensorMapV,
-//                           const __grid_constant__ CUtensorMap tensorMapO) {
-//   // extern shared mem is always aligned to 16 bytes
-//   extern __shared__ T sMem[];
+  cute::Tensor gO = local_tile(
+      mO, make_tile(get<0>(cta_tiler), get<2>(cta_tiler), get<3>(cta_tiler)),
+      make_coord(blockIdx.x, blockIdx.y, q_head_idx))(_, _, 0); // bM, bK
+  using SS = SharedStorage<TQ, TK, TV, TP, SmemLayoutQ, SmemLayoutK,
+                           SmemLayoutV, SmemLayoutP>;
+  extern __shared__ char storage[];
+  SS &ss = *reinterpret_cast<SS *>(storage);
 
-//   int cRow = blockIdx.y * BN;
-//   int cCol = blockIdx.x * BD;
-//   T *Q_s = sMem;                // (BN, BD)
-//   T *K_s = sMem + BN * BD;      // (BD, BN)
-//   T *V_s = sMem + 2 * BN * BD;  // (BN, BD)
-//   T *O_s = sMem + 3 * BN * BD;  // (BN, BD)
-//   T *tile = sMem + 4 * BN * BD; // (BN, BN)
-// #pragma nv_diag_suppress static_var_with_dynamic_init
-//   __shared__ barrier bar;
-//   if (threadIdx.x == 0) {
-//     init(&bar, blockDim.x);
-//     // initializes a memory fence on the shared barrier so that other threads
-//     in
-//     // the CTA can't accidentally acces it
-//     cde::fence_proxy_async_shared_cta();
-//   }
-//   __syncthreads();
+  uint64_t *tma_barrier = ss.tma_barrier;
+  uint64_t *mma_barrier = ss.mma_barrier;
 
-//   barrier::arrival_token token;
-//   if (threadIdx.x == 0) { // only first thread initiates TMA
-//     cde::cp_async_bulk_tensor_2d_global_to_shared(Q_s, tensorMapQ, cRow,
-//     cCol,
-//                                                   bar);
-//     cde::cp_async_bulk_tensor_2d_global_to_shared(K_s, tensorMapK, cRow,
-//     cCol,
-//                                                   bar);
-//     cde::cp_async_bulk_tensor_2d_global_to_shared(V_s, tensorMapV, cRow,
-//     cCol,
-//                                                   bar);
-//     token = cuda::device::barrier_arrive_tx(bar, 1, BN * BD * 3 * sizeof(T));
-//   } else {
-//     token = bar.arrive();
-//   }
-//   // this usage is different from __syncthreads(), since it also waits on the
-//   // TMA async copies to finish loading in
-//   bar.wait(std::move(token));
+  cute::Tensor sQ = make_tensor(make_smem_ptr(ss.Q_arr.data()), sQ_layout);
+  cute::Tensor sK = make_tensor(make_smem_ptr(ss.K_arr.data()), sK_layout);
+  cute::Tensor sV = make_tensor(make_smem_ptr(ss.V_arr.data()), sV_layout);
+  cute::Tensor sP = make_tensor(make_smem_ptr(ss.P_arr.data()), sP_layout);
 
-//   for (int m = 0; m < BN; m += WMMA_M) {
-//     for (int n = 0; n < BN; n += WMMA_N) {
-//       T *wmma_q = Q_s + m * BD;
-//       T *wmma_k = K_s + n * BD;
-//       float d[] for (int k = 0; k < BD; k += WMMA_K) {
-//         wgmma16<1, 1, 1, 0, 1>(d, wmma_q, wmma_k);
-//       }
-//     }
-//   }
-// }
+  auto cluster_shape =
+      make_layout(make_shape(cute::cluster_shape().x, cute::cluster_shape().y,
+                             cute::cluster_shape().z));
+  int cta_id = cute::block_rank_in_cluster();
+  dim3 cluster_coord = cute::block_id_in_cluster();
 
-// void wmma_attn_bf16(__nv_bfloat16 *Q, __nv_bfloat16 *K, __nv_bfloat16 *V,
-//                     __nv_bfloat16 *O, float *lse, size_t *shape) {
-//   size_t B = shape[0];
-//   size_t H = shape[1];
-//   size_t N = shape[2];
-//   size_t D = shape[3];
-//   uint32_t BN = std::min(N, (size_t)32);
-//   uint32_t BD = BN;
-//   dim3 block(BN * BN);
-//   dim3 grid((D + BD - 1) / BD, (N + BN - 1) / BN, B * H);
-//   size_t sMemSize = (2 * BN + 4 * BN * BD + BN * BN) * sizeof(__nv_bfloat16);
-//   const float scale_factor = 1.0f / sqrtf(D);
-//   // construct tensorMap
-//   CUtensorMap tensorMapQ;
-//   CUtensorMap tensorMapK;
-//   CUtensorMap tensorMapV;
-//   CUtensorMap tensorMapO;
-//   constexpr uint32_t rank = 2;
-//   size_t size[rank] = {D, N};
-//   size_t stride[rank - 1] = {D * sizeof(__nv_bfloat16)};
-//   uint32_t box_size[rank]{BD, BN};
-//   uint32_t elem_stride[rank] = {1, BD};
+  uint2 mapped_cluster_coord = {cta_id % cute::cluster_shape().x,
+                                cta_id / cute::cluster_shape().x};
 
-//   auto cuTensorMapEncodeTiled = get_cuTensorMapEncodeTiled_v12000();
-//   cuTensorMapEncodeTiled(
-//       &tensorMapQ, CUtensorMapDataType::CU_TENSOR_MAP_DATA_TYPE_BFLOAT16,
-//       rank, Q, size, stride, box_size, elem_stride,
-//       CUtensorMapInterleave::CU_TENSOR_MAP_INTERLEAVE_NONE,
-//       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_128B,
-//       CU_TENSOR_MAP_L2_PROMOTION_NONE,
-//       CUtensorMapFloatOOBfill::CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
-//   cuTensorMapEncodeTiled(
-//       &tensorMapK, CUtensorMapDataType::CU_TENSOR_MAP_DATA_TYPE_BFLOAT16,
-//       rank, Q, size, stride, box_size, elem_stride,
-//       CUtensorMapInterleave::CU_TENSOR_MAP_INTERLEAVE_NONE,
-//       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_128B,
-//       CU_TENSOR_MAP_L2_PROMOTION_NONE,
-//       CUtensorMapFloatOOBfill::CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
-//   cuTensorMapEncodeTiled(
-//       &tensorMapV, CUtensorMapDataType::CU_TENSOR_MAP_DATA_TYPE_BFLOAT16,
-//       rank, Q, size, stride, box_size, elem_stride,
-//       CUtensorMapInterleave::CU_TENSOR_MAP_INTERLEAVE_NONE,
-//       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_128B,
-//       CU_TENSOR_MAP_L2_PROMOTION_NONE,
-//       CUtensorMapFloatOOBfill::CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
-//   cuTensorMapEncodeTiled(
-//       &tensorMapO, CUtensorMapDataType::CU_TENSOR_MAP_DATA_TYPE_BFLOAT16,
-//       rank, Q, size, stride, box_size, elem_stride,
-//       CUtensorMapInterleave::CU_TENSOR_MAP_INTERLEAVE_NONE,
-//       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_128B,
-//       CU_TENSOR_MAP_L2_PROMOTION_NONE,
-//       CUtensorMapFloatOOBfill::CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
-// }
+  auto tma_block_q = tma_load_q.get_slice(
+      mapped_cluster_coord.y); // tma_q all share the same x / m dim
+  auto tma_block_k = tma_load_k.get_slice(mapped_cluster_coord.x);
+  auto tma_block_v = tma_load_v.get_slice(mapped_cluster_coord.x);
+
+  cute::Tensor tQgQ =
+      tma_block_q.partition_S(gQ); // (CPY, CPY_M, CPY_K, K_TILES)
+  cute::Tensor tQsQ = tma_block_q.partition_D(sQ); // (CPY, CPY_M, CPY_K, PIPE)
+  // initialize barriers
+
+  using ProducerBarrier = cutlass::arch::ClusterTransactionBarrier;
+  using ConsumerBarrier = cutlass::arch::ClusterBarrier;
+
+  auto K_PIPE_MAX = size<3>(tQsQ);
+  auto NUM_TILES = size<3>(tQgQ);
+
+  bool lane_pred = cute::elect_one_sync();
+  int warp_idx = canonical_warp_idx_sync();
+
+  uint16_t mcast_mask_q = 0;
+  uint16_t mcast_mask_k = 0; // shared with v as well
+  constexpr int qKTMaTransBytes =
+      cutlass::bits_to_bytes(size<0>(sQ) * size<1>(sQ) *
+                             cutlass::sizeof_bits<TQ>::value) +
+      cutlass::bits_to_bytes(size<0>(sK) * size<1>(sK) *
+                             cutlass::sizeof_bits<TK>::value);
+  constexpr int vTmaTransBytes = cutlass::bits_to_bytes(
+      size<0>(sV) * size<1>(sV) * cutlass::sizeof_bits<TV>::value);
+
+  for (int n = 0; n < size<1>(cluster_shape); ++n) {
+    mcast_mask_q |= uint16_t(1)
+                    << cluster_shape(mapped_cluster_coord.x, n, _0{});
+  }
+
+  for (int m = 0; m < size<0>(cluster_shape); ++m) {
+    mcast_mask_k |= uint16_t(1)
+                    << cluster_shape(m, mapped_cluster_coord.y, _0{});
+  }
+  bool signalling_thread = true;
+  int dst_cta_id = 0;
+  if (cute::is_same_v<TMACopyType, SM90_TMA_LOAD_MULTICAST> == true) {
+    auto [signalling_thread_, dst_cta_id_] =
+        cutlass::detail::spread_arrivals_to_warpgroup(threadIdx.x % 128,
+                                                      warp_idx);
+    signalling_thread = signalling_thread_;
+    dst_cta_id = dst_cta_id_;
+    signalling_thread &= dst_cta_id < size(cluster_shape);
+    signalling_thread &= is_same_row_or_col(
+        dst_cta_id, cute::block_id_in_cluster(), cluster_shape);
+  }
+
+  SoftmaxParams softmax_params{std::log2f(expf(1 / sqrt(K))), 1 / sqrtf(K)};
+  using Fusion = CausalFusion;
+  using Softmax = Softmax<TP, Fusion, SoftmaxParams>;
+  Softmax softmax(softmax_params);
+  ThrMMA mmaQK = tiled_mma_qk.get_thread_slice(threadIdx.x);
+  ThrMMA mmaPV = tiled_mma_pv.get_thread_slice(threadIdx.x);
+  cute::Tensor tQrQ =
+      mmaQK.partition_fragment_A(sQ); // (VEC, THR_M, THR_K, PIPE)
+  cute::Tensor tKrK =
+      mmaQK.partition_fragment_B(sK); // (VEC, THR_N, THR_K, PIPE)
+  cute::Tensor tPsP = mmaQK.partition_C(sP);
+  cute::Tensor tPrP = mmaQK.make_fragment_C(tPsP);
+  cute::Tensor tOgO = mmaPV.partition_C(gO);
+  cute::Tensor tOrO = mmaPV.make_fragment_C(tOgO);
+  cute::Tensor tOrO_buffer = make_fragment_like(tOrO);
+  // cute::Tensor tOgO = mmaPV.partition_C(gO);
+
+  // make identity tensor
+  cute::Tensor mPcP = make_identity_tensor(make_shape(M, N));
+  cute::Tensor gPcP =
+      local_tile(mPcP, make_tile(bM, bN), make_coord(blockIdx.x, _));
+
+  auto state = softmax.init(tOrO, tiled_mma_pv);
+  clear(tOrO);
+  for (int n_tile = 0; n_tile < ceil_div(N, bN); ++n_tile) {
+    clear(tPrP);
+    int k_tma_count = 0;
+    // int n_tile = blockIdx.y;
+    cute::Tensor gK_k = gK_nk(_, _, n_tile, _); // (bN, bK, k_tiles)
+    cute::Tensor gV =
+        gV_kn(_, _, n_tile); // (bK, bN), where N is the inner dimension
+    cute::Tensor tKgK =
+        tma_block_k.partition_S(gK_k); // (CPY, CPY_N, CPY_K, k_tiles)
+    cute::Tensor tKsK =
+        tma_block_k.partition_D(sK); // (CPY, CPY_N, CPY_k ,pipe)
+    cute::Tensor tVgV = tma_block_v.partition_S(gV); // (CPY, CPY_N, CPY_K)
+    cute::Tensor tVsV =
+        tma_block_v.partition_D(sV); // (CPY, CPY_N, CPY_K, pipe)
+    // right now sV is in shape (bN, bK), so we stride it
+    cute::Tensor tOsV = mmaPV.partition_B(sV);
+    cute::Tensor tVrV = mmaPV.make_fragment_B(tOsV); // (THR, M_N, M_K)
+    cute::Tensor tPcP = mmaQK.partition_C(gPcP(_, _, n_tile));
+    // clear(tOrO_tmp_buffer);
+    CUTE_UNROLL
+    for (int pipe = 0; pipe < size<2>(sQ) + _1{}; ++pipe) {
+      if (warp_idx == 0 && lane_pred) {
+        // construct mask here
+        int consumer_count =
+            size<0>(cluster_shape) + size<1>(cluster_shape) - 1;
+        ProducerBarrier::init(&tma_barrier[pipe], 1);
+        ConsumerBarrier::init(&mma_barrier[pipe], consumer_count);
+      }
+    }
+    cute::cluster_sync();
+
+    // if (cute::thread0()) {
+    // }
+    //   printf("mcast_mask_q: %d\n", mcast_mask_q);
+    //   printf("mcast_mask_k: %d\n", mcast_mask_k);
+    for (int pipe = 0; pipe < K_PIPE_MAX; ++pipe) {
+      if (warp_idx == 0 && lane_pred) {
+        if (pipe < NUM_TILES) {
+          ProducerBarrier::arrive_and_expect_tx(&tma_barrier[pipe],
+                                                qKTMaTransBytes);
+          copy(tma_load_q.with(tma_barrier[pipe], mcast_mask_q),
+               tQgQ(_, _, _, pipe), tQsQ(_, _, _, pipe));
+          copy(tma_load_k.with(tma_barrier[pipe], mcast_mask_k),
+               tKgK(_, _, _, pipe), tKsK(_, _, _, pipe));
+        } else {
+          ProducerBarrier::arrive(&tma_barrier[pipe]);
+        }
+      }
+    }
+    k_tma_count += K_PIPE_MAX;
+    int tiles_processed = 0;
+    PipelineState readState = cutlass::PipelineState<K_PIPE_MAX>{};
+    PipelineState writeState = cutlass::PipelineState<K_PIPE_MAX>{};
+    // if (cute::thread0()) {
+    //   print(NUM_TILES);
+    //   print("\n");
+    // }
+    while (tiles_processed < NUM_TILES) {
+      int read_index = readState.index();
+      ProducerBarrier::wait(&tma_barrier[read_index], readState.phase());
+      warpgroup_arrive();
+      gemm(tiled_mma_qk, tQrQ(_, _, _, read_index), tKrK(_, _, _, read_index),
+           tPrP);
+      warpgroup_commit_batch();
+      warpgroup_wait<0>();
+
+      ConsumerBarrier::arrive(&mma_barrier[read_index], dst_cta_id,
+                              signalling_thread);
+      tiles_processed++;
+      ++readState;
+
+      if (warp_idx == 0 && lane_pred) {
+        int write_index = writeState.index();
+        if (k_tma_count < NUM_TILES) {
+          // more tma tiles left to copy over
+          ConsumerBarrier::wait(&mma_barrier[write_index], writeState.phase());
+          ProducerBarrier::arrive_and_expect_tx(&tma_barrier[write_index],
+                                                qKTMaTransBytes);
+          copy(tma_load_q.with(tma_barrier[write_index], mcast_mask_q),
+               tQgQ(_, _, _, k_tma_count), tQsQ(_, _, _, write_index));
+          copy(tma_load_k.with(tma_barrier[write_index], mcast_mask_k),
+               tKgK(_, _, _, k_tma_count), tKsK(_, _, _, write_index));
+          k_tma_count++;
+        } else {
+          ProducerBarrier::arrive(&tma_barrier[write_index]);
+        }
+        ++writeState;
+      }
+    }
+    // need to drain out the consumer barrier and producerbarriers?
+
+    warpgroup_fence_operand(tPrP);
+    // softmax.step(tPrP, mmaQK, tPcP, state, p_shape);
+    if (warp_idx == 0 && lane_pred) {
+      ProducerBarrier::arrive_and_expect_tx(&tma_barrier[K_PIPE_MAX],
+                                            vTmaTransBytes);
+      copy(tma_load_v.with(tma_barrier[K_PIPE_MAX], mcast_mask_k), tVgV, tVsV);
+    }
+    auto layout_acc_input = c_layout_to_a_layout(
+        tPrP.layout(), shape<1>(typename decltype(mmaPV)::AtomLayoutA_TV{}));
+    static_assert(decltype(size<1>(layout_acc_input) == _1{})::value);
+    cute::Tensor acc_P_output = make_tensor(tPrP.data(), layout_acc_input);
+    cute::Tensor acc_P_input = make_fragment_like<TV>(layout_acc_input);
+    softmax.step_interleave_begin(tPrP, tiled_mma_qk, tPcP, state, tOrO,
+                                  tiled_mma_pv, p_shape);
+    CUTE_UNROLL
+    for (int i = 0; i < size(acc_P_input); ++i) {
+      acc_P_input(i) = static_cast<TV>(acc_P_output(i));
+    }
+    // perform the PV multiplication
+    ProducerBarrier::wait(&tma_barrier[K_PIPE_MAX], 0);
+
+    CUTE_STATIC_ASSERT(rank(acc_P_input) == Int<3>{});
+
+    CUTE_STATIC_ASSERT(rank(acc_P_input) == Int<3>{});
+    CUTE_STATIC_ASSERT(rank(tVrV) == Int<3>{});
+    clear(tOrO_buffer);
+    warpgroup_arrive();
+    cute::gemm(tiled_mma_pv, acc_P_input, tVrV, tOrO_buffer);
+    warpgroup_commit_batch();
+    warpgroup_wait<0>();
+
+    warpgroup_fence_operand(tOrO_buffer);
+    for (int o_ind = 0; o_ind < size(tOrO); o_ind++) {
+      tOrO(o_ind) += tOrO_buffer(o_ind);
+    }
+  }
+
+  // if (cute::thread0()) {
+  //   print_tensor(tOrO);
+  // }
+  cute::Tensor mLse = make_tensor(make_gmem_ptr(&lse[0]), make_shape(M, N, B),
+                                  make_stride(_1{}, _0{}, M));
+  cute::Tensor gLse =
+      local_tile(mLse, make_tile(bM, _1{}, _1{}),
+                 make_coord(_, _, _))(_, _, _0{}, blockIdx.x, _0{}, blockIdx.z);
+  CUTE_STATIC_ASSERT(rank(gLse) == 2);
+  CUTE_STATIC_ASSERT(size<1>(gLse) == 1);
+  // once gLse is of shape (M, 1), then we can partition according to the thrmma
+  // to get our thread local slice of the M
+  cute::Tensor tOgLse = mmaQK.partition_C(gLse); // (VEC, VEC_M, VEC_N = 1)
+  cute::Tensor lse_output = softmax.tail(state, tOrO, tiled_mma_pv);
+  if (cute::thread0()) {
+    print(get<0>(state));
+  }
+  // if (cute::thread0()) {
+  //   print_tensor(lse_output);
+  // }
+  // each thread has their own disjoint copy of rLse, but we only want threads
+  // that have N = 0 in acc_layout_mn to store
+
+  cute::Tensor cO = make_identity_tensor(make_shape(bM, bN));
+  cute::Tensor tOcO = mmaQK.partition_C(cO); // (vec, v_m, v_n) -> (bM, bN)
+
+  if (get<1>(tOcO(_0{})) ==
+      0) { // if first value has bN = 0, so we avoid repeated stores
+    auto tOgLse_mn = make_tensor(tOgLse.data(),
+                                 layout_acc_mn(tiled_mma_qk, tOgLse.layout()));
+    auto tOcO_mn =
+        make_tensor(tOcO.data(), layout_acc_mn(tiled_mma_qk, tOcO.layout()));
+    for (int m = 0; m < size<0>(tOgLse_mn); m++) {
+      bool pred = get<0>(tOcO_mn(m, _0{})) + blockIdx.x * bM < M;
+      if (pred) {
+        tOgLse_mn(m, _0{}) = lse_output(m);
+      }
+    }
+  }
+  auto mO_id = make_identity_tensor(make_shape(M, K));
+  auto gO_id = local_tile(mO_id, make_tile(bM, bK),
+                          make_coord(blockIdx.x, blockIdx.y), Step<_1, _1>{});
+  auto rO_id = mmaPV.partition_C(gO_id);
+
+  // if (cute::thread0()) {
+  //   print_tensor(rO_id);
+  //   print_tensor(tOrO);
+  // }
+  cutlass::NumericConverter<TO, TP> converter;
+  CUTE_UNROLL
+  for (int ind = 0; ind < size(tOrO); ++ind) {
+    auto global_O_coord = rO_id(ind);
+    bool pred = get<0>(global_O_coord) < M && get<1>(global_O_coord) < K;
+    cutlass::arch::global_store<TO, sizeof(TO)>(converter(tOrO(ind)),
+                                                &tOgO(ind), pred);
+  }
+}
 
 template <class TQ, class TK, class TV, class TO>
-void kernel_attention(TQ *Query, TK *Key, TV *Value, TO *Output, float lse,
-                      int B, int num_heads, int M, int K, int N,
-                      cudaStream_t stream) {
+void kernel_attention(TQ *Query, TK *Key, TV *Value, TO *Output, float *lse,
+                      int B, int num_q_heads, int num_k_heads, int M, int K,
+                      int N, cudaStream_t stream) {
 
-  int bM = Int<64>{};
-  int bN = Int<64>{};
-  int bK = Int<32>{};
-
+  auto bM = Int<64>{};
+  auto bN = Int<32>{};
+  auto bK = Int<32>{};
+  float scale = static_cast<float>(sqrt(K));
+  auto p_shape = make_shape(M, N, K, B * num_q_heads);
+  auto head_shapes = make_tuple(num_q_heads, num_k_heads);
+  auto cta_tiler = make_shape(bM, bN, bK, _1{});
   // make tensors have shape (X, K, num_heads * batch), so blockIdx.z is also
   // this batch
   auto dQ = make_stride(K, Int<1>{}, M * K);
   auto dK = make_stride(K, Int<1>{}, N * K);
-  auto dV = make_stride(K, Int<1>{}, N * K);
-
-  auto mQ = make_tensor(Query, make_shape(M, K, B * num_heads), dQ);
-  auto mK = make_tensor(Key, make_shape(N, K, B * num_heads), dK);
-  auto mV = make_tensor(Value, make_shape(N, K, B * num_heads), dV);
+  auto dV = make_stride(_1{}, K, N * K);
+  auto dO = make_stride(K, _1{}, M * K);
+  auto mQ = make_tensor(Query, make_shape(M, K, B * num_q_heads), dQ);
+  auto mK = make_tensor(Key, make_shape(N, K, B * num_k_heads), dK);
+  auto mV = make_tensor(Value, make_shape(K, N, B * num_k_heads), dV);
 
   auto P = Int<1>{};
   auto sMemQ = tile_to_shape(GMMA::Layout_K_SW64_Atom<TQ>{},
-                             make_shape(bM, bK, 1, P), Step<_2, _1, _3>{});
+                             make_shape(bM, bK, P), Step<_2, _1, _3>{});
   auto sMemK = tile_to_shape(GMMA::Layout_K_SW64_Atom<TK>{},
-                             make_shape(bN, bK, 1, P), Step<_2, _1, _3>{});
-  auto sMemV = tile_to_shape(GMMA::Layout_K_SW64_Atom<TV>{},
-                             make_shape(bN, bK, 1, P), Step<_2, _1, _3>{});
+                             make_shape(bN, bK, P), Step<_2, _1, _3>{});
+  auto sMemV = tile_to_shape(GMMA::Layout_MN_SW64_Atom<TV>{},
+                             make_shape(bK, bN), Step<_2, _1>{});
+  auto sMemP = tile_to_shape(GMMA::Layout_K_SW64_Atom<float>{},
+                             make_shape(bM, bN), Step<_2, _1>{});
 
   auto ctaQ = make_tile(bM, bK, 1); // used for O as well
   auto ctaK = make_tile(bN, bK, 1); // used for V as well
 
+  using TMACopyQ = SM90_TMA_LOAD_MULTICAST;
+  using TMACopyK = SM90_TMA_LOAD_MULTICAST;
+
   const auto cluster_layout = make_shape(Int<2>{}, Int<2>{}, Int<1>{});
-  Copy_Atom tma_q = make_tma_atom(SM90_TMA_LOAD_MULTICAST{}, mQ(_, _, 0),
-                                  sMemQ(_, _, _, 0), ctaQ);
+  TiledCopy tma_q =
+      make_tma_copy(TMACopyQ{}, mQ, sMemQ(_, _, 0), make_shape(bM, bK),
+                    size<0>(cluster_layout)); // tma axis is along M dimension
+  TiledCopy tma_k = make_tma_copy(TMACopyK{}, mK, sMemK(_, _, 0),
+                                  make_shape(bN, bK), size<1>(cluster_layout));
+  TiledCopy tma_v = make_tma_copy(TMACopyK{}, mV, sMemV, make_shape(bK, bN),
+                                  size<1>(cluster_layout));
+
+  constexpr auto tiled_mma_qk = make_tiled_mma(
+      SM90_64x16x16_F32BF16BF16_SS<GMMA::Major::K,
+                                   GMMA::Major::K>{}); // QK^T atom - Q: (M,
+                                                       // K), K: (N, K)
+  constexpr auto tiled_mma_pv = make_tiled_mma(
+      SM90_64x16x16_F32BF16BF16_RS<GMMA::Major::K, GMMA::Major::MN>{});
+  CUTE_STATIC_ASSERT(size(tiled_mma_pv) == size(tiled_mma_qk));
+  using SharedStorage_ =
+      SharedStorage<TQ, TK, TV, float, decltype(sMemQ), decltype(sMemK),
+                    decltype(sMemV), decltype(sMemP)>;
+  int smem_size = int(sizeof(SharedStorage_));
+  dim3 blockDims(size(tiled_mma_qk));
+  dim3 clusterDims(size<0>(cluster_layout), size<1>(cluster_layout),
+                   size<2>(cluster_layout));
+  dim3 gridDims(round_up(ceil_div(M, bM), clusterDims.x),
+                round_up(ceil_div(K, bK), clusterDims.y),
+                round_up(B * num_q_heads, clusterDims.z));
+  ClusterLaunchParams params = {gridDims, blockDims, clusterDims, smem_size,
+                                stream};
+  const void *kernel_ptr = reinterpret_cast<const void *>(
+      &device_attention_bf16_fp32<
+          decltype(p_shape), decltype(head_shapes), decltype(cta_tiler), TQ,
+          decltype(sMemQ), TK, decltype(sMemK), TV, decltype(sMemV), TO,
+          decltype(tma_q), decltype(tma_k), decltype(tma_v),
+          decltype(tiled_mma_qk), decltype(tiled_mma_pv), decltype(dO), float,
+          TMACopyQ, decltype(sMemP)>);
+
+  CUTE_CHECK_ERROR(cudaFuncSetAttribute(
+      kernel_ptr, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_size));
+  printf("Launching cluster");
+  cutlass::launch_kernel_on_cluster(params, kernel_ptr, p_shape, head_shapes,
+                                    cta_tiler, Query, sMemQ, tma_q, Key, sMemK,
+                                    tma_k, Value, sMemV, tma_v, Output, sMemP,
+                                    tiled_mma_qk, tiled_mma_pv, dO, lse, scale);
+  CUTE_CHECK_LAST();
+  CUDA_CHECK(cudaDeviceSynchronize());
 }
 
 void cutlass_attention_bf16_fp32(custom::Tensor &Query, custom::Tensor &Key,
                                  custom::Tensor &Value, custom::Tensor &O,
-                                 custom::Tensor &lse) {
-  // will be of shape (B, num_heads, M, K) and K will be of shape (B, num_heads,
-  // N, K) V is shape (B, num_heads, N, K), O is shape (B, num_heads, M, K)
+                                 custom::Tensor &lse, cudaStream_t stream) {
+  // will be of shape (B, num_heads, M, K) and K will be of shape (B,
+  // num_heads, N, K) V is shape (B, num_heads, N, K), O is shape (B,
+  // num_heads, M, K)
 
   // fused multihead attention also presents the opportunity to fuse the first
   // matmul as well, but this could be later
   int B = Query.shape[0];
-  int num_heads = Query.shape[1];
+  int num_q_heads = Query.shape[1];
+  int num_k_heads = Key.shape[1];
   int M = Query.shape[2]; // (seq_len)
   int K = Query.shape[3];
   int N = Key.shape[2];
-
   assert(Query.dtype == TensorDType::BF16 && Key.dtype == TensorDType::BF16 &&
          Value.dtype == TensorDType::BF16 && O.dtype == TensorDType::BF16 &&
          lse.dtype == TensorDType::FP32);
+
+  kernel_attention(
+      Query.get_data<cute::bfloat16_t>(), Key.get_data<cute::bfloat16_t>(),
+      Value.get_data<cute::bfloat16_t>(), O.get_data<cute::bfloat16_t>(),
+      lse.get_data<float>(), B, num_q_heads, num_k_heads, M, K, N, stream);
+  CUDA_CHECK(cudaGetLastError());
+  CUDA_CHECK(cudaDeviceSynchronize());
 }
+
+/*
+C Layout: ((2, 2, 2), 1, 2)
+A Layout: ((2, 2, 2), 1, (4, 1))
+B Layout: ((1, 4, 2), (0, 64, 2))
+*/

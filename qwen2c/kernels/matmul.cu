@@ -2,7 +2,6 @@
 
 #include "../utils/cublas_common.h"
 #include "../utils/cuda_common.h"
-#include "../utils/cutlass_common.h"
 #include "../utils/tensor.h"
 #include "../utils/utils.h"
 #include "kernel.h"
@@ -143,7 +142,7 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
                                                 &epilogue, sizeof(epilogue)));
 
     CUBLAS_CHECK(cublasLtMatmulDescSetAttribute(
-        matmulDesc, CUBLASLT_MATMUL_DESC_BIAS_POINTER, bias, sizeof(void *)));
+        matmulDesc, CUBLASLT_MATMUL_DESC_BIAS_POINTER, &bias, sizeof(void *)));
   }
 
   // determine layouts now
@@ -166,7 +165,7 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
   if (transB) {
     CUBLAS_CHECK(cublasLtMatrixLayoutCreate(&B_layout, input_type, k, n, k));
   } else {
-    CUBLAS_CHECK(cublasLtMatrixLayoutCreate(&B_layout, input_type, n, k, n));
+    CUBLAS_CHECK(cublasLtMatrixLayoutCreate(&B_layout, input_type, n, k, k));
   }
 
   CUBLAS_CHECK(cublasLtMatrixLayoutCreate(&C_layout, output_type, n, m, n));
@@ -214,7 +213,7 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
       sizeof(workspace_size)));
   CUBLAS_CHECK(cublasLtMatmulAlgoGetHeuristic(
       handle, matmulDesc, B_layout, A_layout, C_layout, D_layout, pref, 1,
-      heuristic, &returnAlgoCount));
+      &heuristic[0], &returnAlgoCount));
 
   if (returnAlgoCount == 0) {
     printf("No algorithms found for matmul with shape (%d, %d, %d)\n", m, n, k);

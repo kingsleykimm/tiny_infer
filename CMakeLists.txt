@@ -19,6 +19,9 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
 
+set(TOKENIZER_CPP_PATH ${CMAKE_SOURCE_DIR}/third_party/tokenizers-cpp)
+add_subdirectory(${TOKENIZER_CPP_PATH} tokenizers EXCLUDE_FROM_ALL)
+
 # Find CUDA
 find_package(CUDAToolkit REQUIRED COMPONENTS cudart cublas cublasLt nvml)
 
@@ -66,8 +69,8 @@ endif()
 # CUDA flags
 set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} --threads=0 --use_fast_math -Xcompiler -fPIC")
 set(TORCH_CUDA_ARCH_LIST "9.0a")
-set(CMAKE_CUDA_FLAGS_RELEASE "-O3")
-set(CMAKE_CUDA_FLAGS_DEBUG "-g -G -O0")
+# set(CMAKE_CUDA_FLAGS_RELEASE "-O3")
+set(CMAKE_CUDA_FLAGS_DEBUG "-g -G")
 
 # Precision setting (default to BF16)
 set(PRECISION "BF16" CACHE STRING "Precision mode: FP32, FP16, or BF16")
@@ -125,6 +128,7 @@ else()
     message(STATUS "✗ MPI not found")
     set(MPI_LIBRARIES "")
 endif()
+
 
 # cuDNN support (optional, disabled by default)
 option(USE_CUDNN "Enable cuDNN for flash attention" OFF)
@@ -301,7 +305,7 @@ add_library(qwen2c STATIC ${QWEN2C_SOURCES})
 target_include_directories(qwen2c PUBLIC ${CMAKE_SOURCE_DIR}/qwen2c ${TORCH_INCLUDE_DIRS})
 target_compile_definitions(qwen2c PUBLIC ${TORCH_DEFINITIONS})
 # target_compile_features(qwen2c PUBLIC cxx_std_17)
-target_link_libraries(qwen2c PUBLIC ${TORCH_LIBRARIES} CUDA::cudart CUDA::cudadevrt)
+target_link_libraries(qwen2c PUBLIC ${TORCH_LIBRARIES} CUDA::cudart CUDA::cudadevrt tokenizers_cpp)
 set_target_properties(qwen2c PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     CUDA_SEPARABLE_COMPILATION ON
@@ -354,6 +358,7 @@ foreach(TEST_SOURCE ${TEST_SOURCES})
         ${TORCH_LIBRARIES}
         m
     )
+    
 
     
     # Add math library

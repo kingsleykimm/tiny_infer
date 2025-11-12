@@ -10,15 +10,11 @@ I started this project after learning how to write CUDA kernels - I wanted to ge
 ---
 
 ## 📝 Running To-Do List
-- [ ] Learn Cutlass and write the SwiGLU kernel with CuteLayouts and a Dual matrix
-- [ ] Then write a flash attention Cutlass / Cute matrix
+- [ ] Rewrite RMSNorm kernel for faster reduction with cutlass + fuse in residual stream
 - [ ] Write qwen2 forward function
-- [ ] opportunities for fusing:
-    - [ ] Fusing residual stream add with matmul
-- [ ] Modify rms norm to take eps as an optional argument
+- [ ] Link in tokenizers, test prefill chunking
 - [ ] Implement KV cache for inference
     - [ ] With KV cache quantization
-- [ ] MHA?
 - [ ] Implement safetensors loading from Huggingface
 - [ ] Implement general n-dimensional softmax, RMSNorm kernel for non-last dimension
 - [ ] Write more comprehensive unit tests for softmax and RMSNorm (edge cases, >2D, non-contiguous)

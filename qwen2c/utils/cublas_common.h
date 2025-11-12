@@ -49,11 +49,15 @@ static const char *_cudaGetErrorEnum(cublasStatus_t error)
 #define CUBLAS_P CUDA_R_16BF
 #endif
 
-extern size_t workspaceSize; // for UVA servers
-// size_t workSpaceSize = 32 * 1024 * 1024; // for hopper
-extern std::byte * workspace;
+// extern size_t workspaceSize; // for UVA servers
+// // size_t workSpaceSize = 32 * 1024 * 1024; // for hopper
+// extern std::byte * workspace;
 
+const size_t cublaslt_workspace_size = 32 * 1024 * 1024;
+// cublasComputeType_t cublas_compute = CUBLAS_COMPUTE_32F_FAST_16BF;
+extern void* cublaslt_workspace;
 extern cublasLtHandle_t handle;
+
 inline void CUBLAS_CHECK_(cublasStatus_t status, const char * file, int line) {
     if (status != CUBLAS_STATUS_SUCCESS) {
         printf("CUBLAS error at file %s:%d, %s", file, line, _cudaGetErrorEnum(status));

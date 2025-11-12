@@ -130,10 +130,7 @@ std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
             file_stream.read(reinterpret_cast<char *> (check_ptr), tensor_size);
             CUDA_CHECK(cudaMemcpy(weight.data, check_ptr, tensor_size, cudaMemcpyHostToDevice));
         }
-        custom::Weight model_weight = {
-            name,
-            std::move(weight),
-        };
+        custom::Weight model_weight(name, std::move(weight));
         model->weights.push_back(std::move(model_weight));
     }
     return model;
@@ -178,31 +175,55 @@ void Qwen2Model::organize_model() {
                         
                         if (proj_type == "k_proj") {
                             if (weight_type == "weight") {
-                                this->attention_layers[layer_num].W_k = std::move(this->weights[i]);
+                                Linear k_proj;
+                                k_proj.dtype = this->weights[i].storage.dtype;
+                                k_proj.out_dim = this->weights[i].storage.shape[0];
+                                k_proj.in_dim = this->weights[i].storage.shape[1];
+                                k_proj.weight = std::move(this->weights[i]);
+                                k_proj.bias = std::nullopt;
+                                this->attention_layers[layer_num].k_proj = std::move(k_proj);
                             }
                             else if (weight_type == "bias") {
-                                this->attention_layers[layer_num].bias_k = std::move(this->weights[i]);
+                                this->attention_layers[layer_num].k_proj.bias= std::make_optional<custom::Weight>(std::move(this->weights[i]));
                             }
                         }
                         else if (proj_type == "v_proj") {
                             if (weight_type == "weight") {
-                                this->attention_layers[layer_num].W_v = std::move(this->weights[i]);
+                                Linear v_proj;
+                                v_proj.dtype = this->weights[i].storage.dtype;
+                                v_proj.out_dim = this->weights[i].storage.shape[0];
+                                v_proj.in_dim = this->weights[i].storage.shape[1];
+                                v_proj.weight = std::move(this->weights[i]);
+                                v_proj.bias = std::nullopt;
+                                this->attention_layers[layer_num].v_proj = std::move(v_proj);
                             }
                             else if (weight_type == "bias") {
-                                this->attention_layers[layer_num].bias_v = std::move(this->weights[i]);
+                                this->attention_layers[layer_num].v_proj.bias = std::make_optional<custom::Weight>(std::move(this->weights[i]));
                             }
                         }
                         else if (proj_type == "q_proj") {
                             if (weight_type == "weight") {
-                                this->attention_layers[layer_num].W_q = std::move(this->weights[i]);
+                                Linear q_proj;
+                                q_proj.dtype = this->weights[i].storage.dtype;
+                                q_proj.out_dim = this->weights[i].storage.shape[0];
+                                q_proj.in_dim = this->weights[i].storage.shape[1];
+                                q_proj.weight = std::move(this->weights[i]);
+                                q_proj.bias = std::nullopt;
+                                this->attention_layers[layer_num].q_proj = std::move(q_proj);
+                                
                             }
                             else if (weight_type == "bias") {
-                                this->attention_layers[layer_num].bias_q = std::move(this->weights[i]);
+                                this->attention_layers[layer_num].q_proj.bias = std::make_optional<custom::Weight>(std::move(this->weights[i]));
                             }
                         }
                         else if (proj_type == "o_proj") {
                             if (weight_type == "weight") {
-                                this->attention_layers[layer_num].W_o = std::move(this->weights[i]);
+                                Linear o_proj;
+                                o_proj.dtype = this->weights[i].storage.dtype;
+                                o_proj.out_dim = this->weights[i].storage.shape[0];
+                                o_proj.in_dim = this->weights[i].storage.shape[1];
+                                o_proj.weight = std::move(this->weights[i]);
+                                this->attention_layers[layer_num].o_proj = std::move(o_proj);
                             }
                             // else if (weight_type == "bias") {
                             //     this->attention_layers[layer_num].bias_o = std::move(this->weights[i]);

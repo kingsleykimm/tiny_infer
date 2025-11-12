@@ -99,13 +99,13 @@ custom::Tensor repeat_interleave (custom::Tensor& self, int dim, size_t num_repe
 custom::Tensor deepcopy(custom::Tensor& self) {
     std::byte * data = nullptr;
     if (self.device >= 0) {
-        // CPU to GPU
+        // GPU to GPU
         CUDA_CHECK(cudaSetDevice(self.device));
         CUDA_CHECK(cudaMalloc(&data, self.nbytes()));
         CUDA_CHECK(cudaMemcpy(data, self.data, self.nbytes(), cudaMemcpyDeviceToDevice));
     }
     else {
-        // GPU to CPU
+        // CPU to CPU
         data = (std::byte *) malloc(self.nbytes());
         memcpy(data, self.data, self.nbytes());
     }
@@ -218,6 +218,18 @@ custom::Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype) noex
     this->device = -1;
 }
 
+custom::Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype, int device) noexcept {
+    // if owns_memory is not provided, we will allocate memory on the device
+    auto tensor = custom::Tensor(shape, dtype);
+    tensor.device = device;
+    tensor.owns_memory = true;
+    if (device < 0) {
+        tensor.data = (std::byte *) malloc(tensor.nbytes());
+    }
+    else {
+        CUDA_CHECK(cudaMalloc(&tensor.data, tensor.nbytes()));
+    }
+}
 custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory,TensorDType dtype) noexcept {
     size_t ndim = shape.size();
     assert(ndim <= 5);
