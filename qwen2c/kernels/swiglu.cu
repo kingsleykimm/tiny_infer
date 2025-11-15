@@ -163,7 +163,7 @@ __global__ inline __launch_bounds__(
                                   SmemLayoutB2 sB2_layout,
                                   __grid_constant__ TmaB2 const tma_b2, TC *C,
                                   CStride dC, TiledMMA mma, Alpha alpha,
-                                  Beta beta) {
+                                  Beta beta, TC *residual) {
   CUTE_STATIC_ASSERT_V(congruent(select<1, 2>(shape_BMNK), select<0, 1>(dC)));
   auto [B, M, N, K] = shape_BMNK;
   auto bM = get<0>(ctaA);
@@ -429,7 +429,6 @@ __global__ inline __launch_bounds__(
 
   auto writeState = cutlass::PipelineState<K_PIPE_MAX>{};
   auto readState = cutlass::PipelineState<K_PIPE_MAX>{};
-
   CUTE_NO_UNROLL
   while (tiles_processed < size<3>(tAgA)) {
     // wait first on the consumer here to finish
@@ -491,35 +490,39 @@ __global__ inline __launch_bounds__(
                  Step<_1, _1>{});         // (bM,bN)
   auto tCc_mn = mmaC.partition_C(cta_mn); // (vec, thr_m, thr_n)
 
-  // auto silu_and_mul = [](auto lhs, auto rhs) {
-  //   cutlass::epilogue::thread::SiLu<float> silu;
-  //   cutlass::multiplies<float> mul;
-  //   float val = mul(silu(lhs), rhs);
-  //   return cutlass::NumericConverter<TC, float>::convert(val);
-  // };
   using FragTypeAcc = remove_cvref_t<decltype(tCrC1(0))>;
   cutlass::epilogue::thread::SiLu<FragTypeAcc> silu;
   cutlass::multiplies<FragTypeAcc> mul;
   cutlass::NumericConverter<TC, FragTypeAcc> converter;
-  CUTE_UNROLL
-  for (int i = 0; i < size(tCrC); ++i) {
-    bool pred = get<0>(tCc_mn(i)) < M && get<1>(tCc_mn(i)) < N;
-    FragTypeAcc val = mul(silu(tCrC1(i)), tCrC2(i));
-    cutlass::arch::global_store<TC, sizeof(TC)>(converter.convert(val),
-                                                &tCgC(i), pred);
-  }
-  if (blockIdx.x == 0 && blockIdx.y == 7 && threadIdx.x == 0) {
-    printf("Block(0,7): checking coords, M=%d N=%d\n", int(M), int(N));
-    for (int i = 0; i < 4; ++i) {
-      printf("  tCc_mn(%d) = (%d, %d)\n", i, int(get<0>(tCc_mn(i))),
-             int(get<1>(tCc_mn(i))));
+
+  if (residual != nullptr) {
+    cute::Tensor mRes = make_tensor(make_gmem_ptr(residual), mC.layout());
+    cute::Tensor gRes =
+        local_tile(mRes, make_tile(bM, bN, _1{}),
+                   make_tile(blockIdx.x, blockIdx.y, blockIdx.z))(_, _, 0);
+    cute::Tensor rRes = mmaC.partition_C(gRes); // local thread view
+    CUTE_UNROLL
+    for (int i = 0; i < size(tCrC); ++i) {
+      bool pred = get<0>(tCc_mn(i)) < M && get<1>(tCc_mn(i)) < N;
+      FragTypeAcc val = mul(silu(tCrC1(i)), tCrC2(i));
+      cutlass::arch::global_store<TC, sizeof(TC)>(
+          converter.convert(val) + rRes(i), &tCgC(i), pred);
+    }
+  } else {
+    CUTE_UNROLL
+    for (int i = 0; i < size(tCrC); ++i) {
+      bool pred = get<0>(tCc_mn(i)) < M && get<1>(tCc_mn(i)) < N;
+      FragTypeAcc val = mul(silu(tCrC1(i)), tCrC2(i));
+      cutlass::arch::global_store<TC, sizeof(TC)>(converter.convert(val),
+                                                  &tCgC(i), pred);
     }
   }
 }
 
 template <class TA, class TB, class TC, class Alpha, class Beta>
 void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
-                    Alpha alpha, Beta beta, cudaStream_t stream) {
+                    Alpha alpha, Beta beta, cudaStream_t stream,
+                    TC *residual = nullptr) {
   auto p_shape = make_shape(b, m, n, k);
   auto bM = Int<64>{};
   auto bN = Int<64>{};
@@ -605,9 +608,10 @@ void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
   //     kernel_ptr, cudaFuncAttributeNonPortableClusterSizeAllowed, 1));
   cutlass::Status status = cutlass::launch_kernel_on_cluster(
       params, kernel_ptr, p_shape, ctaA, ctaB, ctaC, A, sMemA, tma_a, B1,
-      sMemB1, tma_b1, B2, sMemB2, tma_b2, C, dC, tiled_mma, alpha, beta);
+      sMemB1, tma_b1, B2, sMemB2, tma_b2, C, dC, tiled_mma, alpha, beta,
+      residual);
   CUTE_CHECK_LAST();
-  CUDA_CHECK(cudaDeviceSynchronize());
+  // CUDA_CHECK(cudaDeviceSynchronize());
   if (status != cutlass::Status::kSuccess) {
     printf("Error while executing kernel in %s, %d", __FILE__, __LINE__);
   }
@@ -615,7 +619,7 @@ void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
 
 void swiglu(custom::Tensor &input, custom::Tensor &gate_weight,
             custom::Tensor &linear_weight, custom::Tensor &output,
-            cudaStream_t stream) {
+            std::optional<custom::Tensor> &residual, cudaStream_t stream) {
 
   // input has shape (B, S, D_IN), but needs to be transposed to (S, D_IN, B)
   // gate_weight has shape (D_OUT, D_IN)
@@ -634,11 +638,16 @@ void swiglu(custom::Tensor &input, custom::Tensor &gate_weight,
   float alpha = 1.0f;
   float beta = 0.0f;
 
+  cute::bfloat16_t *residual_ptr = nullptr;
+  if (residual.has_value()) {
+    residual_ptr = residual->get_data<cute::bfloat16_t>();
+  }
+
   cutlass_swiglu<cute::bfloat16_t, cute::bfloat16_t, cute::bfloat16_t, float,
                  float>(B, S, D_OUT, D_IN, input.get_data<cute::bfloat16_t>(),
                         gate_weight.get_data<cute::bfloat16_t>(),
                         linear_weight.get_data<cute::bfloat16_t>(),
                         output.get_data<cute::bfloat16_t>(), alpha, beta,
-                        stream);
+                        stream, residual_ptr);
   CUDA_CHECK(cudaGetLastError());
 }

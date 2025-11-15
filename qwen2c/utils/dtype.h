@@ -12,6 +12,7 @@ enum class TensorDType : int {
     FP32,
     FP16,
     BF16,
+    Q4_0,
     INT64,
     INT32,
     INT16,

@@ -10,11 +10,12 @@ I started this project after learning how to write CUDA kernels - I wanted to ge
 ---
 
 ## 📝 Running To-Do List
-- [ ] Rewrite RMSNorm kernel for faster reduction with cutlass + fuse in residual stream
 - [ ] Write qwen2 forward function
+    - [ ] Can write an optimized online softmax kernel for the (batch_size, seq_len, vocab_size) reduction
 - [ ] Link in tokenizers, test prefill chunking
 - [ ] Implement KV cache for inference
     - [ ] With KV cache quantization
+- [ ] Augment sm90_attention to take in an optional mask for padding, should be straightforward
 - [ ] Implement safetensors loading from Huggingface
 - [ ] Implement general n-dimensional softmax, RMSNorm kernel for non-last dimension
 - [ ] Write more comprehensive unit tests for softmax and RMSNorm (edge cases, >2D, non-contiguous)
@@ -25,4 +26,4 @@ I started this project after learning how to write CUDA kernels - I wanted to ge
 - [ ] Benchmark full inference against Pytorch
 - [ ] Implement backward kernels
 - [ ] Later optimizations:
-    - [ ]
+    - [ ] Rewrite RMSNorm kernel, attention_permute kernel with cutlass for better performance, as well as hopper optimized

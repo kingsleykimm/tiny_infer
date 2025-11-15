@@ -31,6 +31,7 @@ if platform.system() == "Darwin":
 class GGMLType(Enum):
     F32 = 0
     F16 = 1
+    BF16 = 2
     Q4_0 = 2
     Q4_1 = 3
     Q5_0 = 6
@@ -138,6 +139,8 @@ def dump_tensor(f, name: str, tensor: torch.Tensor, ggml_type: GGMLType):
         tensor = tensor.float()
     elif ggml_type == GGMLType.F16:
         tensor = tensor.half()
+    elif ggml_type == GGMLType.BF16:
+        tensor = tensor.bfloat16()
     elif ggml_type == GGMLType.Q8_0:
         tensor = quantize_q8_0(tensor)
     elif ggml_type == GGMLType.Q4_0:
@@ -154,7 +157,10 @@ def dump_tensor(f, name: str, tensor: torch.Tensor, ggml_type: GGMLType):
     # align address
     aligned_pos = (f.tell() + (GGML_MEM_ALIGN - 1)) // GGML_MEM_ALIGN * GGML_MEM_ALIGN
     f.seek(aligned_pos)
-    tensor.numpy().tofile(f)
+    if ggml_type == GGMLType.BF16:
+        tensor.view(torch.int16).numpy().tofile(f)
+    else:
+        tensor.numpy().tofile(f)
 
 
 def dump_state_dict(f, weight_names, state_dict, ggml_type):
@@ -201,8 +207,8 @@ class QwenConverter:
             config.seq_length,
             generation_config.eos_token_id,
             generation_config.pad_token_id,
-            tokenizer.im_start_id,
-            tokenizer.im_end_id,
+            generation_config.bos_token_id,
+            config.rope_theta,
         ]
         f.write(struct.pack("i" * len(config_values), *config_values))
 
@@ -309,13 +315,17 @@ class Qwen2Converter:
             config.num_key_value_heads,
             config.num_hidden_layers,
             config.intermediate_size,
-            tokenizer.model_max_length,
+            config.max_position_embeddings,
             config.eos_token_id,  # eos 151645
-            list(tokenizer.added_tokens_decoder.keys())[0],  # pad 151643
-            list(tokenizer.added_tokens_decoder.keys())[1],  # im_start 151644
-            list(tokenizer.added_tokens_decoder.keys())[2],  # im_end 151645
+            generation_config.pad_token_id,  # pad 151643
+            generation_config.bos_token_id,  # im_start 151644
+            config.rope_theta,
+            config.rms_norm_eps,
         ]
-        f.write(struct.pack("i" * len(config_values), *config_values))
+        print(config_values)
+        f.write(struct.pack("i" * (len(config_values) - 2),  *(config_values[:-2])))
+        f.write(struct.pack("f", config_values[-2]))
+        f.write(struct.pack("f", config_values[-1]))
 
     @staticmethod
     def dump_model(f, model, ggml_type):
@@ -527,7 +537,7 @@ def main():
         "--type",
         default="q4_0",
         type=str,
-        choices=["f32", "f16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1"],
+        choices=["f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1"],
         help="GGML model quantization type",
     )
     args = parser.parse_args()

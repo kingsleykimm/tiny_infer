@@ -104,13 +104,17 @@ inline bool check_tensor_close(torch::Tensor& tensor1, custom::Tensor& tensor2, 
         std::cout << "Tensor mismatch" << std::endl;
         std::cout << "Ind Diff: " << torch::abs(tensor1 - tens2).argmax().item().toFloat() << std::endl;
         std::cout << "Diff: " << torch::abs(tensor1 - tens2).max().item().toFloat() << std::endl;
+        std::cout << "Avg Diff : " << torch::abs(tensor1 - tens2).mean().item().toFloat() << std::endl;
         std::cout << "Tensor 1 : " << tensor1.flatten()[argmax_ind].item() << std::endl;
         std::cout << "Tensor 2 : " << tens2.flatten()[argmax_ind].item() << std::endl;
     }
     else {
+        int argmax_ind = torch::abs(tensor1 - tens2).argmax().item().toInt();
         std::cout << "Tensor passed" << std::endl;
         std::cout << "Ind Diff: " << torch::abs(tensor1 - tens2).argmax().item().toFloat() << std::endl;
         std::cout << "Diff: " << torch::abs(tensor1 - tens2).max().item().toFloat() << std::endl;
+        std::cout << "Tensor 1 : " << tensor1.flatten()[argmax_ind].item() << std::endl;
+        std::cout << "Tensor 2 : " << tens2.flatten()[argmax_ind].item() << std::endl;
     }
     return pass;
 }

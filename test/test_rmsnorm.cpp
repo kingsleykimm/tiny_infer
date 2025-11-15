@@ -70,7 +70,7 @@ void test_rms_norm_last_dim_fp32() {
                 0, TensorDType::FP32);
 
             std::optional<custom::Tensor> residual = std::nullopt;
-            RMSNorm(wrapped, -1, 0, residual, affines);
+            rmsnorm(wrapped, -1, 0, residual, affines, false, 1e-6);
             CUDA_CHECK(cudaGetLastError());
             CUDA_CHECK(cudaDeviceSynchronize());
 
@@ -142,7 +142,7 @@ void test_rms_norm_last_dim_bf16() {
                 TensorDType::BF16);
             wrapped.to(0);
             std::optional<custom::Tensor> residual = std::nullopt;
-            RMSNorm(wrapped, -1, 0, residual, affines);
+            rmsnorm(wrapped, -1, 0, residual, affines, false, 1e-6);
             CUDA_CHECK(cudaGetLastError());
             CUDA_CHECK(cudaDeviceSynchronize());
 

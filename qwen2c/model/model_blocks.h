@@ -7,15 +7,47 @@
 
 typedef struct cublasLtContext* cublasLtHandle_t;
 
-struct Linear {
-    int device = 0;
+
+struct Block {
+    int device = -1;
+    std::string name;
     TensorDType dtype;
+    void print();
+    explicit Block() noexcept = default;
+    void to(int device);
+};
+
+
+struct Embedding : Block {
+    custom::Weight weight;
+    void print() {
+        printf("%s\n, shape: %s, dtype: %s\n", this->name.c_str(), this->weight.storage.shape_to_string().c_str(), type_to_string(this->dtype).c_str());
+    }
+    custom::Tensor forward(custom::Tensor & input, cudaStream_t stream = nullptr);
+    explicit Embedding() noexcept = default;
+    explicit Embedding(custom::Tensor& weight) noexcept : weight(std::move(weight)) {
+        this->device = this->weight.storage.device;
+        this->dtype = this->weight.storage.dtype;
+    }
+    void to (int device) {
+        this->weight.to(device);
+        this->device = device;
+    }
+};
+
+struct Linear : Block {
     std::optional<custom::Weight> bias;
     size_t in_dim;
     size_t out_dim;
     custom::Weight weight; // shoud always have shape (out_dim, in_dim)
+    void to (int device) {
+        this->weight.to(device);
+        this->device = device;
+    }
     explicit Linear() noexcept = default;       
-    
+    void print() {
+        printf("%s\n, shape: %s, dtype: %s\n", this->name.c_str(), this->weight.storage.shape_to_string().c_str(), type_to_string(this->dtype).c_str());
+    }
     // delegating constructor
     explicit Linear(custom::Tensor& weight, std::optional<custom::Tensor> bias) noexcept : weight(std::move(weight)), bias(std::move(bias)) {
         this->device = this->weight.storage.device;
@@ -26,16 +58,23 @@ struct Linear {
     explicit Linear(custom::Tensor &init) noexcept : Linear(init, std::nullopt)  {};
     explicit Linear(custom::Tensor &weight, custom::Tensor &bias) noexcept : Linear(weight, std::make_optional<custom::Tensor>(std::move(bias))) {};
     custom::Tensor forward(custom::Tensor & input, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, cudaStream_t stream);
+    custom::Tensor forward(custom::Tensor & input, std::optional<custom::Tensor>& residual, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, cudaStream_t stream);
 };
 
-struct LayerNorm{
-    int device = 0;
-    TensorDType dtype;
+struct RMSNorm : Block {
     size_t dim;
     custom::Weight weight;
-    custom::Tensor forward(custom::Tensor & input, std::optional<custom::Tensor>&  residual,int dim, cudaStream_t stream);
-    explicit LayerNorm() noexcept = default;
-    explicit LayerNorm(custom::Tensor& init) noexcept : weight(std::move(init)) {
+    float eps;
+    void to (int device) {
+        this->weight.to(device);
+        this->device = device;
+    }
+    void print() {
+        printf("%s\n, shape: %s, dtype: %s\n", this->name.c_str(), this->weight.storage.shape_to_string().c_str(), type_to_string(this->dtype).c_str());
+    }
+    custom::Tensor forward(custom::Tensor & input, std::optional<custom::Tensor>&  residual, bool is_prenorm, int dim, float eps, cudaStream_t stream);
+    explicit RMSNorm() noexcept = default;
+    explicit RMSNorm(custom::Tensor& init, float eps = 1e-6) noexcept : weight(std::move(init)), eps(eps) {
         this->device = this->weight.storage.device;
         this->dim = this->weight.storage.shape[this->weight.storage.ndim - 1];
         this->dtype = this->weight.storage.dtype;
@@ -43,13 +82,23 @@ struct LayerNorm{
 };
 
 // swiglu version
-struct MLP {
-    int device = 0;
-    TensorDType dtype;
+struct MLP : Block {
     Linear up_proj;
     Linear down_proj;
     Linear gate_proj;
-    custom::Tensor forward(custom::Tensor & input, cudaStream_t stream);
+    void to (int device) {
+        this->up_proj.to(device);
+        this->down_proj.to(device);
+        this->gate_proj.to(device);
+        this->device = device;
+    }
+    void print() {
+        printf("%s\n", this->name.c_str());
+        up_proj.print();
+        down_proj.print();
+        gate_proj.print();
+    }
+    custom::Tensor forward(custom::Tensor & input, std::optional<custom::Tensor>& residual, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, cudaStream_t stream);
     explicit MLP() noexcept = default;
     explicit MLP(custom::Tensor up_weight, std::optional<custom::Tensor> up_bias, custom::Tensor down_weight, 
         std::optional<custom::Tensor> down_bias, custom::Tensor gate_weight, std::optional<custom::Tensor> gate_bias) noexcept :
@@ -61,9 +110,7 @@ struct MLP {
 };
 
 
-struct Attention {
-    int device = 0;
-    TensorDType dtype;
+struct Attention : Block {
     int layer_ind;
     size_t num_heads;
     size_t num_kv_heads;
@@ -73,13 +120,33 @@ struct Attention {
     Linear v_proj;
     Linear o_proj;
     MLP mlp_gate;
-    LayerNorm input_layernorm;
-    LayerNorm post_attention_norm;
-    custom::Tensor forward(custom::Tensor & input, size_t head_dim, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, cudaStream_t stream);
+    RMSNorm input_layernorm;
+    RMSNorm post_attention_norm;
+    void to (int device) {
+        this->q_proj.to(device);
+        this->k_proj.to(device);
+        this->v_proj.to(device);
+        this->o_proj.to(device);
+        this->input_layernorm.to(device);
+        this->post_attention_norm.to(device);
+        this->device = device;
+    }
+    void print() {
+        printf("%s\n", this->name.c_str());
+        q_proj.print();
+        k_proj.print();
+        v_proj.print();
+        o_proj.print();
+        mlp_gate.print();
+        input_layernorm.print();
+        post_attention_norm.print();
+        printf("num_heads: %zu, num_kv_heads: %zu, is_gqa: %s, layer_ind: %d\n", this->num_heads, this->num_kv_heads, this->is_gqa ? "true" : "false", this->layer_ind);
+    }
+    custom::Tensor forward(custom::Tensor & input, size_t head_dim, float rope_theta, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, cudaStream_t stream);
     explicit Attention() noexcept = default;
     explicit Attention(
-        Linear& q_proj, Linear& k_proj, Linear& v_proj, Linear& o_proj, MLP& mlp, LayerNorm& input_ln, LayerNorm& post_attn_ln, bool is_gqa,
-        int num_q_heads, int num_kv_heads, int layer_ind
+        Linear& q_proj, Linear& k_proj, Linear& v_proj, Linear& o_proj, MLP& mlp, RMSNorm& input_ln, RMSNorm& post_attn_ln, bool is_gqa,
+        int num_q_heads, int num_kv_heads, int layer_ind, float rope_theta, float rms_norm_eps = 1e-6
     ) noexcept : q_proj(std::move(q_proj)), k_proj(std::move(k_proj)), v_proj(std::move(v_proj)), o_proj(std::move(o_proj)), input_layernorm(std::move(input_ln)),
     post_attention_norm(std::move(post_attn_ln)), mlp_gate(std::move(mlp)), num_heads(num_q_heads), num_kv_heads(num_kv_heads), is_gqa(is_gqa), layer_ind(layer_ind) {
         this->device = this->q_proj.device;
@@ -88,6 +155,8 @@ struct Attention {
             is_gqa = true;
             assert (num_q_heads % num_kv_heads == 0);
         }
+        this->input_layernorm.eps = rms_norm_eps;
+        this->post_attention_norm.eps = rms_norm_eps;
     };
 };
 

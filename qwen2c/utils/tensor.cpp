@@ -1,5 +1,6 @@
 #include "tensor.h"
 #include "utils/dtype.h"
+#include <cuda_runtime_api.h>
 namespace custom {
 void custom::Tensor::to(int device) {
     if (this->device == device || this->data == nullptr) return;
@@ -11,13 +12,18 @@ void custom::Tensor::to(int device) {
         CUDA_CHECK(cudaMalloc(&d_ptr, nbytes()));
         if (this->device < 0) {
             CUDA_CHECK(cudaMemcpy(d_ptr, this->data, nbytes(), cudaMemcpyHostToDevice));
+            if (owns_memory && this ->device < 0) free(this->data);
+            this->data = (std::byte *) d_ptr;
         }
         else {
-            CUDA_CHECK(cudaMemcpy(d_ptr, this->data, nbytes(), cudaMemcpyDeviceToDevice));
+            // GPU to GPU
+            CUDA_CHECK(cudaMemcpyPeer(d_ptr, device, this->data, this->device, this->nbytes()))
+            if (owns_memory) {
+                CUDA_CHECK(cudaFree(this->data));
+            }
         }
-        if (owns_memory && this ->device < 0) free(this->data);
-        this->data = (std::byte *) d_ptr;
         owns_memory = true;
+        this->device = device;
     }
     else {
         // GPU to CPU
@@ -30,18 +36,20 @@ void custom::Tensor::to(int device) {
     this->device = device;
 }
 
-void custom::Tensor::reshape(const std::vector<int> new_shape) {
+void custom::Tensor::reshape(const std::vector<size_t> new_shape) {
     assert (new_shape.size() <= 5);
+    this->ndim = new_shape.size();
     size_t total_elem = 1;
-    for (int i = 0; i < ndim; ++i) {
+    for (int i = 0; i < this->ndim; ++i) {
         total_elem *= new_shape[i];
     }
+    assert (total_elem == this->nelem());
     assert (this->nelem() == total_elem); // so that we're not missing any 
-    for (int i = 0; i < new_shape.size(); ++i) {
+    for (int i = 0; i < this->ndim; ++i) {
         this->shape[i] = new_shape[i];
     }
     size_t acc = 1;
-    for (int i = ndim - 1; i >= 0; --i) {
+    for (int i = this->ndim - 1; i >= 0; --i) {
         this->strides[i] = acc;
         acc *= shape[i];
         if (i == 0) break;
@@ -123,7 +131,7 @@ custom::Tensor empty(const std::vector<size_t> & shape, TensorDType dtype, int d
         empty.data = (std::byte *) malloc(type_size * empty.nelem());
     }
     else {
-        CUDA_CHECK(cudaMalloc(&empty.data, empty.nelem() * type_size));
+        CUDA_CHECK(cudaMalloc(&empty.data, empty.nelem() * type_size));        
     }
     return empty;
 }
@@ -260,6 +268,16 @@ custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_
     this->data = (std::byte *)data;
     this->device = device;
     this->owns_memory = owns_memory;
+    // if (device >= 0) {
+    //     // Verify that the pointer is actually a device pointer
+    //     cudaPointerAttributes attributes;
+    //     cudaError_t err = cudaPointerGetAttributes(&attributes, data);
+    //     if (attributes.type == cudaMemoryTypeHost) {
+    //         fprintf(stderr, "Error: Pointer is on host but device %d was specified\n, moving to device %d", device, device);
+    //         this->to(device);
+    //     }
+    // }
+    this->to(device);
 }
 
 custom::Tensor::Tensor(const std::vector<size_t> &shape, int ndim, std::byte *data,
@@ -328,6 +346,7 @@ custom::Tensor::~Tensor() {
         free(this->data);
     if (device >= 0 && owns_memory)
         CUDA_CHECK(cudaFree(this->data));
+    
 }
 
 

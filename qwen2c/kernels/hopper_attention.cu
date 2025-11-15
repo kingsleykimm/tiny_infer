@@ -175,7 +175,7 @@ __global__ void __launch_bounds__(decltype(size(TiledMMAQK{}))::value)
         dst_cta_id, cute::block_id_in_cluster(), cluster_shape);
   }
 
-  SoftmaxParams softmax_params{std::log2f(expf(1 / sqrt(K))), 1 / sqrtf(K)};
+  SoftmaxParams softmax_params{std::log2f(expf(1 / sqrtf(K))), 1 / sqrtf(K)};
   using Fusion = CausalFusion;
   using Softmax = Softmax<TP, Fusion, SoftmaxParams>;
   Softmax softmax(softmax_params);
@@ -467,7 +467,7 @@ void kernel_attention(TQ *Query, TK *Key, TV *Value, TO *Output, float *lse,
                                     tma_k, Value, sMemV, tma_v, Output, sMemP,
                                     tiled_mma_qk, tiled_mma_pv, dO, lse, scale);
   CUTE_CHECK_LAST();
-  CUDA_CHECK(cudaDeviceSynchronize());
+  // CUDA_CHECK(cudaDeviceSynchronize());
 }
 
 void cutlass_attention_bf16_fp32(custom::Tensor &Query, custom::Tensor &Key,

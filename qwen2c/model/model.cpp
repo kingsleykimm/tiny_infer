@@ -44,7 +44,8 @@ std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
     int eos_token_id;
     int pad_token_id;
     int bos_token_id;
-    int im_end_token_id;
+    float rope_theta;
+    float rms_norm_eps;
     file_stream.read((char *)&ggml_type, 4);
     file_stream.read((char *)&vocab_size, 4);
     file_stream.read((char *)&hidden_size, 4);
@@ -56,7 +57,9 @@ std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
     file_stream.read((char *)&eos_token_id, 4);
     file_stream.read((char *)&pad_token_id, 4);
     file_stream.read((char *)&bos_token_id, 4);
-    file_stream.read((char *)&im_end_token_id, 4);
+    file_stream.read((char *)&rope_theta, 4);
+    file_stream.read((char *)&rms_norm_eps, 4);
+    
     
     // Assign to model.config
     model->dtype = (TensorDType) ggml_type;
@@ -72,8 +75,9 @@ std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
     model->config.pad_token_id = pad_token_id;
     model->config.bos_token_id = bos_token_id; // im_start as bos_token_id
     // im_end_token_id could be stored as needed
-
-    
+    model->config.head_dim = hidden_size / num_attention_heads;
+    model->config.rope_theta = rope_theta;
+    model->config.rms_norm_eps = rms_norm_eps;
     
     int name_len;
     while (file_stream.read((char *) & name_len, 4)) {
@@ -91,6 +95,7 @@ std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
         for (int i = 0; i < ndim; ++i) {
             file_stream.read((char *)&shape[i], 4);
         }
+
         file_stream.read((char *) &tensor_dtype, 4);
         
         // create Tensor here
@@ -128,8 +133,9 @@ std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
             CUDA_CHECK(cudaMalloc(&device_ptr, tensor_size));
             weight.data = (std::byte *) device_ptr;
             file_stream.read(reinterpret_cast<char *> (check_ptr), tensor_size);
-            CUDA_CHECK(cudaMemcpy(weight.data, check_ptr, tensor_size, cudaMemcpyHostToDevice));
+            CUDA_CHECK(cudaMemcpy(device_ptr, check_ptr, tensor_size, cudaMemcpyHostToDevice));
         }
+        weight.device = device;
         custom::Weight model_weight(name, std::move(weight));
         model->weights.push_back(std::move(model_weight));
     }
@@ -137,13 +143,21 @@ std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
 }
 
 void Qwen2Model::organize_model() {
+    this->organized = true;
     for (int i = 0; i < this->weights.size(); i++) {
         std::string name = this->weights[i].name;
         if (name.find("embed_tokens") != std::string::npos) {
-            this->embed_tokens = std::move(this->weights[i]);
+            Embedding embed_tokens;
+            embed_tokens.device = this->weights[i].device;
+            embed_tokens.name = name;
+            embed_tokens.dtype = this->weights[i].storage.dtype;
+            embed_tokens.weight = std::move(this->weights[i]);
+            this->embed_tokens = std::move(embed_tokens);
         }
         else if (name == "model.norm.weight") {
-            LayerNorm norm;
+            RMSNorm norm;
+            norm.name = name;
+            norm.device = this->weights[i].device;
             norm.dtype = this->weights[i].storage.dtype;
             norm.dim = this->weights[i].storage.shape[0];
             norm.weight = std::move(this->weights[i]);
@@ -151,6 +165,8 @@ void Qwen2Model::organize_model() {
         }
         else if (name == "lm_head.weight") {
             Linear lm_head;
+            lm_head.name = name;
+            lm_head.device = this->weights[i].device;
             lm_head.dtype = this->weights[i].storage.dtype;
             lm_head.in_dim = this->weights[i].storage.shape[1];
             lm_head.out_dim = this->weights[i].storage.shape[0];
@@ -175,7 +191,9 @@ void Qwen2Model::organize_model() {
                         
                         if (proj_type == "k_proj") {
                             if (weight_type == "weight") {
-                                Linear k_proj;
+                                Linear k_proj;  
+                                k_proj.name = name;
+                                k_proj.device = this->weights[i].device;
                                 k_proj.dtype = this->weights[i].storage.dtype;
                                 k_proj.out_dim = this->weights[i].storage.shape[0];
                                 k_proj.in_dim = this->weights[i].storage.shape[1];
@@ -190,6 +208,8 @@ void Qwen2Model::organize_model() {
                         else if (proj_type == "v_proj") {
                             if (weight_type == "weight") {
                                 Linear v_proj;
+                                v_proj.name = name;
+                                v_proj.device = this->weights[i].device;
                                 v_proj.dtype = this->weights[i].storage.dtype;
                                 v_proj.out_dim = this->weights[i].storage.shape[0];
                                 v_proj.in_dim = this->weights[i].storage.shape[1];
@@ -204,6 +224,8 @@ void Qwen2Model::organize_model() {
                         else if (proj_type == "q_proj") {
                             if (weight_type == "weight") {
                                 Linear q_proj;
+                                q_proj.name = name;
+                                q_proj.device = this->weights[i].device;
                                 q_proj.dtype = this->weights[i].storage.dtype;
                                 q_proj.out_dim = this->weights[i].storage.shape[0];
                                 q_proj.in_dim = this->weights[i].storage.shape[1];
@@ -219,6 +241,8 @@ void Qwen2Model::organize_model() {
                         else if (proj_type == "o_proj") {
                             if (weight_type == "weight") {
                                 Linear o_proj;
+                                o_proj.name = name;
+                                o_proj.device = this->weights[i].device;
                                 o_proj.dtype = this->weights[i].storage.dtype;
                                 o_proj.out_dim = this->weights[i].storage.shape[0];
                                 o_proj.in_dim = this->weights[i].storage.shape[1];
@@ -238,6 +262,8 @@ void Qwen2Model::organize_model() {
                         std::string gate_type = gate_type_matches[1];
                         if (gate_type == "up_proj") {
                             Linear up_proj;
+                            up_proj.name = name;
+                            up_proj.device = this->weights[i].device;
                             up_proj.dtype = this->weights[i].storage.dtype;
                             up_proj.in_dim = this->weights[i].storage.shape[1];
                             up_proj.out_dim = this->weights[i].storage.shape[0];
@@ -246,6 +272,8 @@ void Qwen2Model::organize_model() {
                         }
                         else if (gate_type == "down_proj") {
                             Linear down_proj;
+                            down_proj.name = name;
+                            down_proj.device = this->weights[i].device;
                             down_proj.dtype = this->weights[i].storage.dtype;
                             down_proj.in_dim = this->weights[i].storage.shape[1];
                             down_proj.out_dim = this->weights[i].storage.shape[0];
@@ -254,6 +282,8 @@ void Qwen2Model::organize_model() {
                         }
                         else if (gate_type == "gate_proj") {
                             Linear gate_proj;
+                            gate_proj.name = name;
+                            gate_proj.device = this->weights[i].device;
                             gate_proj.dtype = this->weights[i].storage.dtype;
                             gate_proj.in_dim = this->weights[i].storage.shape[1];
                             gate_proj.out_dim = this->weights[i].storage.shape[0];
@@ -264,14 +294,18 @@ void Qwen2Model::organize_model() {
                     }
                 }
                 else if (name.find("input_layernorm") != std::string::npos) {
-                    LayerNorm input_layernorm;
+                    RMSNorm input_layernorm;
+                    input_layernorm.name = name;
+                    input_layernorm.device = this->weights[i].device;
                     input_layernorm.dtype = this->weights[i].storage.dtype;
                     input_layernorm.dim = this->weights[i].storage.shape[0];
                     input_layernorm.weight = std::move(this->weights[i]);
                     this->attention_layers[layer_num].input_layernorm = std::move(input_layernorm);
                 }
                 else if (name.find("post_attention_layernorm") != std::string::npos) {
-                    LayerNorm post_layernorm;
+                    RMSNorm post_layernorm;
+                    post_layernorm.name = name;
+                    post_layernorm.device = this->weights[i].device;
                     post_layernorm.dtype = this->weights[i].storage.dtype;
                     post_layernorm.dim = this->weights[i].storage.shape[0];
                     post_layernorm.weight = std::move(this->weights[i]);
@@ -283,9 +317,11 @@ void Qwen2Model::organize_model() {
 
                 
     }
+
+    assert (this->attention_layers.size() == this->config.num_hidden_layers);
 }
 
-std::unique_ptr<Model> load_model(const std::string& model_path, int device) {
+std::unique_ptr<Qwen2Model> load_qwen2_model(const std::string& model_path, int device) {
 
     std::ifstream model_file(model_path, std::ios::binary);
     if (model_file.is_open()) {
@@ -307,20 +343,29 @@ std::unique_ptr<Model> load_model(const std::string& model_path, int device) {
             model->organize_model();
             return model;
         }
-        else if (model_type == 2) {
-            // qwen2 MOE
-        }
-        else if (model_type == 3) {
-            // Llama
-        }
-        else {   
+        else {
+            printf("Error: model_type is not valid, use convert.py to get a valid model");
+            exit(EXIT_FAILURE);
         }
     }
 }
 
 /*
-Input batch is of shape (batch_size, seq_len), assume padding
+Input batch is of shape (batch_size, seq_len), assume padding is done, possibly, and then we look at the 
 */
-custom::Tensor Qwen2Model::forward(custom::Tensor& batch) {
-    
+custom::Tensor Qwen2Model::forward(custom::Tensor& batch, 
+    cublasLtContext *handle, std::byte *workspace, size_t workspace_size,
+    cudaStream_t stream) {
+    custom::Tensor act = this->embed_tokens.forward(batch, stream);
+
+    for (int i = 0; i < this->attention_layers.size(); ++i) {
+        act = this->attention_layers[i].forward(act, this->config.head_dim, this->config.rope_theta, handle, workspace, workspace_size, stream);
+    }
+    std::optional<custom::Tensor> residual = std::nullopt;
+    act = this->model_norm.forward(act, residual, false,-1, this->config.rms_norm_eps, stream);
+    custom::Tensor logits = this->lm_head.forward(act, handle, workspace, workspace_size, stream);
+    assert (logits.ndim == 3);
+    assert (logits.shape[2] == this->config.vocab_size);
+    // need to perform softmax here
+    return logits;
 }

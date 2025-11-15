@@ -6,7 +6,7 @@
 #include <vector>
 #include <tokenizers_cpp.h>
 using namespace tokenizers;
-auto init_tokenizer( const std::string& model_path);
-std::vector<int32_t> encode (std::unique_ptr<Tokenizer> tokenizer, const std::string& text);
-std::string decode(std::unique_ptr<Tokenizer> tokenizer, const std::vector<int32_t>& tokens);
+std::unique_ptr<Tokenizer> init_tokenizer( const std::string& model_path);
+std::vector<int32_t> encode (std::unique_ptr<Tokenizer>& tokenizer, const std::string& text);
+std::string decode(std::unique_ptr<Tokenizer>& tokenizer, const std::vector<int32_t>& tokens);
 #endif  // QWEN2C_TOKENIZER_H

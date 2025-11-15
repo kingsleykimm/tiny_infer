@@ -64,7 +64,8 @@ TestResult run_swiglu_case(const std::vector<int64_t>& shape, const std::vector<
     // o_t.strides = {static_cast<size_t>(n), static_cast<size_t>(1), static_cast<size_t>(m * n)};
     custom::Tensor weight(weight_dims, static_cast<int>(weight_dims.size()), reinterpret_cast<std::byte*>(linear_ptr), 
     false, 0, 0, tensor_dtype);
-    swiglu(s_t, g_t, weight, o_t, NULL);
+    std::optional<custom::Tensor> residual = std::nullopt;
+    swiglu(s_t, g_t, weight, o_t, residual, NULL);
     // printf("Expected:\n");
     // test_utils::inspect_tensor(expected_clone, 0, std::min((size_t)expected_clone.numel(), (size_t)265));
     // printf("Actual:\n");

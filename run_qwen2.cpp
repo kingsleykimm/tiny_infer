@@ -8,7 +8,7 @@ int main(int argc, const char ** argv) {
     std::string data_path = (std::string)(argv[2]);
     // args: load in a model path + 
 
-    std::unique_ptr<Model> model = load_model(model_path, device);
+    // std::unique_ptr<Model> model = load_model(model_path, device);
 
     // load in the data using dataloader, and then we need some sort of batch
 

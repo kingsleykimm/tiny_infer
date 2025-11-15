@@ -114,11 +114,13 @@ namespace custom {
     }
     void to(int device);
   
-    void reshape(const std::vector<int> new_shape);
+    void reshape(const std::vector<size_t> new_shape);
     
     template <typename T> T *get_data() {
       return reinterpret_cast<T *>(this->data);
     }
+
+    
   
   
     // remove copy operators and make copying an explicit function
@@ -158,13 +160,23 @@ namespace custom {
     public :
         std::string name;
         Tensor storage;
+        int device = -1;
         void print() {
             printf("Weight name: %s \n", name.c_str());
             printf("Weight shape %s \n", storage.shape_to_string().c_str());
+        }
+        void to (int device) {
+          this->storage.to(device);
+          this->device = device;
+        }
+        explicit Weight() noexcept : name(""), device(-1){};
+        explicit Weight(custom::Tensor init) noexcept : name(""), storage(std::move(init)){
+          this->device = storage.device;
         };
-        explicit Weight() noexcept : name(""){};
-        explicit Weight(custom::Tensor init) noexcept : name(""), storage(std::move(init)) {};
-        explicit Weight(std::string& name, custom::Tensor init) noexcept : name(name), storage(std::move(init)) {};
+        explicit Weight(std::string& name, custom::Tensor init) noexcept : name(name), storage(std::move(init)){
+          this->device = storage.device;
+        };
+        explicit Weight(std::string& name, custom::Tensor init, int device) noexcept : name(name), storage(std::move(init)), device(device){};
   };
 }
   #endif // QWEN2C_TENSOR_H

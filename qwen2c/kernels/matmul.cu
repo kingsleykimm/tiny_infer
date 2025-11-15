@@ -101,9 +101,10 @@ void cutlass_matmul(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C,
 template <typename O_Type, typename I_Type>
 void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
                      const O_Type *C, O_Type *D, void *alpha, void *beta,
-                     O_Type *bias, cudaStream_t stream, bool transA,
-                     bool transB, int m, int n, int k, int batch_size,
-                     std::byte *workspace, size_t workspace_size) {
+                     O_Type *bias, cudaStream_t stream, bool rowMajorA,
+                     bool rowMajorB, int m, int n, int k, int batch_size_A,
+                     int batch_size_B, std::byte *workspace,
+                     size_t workspace_size) {
   // all matrices are tensors that are assumed to be stored in tensor mode, so I
   // am going to rewire them access tensor.data in order to perform operations
   // check alignment
@@ -120,8 +121,8 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
     CUBLAS_CHECK(
         cublasLtMatmulDescCreate(&matmulDesc, CUBLAS_COMPUTE_32F, CUDA_R_32F));
   } else if (std::is_same<O_Type, __nv_bfloat16>::value) {
-    CUBLAS_CHECK(
-        cublasLtMatmulDescCreate(&matmulDesc, CUBLAS_COMPUTE_32F, CUDA_R_16BF));
+    CUBLAS_CHECK(cublasLtMatmulDescCreate(
+        &matmulDesc, CUBLAS_COMPUTE_32F_FAST_16BF, CUDA_R_32F));
   } else if (std::is_same<O_Type, __half>::value) {
     CUBLAS_CHECK(
         cublasLtMatmulDescCreate(&matmulDesc, CUBLAS_COMPUTE_16F, CUDA_R_16F));
@@ -130,10 +131,7 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
   // cublasOperation_t no_transpose = CUBLAS_OP_N;
   // cublasOperation_t transpose = CUBLAS_OP_T;
   cublasOperation_t op_n = CUBLAS_OP_N;
-  CUBLAS_CHECK(cublasLtMatmulDescSetAttribute(
-      matmulDesc, CUBLASLT_MATMUL_DESC_TRANSA, &op_n, sizeof(op_n)));
-  CUBLAS_CHECK(cublasLtMatmulDescSetAttribute(
-      matmulDesc, CUBLASLT_MATMUL_DESC_TRANSB, &op_n, sizeof(op_n)));
+  cublasOperation_t op_t = CUBLAS_OP_T;
 
   if (bias != nullptr) {
     cublasLtEpilogue_t epilogue = CUBLASLT_EPILOGUE_BIAS;
@@ -142,7 +140,7 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
                                                 &epilogue, sizeof(epilogue)));
 
     CUBLAS_CHECK(cublasLtMatmulDescSetAttribute(
-        matmulDesc, CUBLASLT_MATMUL_DESC_BIAS_POINTER, &bias, sizeof(void *)));
+        matmulDesc, CUBLASLT_MATMUL_DESC_BIAS_POINTER, &bias, sizeof(bias)));
   }
 
   // determine layouts now
@@ -151,69 +149,119 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
   cublasLtMatrixLayout_t C_layout;
   cublasLtMatrixLayout_t D_layout;
 
-  // use row-major layout trick (AB)' = B'A'
-  if (transA) {
-    // if we transpose A, then the format is
+  // reference:
+  // https://leimao.github.io/blog/cuBLAS-Transpose-Column-Major-Relationship/
+  // here we always assume C is row-major, which means we always flip order, so
+  // that A is shape (n, k) and B is shape (k, m) -> (n, m) column major -> (m,
+  // n) row major
+  if (rowMajorA) {
+    // (M, K) row major means (K, M) column major so it's fine
+    CUBLAS_CHECK(cublasLtMatrixLayoutCreate(&A_layout, input_type, k, m, k));
+    CUBLAS_CHECK(cublasLtMatmulDescSetAttribute(
+        matmulDesc, CUBLASLT_MATMUL_DESC_TRANSB, &op_n, sizeof(op_n)));
+    // CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
+    //     A_layout, CUBLASLT_MATRIX_LAYOUT_ORDER, &rowMajor,
+    //     sizeof(rowMajor)));
+  } else {
+    // (M, K) column major requires transpose
     CUBLAS_CHECK(cublasLtMatrixLayoutCreate(&A_layout, input_type, m, k, m));
-  } else {
-    CUBLAS_CHECK(cublasLtMatrixLayoutCreate(
-        &A_layout, input_type, k, m,
-        k)); // if we don't transpose, we are going to switch columns because we
-             // are using row major Tensors
+    // CUBLAS_CHECK(
+    // cublasLtMatrixLayoutSetAttribute(A_layout, CUBLASLT_MATRIX_LAYOUT_ORDER,
+    //                                  &columnMajor, sizeof(columnMajor)));
+    CUBLAS_CHECK(cublasLtMatmulDescSetAttribute(
+        matmulDesc, CUBLASLT_MATMUL_DESC_TRANSB, &op_t, sizeof(op_t)));
   }
 
-  if (transB) {
+  if (rowMajorB) {
+    // row major (K, N) B -> column major (N, K), so no transpose needed
+    // CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
+    //     B_layout, CUBLASLT_MATRIX_LAYOUT_ORDER, &rowMajor,
+    //     sizeof(rowMajor)));
+    CUBLAS_CHECK(cublasLtMatrixLayoutCreate(&B_layout, input_type, n, k, n));
+    CUBLAS_CHECK(cublasLtMatmulDescSetAttribute(
+        matmulDesc, CUBLASLT_MATMUL_DESC_TRANSA, &op_n, sizeof(op_n)));
+  } else {
+    // column major (K, N) requires transpose to meet (N, K)
     CUBLAS_CHECK(cublasLtMatrixLayoutCreate(&B_layout, input_type, k, n, k));
-  } else {
-    CUBLAS_CHECK(cublasLtMatrixLayoutCreate(&B_layout, input_type, n, k, k));
+    // CUBLAS_CHECK(
+    //     cublasLtMatrixLayoutSetAttribute(B_layout,
+    //     CUBLASLT_MATRIX_LAYOUT_ORDER,
+    //                                      &columnMajor, sizeof(columnMajor)));
+    CUBLAS_CHECK(cublasLtMatmulDescSetAttribute(
+        matmulDesc, CUBLASLT_MATMUL_DESC_TRANSA, &op_t, sizeof(op_t)));
   }
 
+  // For row-major outputs, leading dimension is number of columns (n).
   CUBLAS_CHECK(cublasLtMatrixLayoutCreate(&C_layout, output_type, n, m, n));
   CUBLAS_CHECK(cublasLtMatrixLayoutCreate(&D_layout, output_type, n, m, n));
+  // CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
+  //     C_layout, CUBLASLT_MATRIX_LAYOUT_ORDER, &rowMajor, sizeof(rowMajor)));
+  // CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
+  //     D_layout, CUBLASLT_MATRIX_LAYOUT_ORDER, &rowMajor, sizeof(rowMajor)));
 
-  if (batch_size > 1) {
-    int A_stride = m * k;
-    int B_stride = k * n;
-    int C_stride = m * n;
-    int D_stride = m * n;
+  if (batch_size_A > 1) {
+    int64_t A_stride = static_cast<int64_t>(m) * k;
+    int64_t C_stride = static_cast<int64_t>(m) * n;
+    int64_t D_stride = static_cast<int64_t>(m) * n;
     CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
-        A_layout, CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &batch_size,
-        sizeof(batch_size)));
+        A_layout, CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &batch_size_A,
+        sizeof(batch_size_A)));
     CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
-        B_layout, CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &batch_size,
-        sizeof(batch_size)));
+        C_layout, CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &batch_size_A,
+        sizeof(batch_size_A)));
     CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
-        C_layout, CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &batch_size,
-        sizeof(batch_size)));
-    CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
-        D_layout, CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &batch_size,
-        sizeof(batch_size)));
-    // printf("A_stride: %d, B_stride: %d, C_stride: %d, D_stride: %d \n",
-    //        A_stride, B_stride, C_stride, D_stride);
+        D_layout, CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &batch_size_A,
+        sizeof(batch_size_A)));
     CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
         A_layout, CUBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET, &A_stride,
         sizeof(A_stride)));
-    CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
-        B_layout, CUBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET, &B_stride,
-        sizeof(B_stride)));
     CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
         C_layout, CUBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET, &C_stride,
         sizeof(C_stride)));
     CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
         D_layout, CUBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET, &D_stride,
         sizeof(D_stride)));
+
+    if (batch_size_B == 0) {
+      // then this is a weight matrix, so we set it to 1
+      batch_size_B = 1;
+      int64_t B_stride = static_cast<int64_t>(k) * n;
+      CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
+          B_layout, CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &batch_size_B,
+          sizeof(batch_size_B)));
+      // printf("A_stride: %d, B_stride: %d, C_stride: %d, D_stride: %d \n",
+      //        A_stride, B_stride, C_stride, D_stride);
+      CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
+          B_layout, CUBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET, &B_stride,
+          sizeof(B_stride)));
+    }
+  }
+  if (batch_size_B > 1) {
+    if (batch_size_A > 1)
+      assert(batch_size_B == batch_size_A);
+    int64_t B_stride = static_cast<int64_t>(k) * n;
+    CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
+        B_layout, CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &batch_size_B,
+        sizeof(batch_size_B)));
+    // printf("A_stride: %d, B_stride: %d, C_stride: %d, D_stride: %d \n",
+    //        A_stride, B_stride, C_stride, D_stride);
+    CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
+        B_layout, CUBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET, &B_stride,
+        sizeof(B_stride)));
   }
 
   cublasLtMatmulPreference_t pref;
-  cublasLtMatmulHeuristicResult_t heuristic[1];
-  int returnAlgoCount;
+  cublasLtMatmulHeuristicResult_t heuristic;
+  int returnAlgoCount = 0;
   CUBLAS_CHECK(cublasLtMatmulPreferenceCreate(&pref));
+
   CUBLAS_CHECK(cublasLtMatmulPreferenceSetAttribute(
       pref, CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &workspace_size,
       sizeof(workspace_size)));
+  // Print matrix layout information from cublasLt layout objects
   CUBLAS_CHECK(cublasLtMatmulAlgoGetHeuristic(
       handle, matmulDesc, B_layout, A_layout, C_layout, D_layout, pref, 1,
-      &heuristic[0], &returnAlgoCount));
+      &heuristic, &returnAlgoCount));
 
   if (returnAlgoCount == 0) {
     printf("No algorithms found for matmul with shape (%d, %d, %d)\n", m, n, k);
@@ -224,7 +272,7 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
 
   CUBLAS_CHECK(cublasLtMatmul(
       handle, matmulDesc, alpha, B, B_layout, A, A_layout, beta, C, C_layout, D,
-      D_layout, &heuristic[0].algo, workspace, workspace_size, stream));
+      D_layout, &heuristic.algo, workspace, workspace_size, stream));
 
   CUBLAS_CHECK(cublasLtMatmulDescDestroy(matmulDesc));
   CUBLAS_CHECK(cublasLtMatrixLayoutDestroy(A_layout));
@@ -238,52 +286,54 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
 
 void matmul(cublasLtHandle_t handle, const float *A, const float *B,
             const float *C, float *D, void *alpha, void *beta, float *bias,
-            cudaStream_t stream, bool transA, bool transB, int m, int n, int k,
-            int batch_size, std::byte *workspace, size_t workspace_size) {
+            cudaStream_t stream, bool rowMajorA, bool rowMajorB, int m, int n,
+            int k, int batch_size_A, int batch_size_B, std::byte *workspace,
+            size_t workspace_size) {
   matmul_cublaslt<float, float>(handle, A, B, C, D, alpha, beta, bias, stream,
-                                transA, transB, m, n, k, batch_size, workspace,
-                                workspace_size);
+                                rowMajorA, rowMajorB, m, n, k, batch_size_A,
+                                batch_size_B, workspace, workspace_size);
 }
 void matmul(cublasLtHandle_t handle, const int32_t *A, const int32_t *B,
             const int32_t *C, int32_t *D, void *alpha, void *beta,
-            int32_t *bias, cudaStream_t stream, bool transA, bool transB, int m,
-            int n, int k, int batch_size, std::byte *workspace,
-            size_t workspace_size) {
-  matmul_cublaslt<int32_t, int32_t>(handle, A, B, C, D, alpha, beta, bias,
-                                    stream, transA, transB, m, n, k, batch_size,
-                                    workspace, workspace_size);
+            int32_t *bias, cudaStream_t stream, bool rowMajorA, bool rowMajorB,
+            int m, int n, int k, int batch_size_A, int batch_size_B,
+            std::byte *workspace, size_t workspace_size) {
+  matmul_cublaslt<int32_t, int32_t>(
+      handle, A, B, C, D, alpha, beta, bias, stream, rowMajorA, rowMajorB, m, n,
+      k, batch_size_A, batch_size_B, workspace, workspace_size);
 }
 
 void matmul(cublasLtHandle_t handle, const __nv_bfloat16 *A,
             const __nv_bfloat16 *B, const __nv_bfloat16 *C, __nv_bfloat16 *D,
             void *alpha, void *beta, __nv_bfloat16 *bias, cudaStream_t stream,
-            bool transA, bool transB, int m, int n, int k, int batch_size,
-            std::byte *workspace, size_t workspace_size) {
+            bool rowMajorA, bool rowMajorB, int m, int n, int k,
+            int batch_size_A, int batch_size_B, std::byte *workspace,
+            size_t workspace_size) {
   matmul_cublaslt<__nv_bfloat16, __nv_bfloat16>(
-      handle, A, B, C, D, alpha, beta, bias, stream, transA, transB, m, n, k,
-      batch_size, workspace, workspace_size);
+      handle, A, B, C, D, alpha, beta, bias, stream, rowMajorA, rowMajorB, m, n,
+      k, batch_size_A, batch_size_B, workspace, workspace_size);
 }
 
 void matmul(cublasLtHandle_t handle, custom::Tensor &A, custom::Tensor &B,
             std::optional<custom::Tensor> &C, custom::Tensor &D, void *alpha,
-            void *beta, void *bias, cudaStream_t stream, bool transA,
-            bool transB, int m, int n, int k, int batch_size,
-            std::byte *workspace, size_t workspace_size) {
+            void *beta, void *bias, cudaStream_t stream, bool rowMajorA,
+            bool rowMajorB, int m, int n, int k, int batch_size_A,
+            int batch_size_B, std::byte *workspace, size_t workspace_size) {
   if (A.dtype == TensorDType::FP32 && D.dtype == TensorDType::FP32) {
     if (C == std::nullopt) {
       float zero = 0;
       matmul_cublaslt<float, float>(
           handle, A.get_data<float>(), B.get_data<float>(), D.get_data<float>(),
           D.get_data<float>(), alpha, &zero, reinterpret_cast<float *>(bias),
-          stream, transA, transB, m, n, k, batch_size, workspace,
-          workspace_size);
+          stream, rowMajorA, rowMajorB, m, n, k, batch_size_A, batch_size_B,
+          workspace, workspace_size);
       // assert(*(float *)beta == 0);
     } else {
       matmul_cublaslt<float, float>(
           handle, A.get_data<float>(), B.get_data<float>(),
           C->get_data<float>(), D.get_data<float>(), alpha, beta,
-          reinterpret_cast<float *>(bias), stream, transA, transB, m, n, k,
-          batch_size, workspace, workspace_size);
+          reinterpret_cast<float *>(bias), stream, rowMajorA, rowMajorB, m, n,
+          k, batch_size_A, batch_size_B, workspace, workspace_size);
     }
 
   } else if (A.dtype == TensorDType::INT32 && D.dtype == TensorDType::INT32) {
@@ -293,14 +343,14 @@ void matmul(cublasLtHandle_t handle, custom::Tensor &A, custom::Tensor &B,
       matmul_cublaslt<int32_t, int32_t>(
           handle, A.get_data<int32_t>(), B.get_data<int32_t>(),
           D.get_data<int32_t>(), D.get_data<int32_t>(), alpha, &zero,
-          reinterpret_cast<int32_t *>(bias), stream, transA, transB, m, n, k,
-          batch_size, workspace, workspace_size);
+          reinterpret_cast<int32_t *>(bias), stream, rowMajorA, rowMajorB, m, n,
+          k, batch_size_A, batch_size_B, workspace, workspace_size);
     } else {
       matmul_cublaslt<int32_t, int32_t>(
           handle, A.get_data<int32_t>(), B.get_data<int32_t>(),
           C->get_data<int32_t>(), D.get_data<int32_t>(), alpha, beta,
-          reinterpret_cast<int32_t *>(bias), stream, transA, transB, m, n, k,
-          batch_size, workspace, workspace_size);
+          reinterpret_cast<int32_t *>(bias), stream, rowMajorA, rowMajorB, m, n,
+          k, batch_size_A, batch_size_B, workspace, workspace_size);
     }
   }
   // else if (A.dtype == TensorDType::FP16 && D.dtype == TensorDType::FP16) {
@@ -312,19 +362,24 @@ void matmul(cublasLtHandle_t handle, custom::Tensor &A, custom::Tensor &B,
   // }
   else if (A.dtype == TensorDType::BF16 && D.dtype == TensorDType::BF16) {
     if (C == std::nullopt) {
-      __nv_bfloat16 zero = 0;
-      // assert(*(float *)beta == 0);
+      // For BF16 we use CUBLAS_COMPUTE_32F_FAST_16BF with CUDA_R_32F scale
+      // type, so alpha/beta must be float pointers. Passing a BF16 pointer here
+      // causes CUBLAS_STATUS_INVALID_VALUE. Use float zero for beta when C is
+      // null.
+      float zero = 0.0f;
       matmul_cublaslt<__nv_bfloat16, __nv_bfloat16>(
           handle, A.get_data<__nv_bfloat16>(), B.get_data<__nv_bfloat16>(),
           D.get_data<__nv_bfloat16>(), D.get_data<__nv_bfloat16>(), alpha,
-          &zero, reinterpret_cast<__nv_bfloat16 *>(bias), stream, transA,
-          transB, m, n, k, batch_size, workspace, workspace_size);
+          &zero, reinterpret_cast<__nv_bfloat16 *>(bias), stream, rowMajorA,
+          rowMajorB, m, n, k, batch_size_A, batch_size_B, workspace,
+          workspace_size);
     } else {
       matmul_cublaslt<__nv_bfloat16, __nv_bfloat16>(
           handle, A.get_data<__nv_bfloat16>(), B.get_data<__nv_bfloat16>(),
           C->get_data<__nv_bfloat16>(), D.get_data<__nv_bfloat16>(), alpha,
-          beta, reinterpret_cast<__nv_bfloat16 *>(bias), stream, transA, transB,
-          m, n, k, batch_size, workspace, workspace_size);
+          beta, reinterpret_cast<__nv_bfloat16 *>(bias), stream, rowMajorA,
+          rowMajorB, m, n, k, batch_size_A, batch_size_B, workspace,
+          workspace_size);
     }
   }
 }

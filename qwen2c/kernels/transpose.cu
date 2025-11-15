@@ -1,8 +1,39 @@
+#include "cute/pointer.hpp"
+#include "cute/stride.hpp"
 #include "kernel.h"
 #include <cmath>
 #include <cuda_runtime.h>
 
+#include <cute/tensor.hpp>
+#include <cutlass/cutlass.h>
 #define MAX_DIM 5
+
+using namespace cute;
+using namespace cutlass;
+
+template <class TA, class ProblemShape, class CTA_Tiler, class TMACopy,
+          class TMAStore>
+__global__ void __launch_bounds__(decltype(size<0, 2>(CTA_Tiler{}))::value)
+    cutlass_permute(ProblemShape p_shape, CTA_Tiler cta_tiler, TA *in_ptr,
+                    TA *out_ptr, TMACopy a_copy, TMAStore a_store, int dim1,
+                    int dim2) {
+
+  // strategy - load in fastest dimension with chunks of size<0>, size<1> of
+  // cta_tiler, and thne we can transpose according to the blockIdx.x,
+  // blockIdx.y, where we load into the flipped dimensions for the tma store
+  // through another indexing
+
+  auto [batch_size, seq_len, num_heads, head_dim] = p_shape;
+  auto [bM, bN] = cta_tiler;
+
+  cute::Layout mIn_layout = cute::compact_row_major(
+      make_shape(batch_size, seq_len, num_heads, head_dim));
+  cute::Tensor mIn = make_tensor(make_gmem_ptr(in_ptr), mIn_layout);
+  cute::Tensor mOut =
+      make_tensor(make_gmem_ptr(out_ptr),
+                  cute::compact_row_major(
+                      make_shape(batch_size, num_heads, seq_len, head_dim)));
+}
 // the transpose method here is defined specifically for the attention mechanism
 // and is not general perform 2d transpose of head_dim and seq_len
 
@@ -79,7 +110,7 @@ void permute(T *inp, T *out, int dim1, int dim2, size_t *strides,
   permute_kernel<T><<<grid, block, sMemsize, stream>>>(
       inp, out, dim1, dim2, d_strides, d_new_strides, d_shape, nelem, B1, B2);
   CUDA_CHECK(cudaGetLastError());
-  CUDA_CHECK(cudaDeviceSynchronize());
+  // CUDA_CHECK(cudaDeviceSynchronize());
   CUDA_CHECK(cudaFree(d_strides));
   CUDA_CHECK(cudaFree(d_new_strides));
   CUDA_CHECK(cudaFree(d_shape));
@@ -89,19 +120,6 @@ void permute(custom::Tensor &inp, custom::Tensor &out, int dim1, int dim2,
              cudaStream_t stream) {
   size_t *strides = &(inp.strides[0]);
   size_t *shape = &(inp.shape[0]);
-  // cudaPointerAttributes attr_inp;
-  // cudaPointerAttributes attr_out;
-  // cudaPointerGetAttributes(&attr_inp, inp.data);
-  // cudaPointerGetAttributes(&attr_out, out.data);
-  // if (attr_inp.type == cudaMemoryTypeDevice &&
-  //     attr_out.type == cudaMemoryTypeDevice) {
-  //   printf("Inp and out are on the same device\n");
-  // } else if (attr_inp.type == cudaMemoryTypeHost &&
-  //            attr_out.type == cudaMemoryTypeHost) {
-  //   printf("Inp and out are on the same host\n");
-  // } else {
-  //   printf("Inp and out are on different devices\n");
-  // }
   if (inp.dtype == TensorDType::FP32) {
     permute<float>(inp.get_data<float>(), out.get_data<float>(), dim1, dim2,
                    strides, &(out.strides[0]), shape, inp.ndim, inp.nelem(),

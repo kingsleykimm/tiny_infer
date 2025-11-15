@@ -19,6 +19,7 @@ class Model {
         std::vector<custom::Weight> weights;
         int device;
         virtual void print() = 0;
+        virtual void organize_model() = 0;
 };
 
 
@@ -36,6 +37,9 @@ class Qwen2ModelConfig {
         int eos_token_id;
         int pad_token_id;
         int bos_token_id;
+        int head_dim;
+        float rope_theta;
+        float rms_norm_eps;
 
         std::string to_str () {
             std::ostringstream stream;
@@ -50,6 +54,9 @@ class Qwen2ModelConfig {
             stream << "eos_token_id " << eos_token_id << " \n";
             stream << "pad_token_id " << pad_token_id << " \n";
             stream << "bos_token_id " << bos_token_id << " \n";
+            stream << "head_dim " << head_dim << " \n";
+            stream << "rope_theta " << rope_theta << " \n";
+            stream << "rms_norm_eps " << rms_norm_eps << " \n";
             return stream.str();
         }
 };
@@ -60,24 +67,41 @@ class Qwen2Model : public Model {
         Qwen2ModelConfig config;
         std::vector<custom::Weight> weights;
         int device;
-        custom::Tensor forward(custom::Tensor& batch);
+        custom::Tensor forward(custom::Tensor& batch, 
+            cublasLtContext *handle, std::byte *workspace, size_t workspace_size,
+            cudaStream_t stream);
+        bool organized = false;
         void organize_model();
-        void print() {
+        void weights_print() {
             printf("Model info for: %s, type: %s \n", model_type.c_str(), type_to_string(dtype).c_str());
             printf("Model config: %s", config.to_str().c_str());
             for (auto& weight : weights) {
                 weight.print();
             }
         }
-    private:
-        custom::Weight embed_tokens;
+        void print() {
+            if (!organized) {
+                throw std::runtime_error("Model must be organized before printing");
+            }
+            // must be done after organize_model();
+            printf("Model info for: %s, type: %s \n", model_type.c_str(), type_to_string(dtype).c_str());
+            printf("Model config: %s", config.to_str().c_str());
+            embed_tokens.print();
+            model_norm.print();
+            lm_head.print();
+            for (auto& attention : attention_layers) {
+                attention.print();
+            }
+        }
+        Embedding embed_tokens;
         std::vector<Attention> attention_layers;
-        LayerNorm model_norm;
+        RMSNorm model_norm;
         Linear lm_head;
+    private:
     };
     
 
 
-std::unique_ptr<Model> load_model(const std::string& model_path, int device);
+std::unique_ptr<Qwen2Model> load_qwen2_model(const std::string& model_path, int device);
 
 #endif  // QWEN2C_MODEL_H
