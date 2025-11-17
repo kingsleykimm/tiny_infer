@@ -255,8 +255,6 @@ void rmsnorm(custom::Tensor &inp, int dim, cudaStream_t stream,
              std::optional<custom::Tensor> &affines, bool is_prenorm,
              float eps) {
   assert(inp.device > -1 && inp.ndim < 5);
-  custom::Tensor affine_tensor;
-  custom::Tensor residual_tensor;
   bool has_affines = affines.has_value();
   bool has_residual = residual.has_value();
   if (dim < 0) {

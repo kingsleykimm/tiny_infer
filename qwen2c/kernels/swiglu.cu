@@ -591,7 +591,7 @@ void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
   dim3 gridDims(round_up(cute::ceil_div(m, bM), clusterDims.x),
                 round_up(cute::ceil_div(n, bN), clusterDims.y),
                 round_up(b, clusterDims.z));
-  printf("gridDims: %d, %d, %d\n", gridDims.x, gridDims.y, gridDims.z);
+  // printf("gridDims: %d, %d, %d\n", gridDims.x, gridDims.y, gridDims.z);
   int smem_size = int(sizeof(SharedStorage));
   cutlass::ClusterLaunchParams params = {gridDims, blockDims, clusterDims,
                                          smem_size, stream};

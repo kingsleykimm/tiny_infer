@@ -341,9 +341,6 @@ __global__ void __launch_bounds__(decltype(size(TiledMMAQK{}))::value)
   // to get our thread local slice of the M
   cute::Tensor tOgLse = mmaQK.partition_C(gLse); // (VEC, VEC_M, VEC_N = 1)
   cute::Tensor lse_output = softmax.tail(state, tOrO, tiled_mma_pv);
-  if (cute::thread0()) {
-    print(get<0>(state));
-  }
   // if (cute::thread0()) {
   //   print_tensor(lse_output);
   // }
@@ -461,7 +458,6 @@ void kernel_attention(TQ *Query, TK *Key, TV *Value, TO *Output, float *lse,
 
   CUTE_CHECK_ERROR(cudaFuncSetAttribute(
       kernel_ptr, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_size));
-  printf("Launching cluster");
   cutlass::launch_kernel_on_cluster(params, kernel_ptr, p_shape, head_shapes,
                                     cta_tiler, Query, sMemQ, tma_q, Key, sMemK,
                                     tma_k, Value, sMemV, tma_v, Output, sMemP,

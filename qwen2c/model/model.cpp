@@ -6,10 +6,12 @@
 #include <cstring>
 #include <cassert>
 #include <regex>
-#include <unordered_map>
+#include <nlohmann/json.hpp>
 
 #include "model.h"
 #include "../utils/cuda_common.h"
+#include "kernels/kernel.h"
+#include "utils/tensor.h"
 
 
 enum GGML_type {
@@ -348,6 +350,33 @@ std::unique_ptr<Qwen2Model> load_qwen2_model(const std::string& model_path, int 
             exit(EXIT_FAILURE);
         }
     }
+    return nullptr;
+}
+
+void add_generation_config(Qwen2ModelConfig& config, const std::string& generation_config_path) {
+    std::ifstream file(generation_config_path, std::ios::in);
+
+    if (file.fail()) {
+        printf("Error: generation_config_path is not a valid file, use convert.py to get one");
+        exit(EXIT_FAILURE);
+    }
+
+    std::string json_str;
+    file.seekg(0, std::ios::end);
+    size_t size = static_cast<size_t>(file.tellg());
+    json_str.resize(size);
+    file.seekg(0, std::ios::beg);
+    file.read(json_str.data(), size);
+    printf("json_str: %s\n", json_str.c_str());
+    nlohmann::json j_dict = nlohmann::json::parse(json_str);
+    GenerationConfig gen_config;
+    gen_config.do_sample = j_dict["do_sample"];
+    gen_config.repetition_penalty = j_dict["repetition_penalty"];
+    gen_config.temperature = j_dict["temperature"];
+    gen_config.top_p = j_dict["top_p"];
+    gen_config.top_k = j_dict["top_k"];
+    gen_config.transformers_version = j_dict["transformers_version"];
+    config.generation_config = std::move(gen_config);
 }
 
 /*
@@ -356,16 +385,29 @@ Input batch is of shape (batch_size, seq_len), assume padding is done, possibly,
 custom::Tensor Qwen2Model::forward(custom::Tensor& batch, 
     cublasLtContext *handle, std::byte *workspace, size_t workspace_size,
     cudaStream_t stream) {
+
     custom::Tensor act = this->embed_tokens.forward(batch, stream);
 
     for (int i = 0; i < this->attention_layers.size(); ++i) {
         act = this->attention_layers[i].forward(act, this->config.head_dim, this->config.rope_theta, handle, workspace, workspace_size, stream);
+        printf("Layer %d forward done\n", i);
     }
     std::optional<custom::Tensor> residual = std::nullopt;
     act = this->model_norm.forward(act, residual, false,-1, this->config.rms_norm_eps, stream);
+    printf("Model norm forward done\n");
     custom::Tensor logits = this->lm_head.forward(act, handle, workspace, workspace_size, stream);
+    printf("LM head forward done\n");
     assert (logits.ndim == 3);
     assert (logits.shape[2] == this->config.vocab_size);
     // need to perform softmax here
-    return logits;
+    if (this->config.generation_config.do_sample) {
+        custom::Tensor vocab_probs = custom::empty_like(logits, TensorDType::FP32);
+        vocab_softmax(logits, vocab_probs, this->config.generation_config.temperature, false, stream);
+        // need to perform a sampling here? a kernel 
+    }
+    else {
+        custom::Tensor max_token_ind = custom::empty({logits.shape[0], logits.shape[1]}, TensorDType::INT32, this->device);
+        vocab_softmax(logits, max_token_ind, 1.0f, true, stream);
+        return std::move(max_token_ind);
+    }
 }

@@ -300,12 +300,22 @@ file(GLOB_RECURSE QWEN2C_SOURCES qwen2c/*.cu qwen2c/*.cpp)
 # Qwen2c library sources
 set(QWEN2C_SOURCES ${QWEN2C_SOURCES})
 
+find_package(nlohmann_json CONFIG QUIET)
+if(NOT nlohmann_json_FOUND)
+    FetchContent_Declare(
+        nlohmann_json
+        GIT_REPOSITORY https://github.com/nlohmann/json.git
+        GIT_TAG v3.11.3
+    )
+    FetchContent_MakeAvailable(nlohmann_json)
+endif()
+
 # Create object library for qwen2c sources
 add_library(qwen2c STATIC ${QWEN2C_SOURCES})
 target_include_directories(qwen2c PUBLIC ${CMAKE_SOURCE_DIR}/qwen2c ${TORCH_INCLUDE_DIRS})
 target_compile_definitions(qwen2c PUBLIC ${TORCH_DEFINITIONS})
 # target_compile_features(qwen2c PUBLIC cxx_std_17)
-target_link_libraries(qwen2c PUBLIC ${TORCH_LIBRARIES} CUDA::cudart CUDA::cudadevrt tokenizers_cpp)
+target_link_libraries(qwen2c PUBLIC ${TORCH_LIBRARIES} CUDA::cudart CUDA::cudadevrt tokenizers_cpp nlohmann_json::nlohmann_json)
 set_target_properties(qwen2c PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     CUDA_SEPARABLE_COMPILATION ON
@@ -387,8 +397,11 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/run_qwen2.cpp)
         ${MPI_LIBRARIES}
         ${CUDNN_LIBRARIES}
         ${TORCH_LIBRARIES}
+        tokenizers_cpp 
+        nlohmann_json::nlohmann_json
         m
     )
+ 
     set_source_files_properties(run_qwen2.cpp PROPERTIES LANGUAGE CUDA)
     set_target_properties(run_qwen2 PROPERTIES
         CUDA_SEPARABLE_COMPILATION ON

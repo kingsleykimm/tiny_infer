@@ -2,7 +2,7 @@
 #define MODULE_BLOCKS_H
 
 #include "../utils/tensor.h"
-#include "kernels/kernel.h"
+#include "../kernels/kernel.h"
 #include <utility>
 
 typedef struct cublasLtContext* cublasLtHandle_t;

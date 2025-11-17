@@ -23,6 +23,7 @@ custom::Tensor Linear::forward(custom::Tensor & input,cublasLtContext* handle, s
     size_t in_dim = input.shape[2];
     // Allocate output on the same device as input
     custom::Tensor output_tensor = custom::empty({batch_size_A, seq_len, out_dim}, input.dtype, input.device);
+    output_tensor.name = this->name + "_linear_output";
     float alpha = 1.0f;
     float beta = 0.0f;
     std::optional<custom::Tensor> null_tensor = std::nullopt;
@@ -45,9 +46,10 @@ custom::Tensor Linear::forward(custom::Tensor & input, std::optional<custom::Ten
     size_t in_dim = input.shape[2];
     // Allocate output on the same device as input
     custom::Tensor output_tensor = custom::empty({batch_size_A, seq_len, out_dim}, input.dtype, input.device);
+    output_tensor.name = this->name + "_linear_output";
     float alpha = 1.0f;
     float beta = 1.0f;
-    printf("m %zu, n : %zu, k : %zu\n", seq_len, out_dim, in_dim);
+    // printf("m %zu, n : %zu, k : %zu\n", seq_len, out_dim, in_dim);
     matmul(handle, input, this->weight.storage, residual, 
         output_tensor, &alpha, 
         &beta, 
@@ -60,9 +62,10 @@ custom::Tensor Linear::forward(custom::Tensor & input, std::optional<custom::Ten
 
 custom::Tensor RMSNorm::forward(custom::Tensor & input, std::optional<custom::Tensor>& residual, bool is_prenorm, int dim, float eps, cudaStream_t stream) {
     assert (input.ndim == 3);
-    std::optional<custom::Tensor> affines = std::move(this->weight.storage);
+    std::optional<custom::Tensor> affines = custom::shallow_copy(this->weight.storage);
     // pass in a deepcopy to RMSNorm because we almost always use a residual as well, and we mutate in-place so we want to make a deepcopy
     rmsnorm(input, dim, stream, residual, affines, is_prenorm, eps); 
+    input.name = this->name + "_rmsnorm_output";
     return std::move(input);
 }
 
@@ -75,6 +78,7 @@ custom::Tensor MLP::forward(custom::Tensor & input, std::optional<custom::Tensor
     std::optional<custom::Tensor> null_residual = std::nullopt;
     swiglu(input, this->gate_proj.weight.storage, this->up_proj.weight.storage, output, null_residual, stream);
     output = this->down_proj.forward(output, residual, handle, workspace, workspace_size, stream);
+    output.name = this->name + "_mlp_output";
     // CUDA_CHECK(cudaGetLastError());
     // CUDA_CHECK(cudaStreamSynchronize(stream));
     return std::move(output);
@@ -105,6 +109,11 @@ custom::Tensor Attention::forward(custom::Tensor & input, size_t head_dim, float
     custom::Tensor v_permute = custom::empty({batch_size, num_kv_heads, seq_len, head_dim}, v.dtype, v.device);
     custom::Tensor lse = custom::empty({q.shape[0], num_q_heads, q.shape[1]}, TensorDType::FP32, q.device);
     custom::Tensor output_permute = custom::empty({batch_size, num_q_heads, seq_len, head_dim}, q.dtype, q.device);
+    q_permute.name = this->name + "_q_permute";
+    k_permute.name = this->name + "_k_permute";
+    v_permute.name = this->name + "_v_permute";
+    lse.name = this->name + "_lse";
+    output_permute.name = this->name + "_attention_output_permute";
     // attention kernel call
 
     RoPE(q_permute, rope_theta, stream);
@@ -117,6 +126,7 @@ custom::Tensor Attention::forward(custom::Tensor & input, size_t head_dim, float
 
     cutlass_attention_bf16_fp32(q_permute, k_permute, v_permute, output_permute, lse, stream);
     custom::Tensor output = custom::empty({batch_size, seq_len, num_q_heads, head_dim}, q.dtype, q.device);
+    output.name = this->name + "_attention_output";
     permute(output_permute, output, 1, 2, stream);
     // return output;
     // // output multiply
@@ -134,6 +144,7 @@ custom::Tensor Embedding::forward(custom::Tensor &input, cudaStream_t stream) {
     // if we assume shape is (batch_size, seq_len)
     size_t hidden_dim = this->weight.storage.shape[1];
     custom::Tensor output = custom::empty({input.shape[0], input.shape[1], this->weight.storage.shape[1]}, this->weight.storage.dtype, this->weight.storage.device);
+    output.name = this->name + "_embedding_output";
     embed_tokens(input, output, this->weight.storage, stream);
     return std::move(output);
 }

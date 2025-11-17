@@ -5,21 +5,28 @@
 #include "test_utils.h"
 #include "../qwen2c/model/model.h"
 #include "../qwen2c/training/tokenizer.h"
-void test_model_loader() {
+std::unique_ptr<Qwen2Model> test_model_loader() {
 
     const std::string model_path = "/u/bjb3az/qwen2.c/models/Qwen2.5-0.5B-Instruct-ggml.bin";
+    const std::string gen_config_json = "/u/bjb3az/qwen2.c/models/Qwen2.5-0.5B-Instruct/generation_config.json";
     std::unique_ptr<Qwen2Model> model = load_qwen2_model(model_path, -1);
+    add_generation_config(model->config, gen_config_json);
+    printf("Generation config added\n");
     model->print();
+    return model;
 }
 
 torch::Tensor torch_embedding_test(custom::Tensor & embedding_tensor, custom::Tensor & tokens) {
-    torch::IntArrayRef embedding_shape = { static_cast<long>(embedding_tensor.shape[0]), static_cast<long>(embedding_tensor.shape[1]) };
+    std::vector<int64_t> embedding_shape(embedding_tensor.shape.begin(), embedding_tensor.shape.begin() + embedding_tensor.ndim);
+    std::vector<int64_t> tokens_shape(tokens.shape.begin(), tokens.shape.begin() + tokens.ndim);
+    at::IntArrayRef embedding_shape_ref(embedding_shape);
+    at::IntArrayRef tokens_shape_ref(tokens_shape);
     torch::TensorOptions embedding_options = torch::TensorOptions().dtype(torch::kBFloat16).device(torch::kCUDA);
     torch::TensorOptions token_options = torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA);
-    torch::IntArrayRef tokens_shape = { static_cast<long>(tokens.shape[0]), static_cast<long>(tokens.shape[1]) };
-
-    torch::Tensor torch_embedding = torch::from_blob(embedding_tensor.data, embedding_shape, embedding_options);
-    torch::Tensor torch_tokens = torch::from_blob(tokens.data, tokens_shape, token_options);
+    printf("embedding shape: %zu, %zu\n", embedding_tensor.shape[0], embedding_tensor.shape[1]);
+    printf("tokens shape: %zu, %zu\n", tokens.shape[0], tokens.shape[1]);
+    torch::Tensor torch_embedding = torch::from_blob(embedding_tensor.get_data<__nv_bfloat16>(), embedding_shape_ref, embedding_options);
+    torch::Tensor torch_tokens = torch::from_blob(tokens.get_data<int32_t>(), tokens_shape_ref, token_options);
     printf("tensors created\n");
     torch::Tensor torch_output = torch::embedding(torch_embedding, torch_tokens);
     printf("embedding output created\n");

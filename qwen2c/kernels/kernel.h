@@ -28,6 +28,10 @@
         std::byte *workspace, size_t workspace_size);
     
     void softmax(custom::Tensor& inp, int dim, cudaStream_t stream);
+
+    void vocab_softmax(custom::Tensor &inp, custom::Tensor &out,
+        float temperature = 1.0f, bool greedy = false,
+        cudaStream_t stream = nullptr);
     
     void rmsnorm(custom::Tensor &inp, int dim, cudaStream_t stream, std::optional<custom::Tensor>& residual, std::optional<custom::Tensor>& affines, bool is_prenorm, float eps);
     
@@ -47,4 +51,5 @@
             custom::Tensor &lse, cudaStream_t stream);
     
     void embed_tokens(custom::Tensor &tokens, custom::Tensor &output, custom::Tensor &weights, cudaStream_t stream);
+
 #endif  // QWEN2C_KERNELS_KERNEL_H

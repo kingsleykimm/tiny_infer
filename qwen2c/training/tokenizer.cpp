@@ -28,10 +28,31 @@ std::vector<int32_t> encode (std::unique_ptr<Tokenizer>& tokenizer, const std::s
     return tokenizer->Encode(text);
 }
 
+custom::Tensor encode_tensor(std::unique_ptr<Tokenizer>& tokenizer, const std::string& text) {
+    std::vector<int32_t> tokens = encode(tokenizer, text);
+    return custom::Tensor({1, tokens.size()}, tokens.data(), true, TensorDType::INT32);
+}
+
 std::string decode(std::unique_ptr<Tokenizer>& tokenizer, const std::vector<int32_t>& tokens) {
     return tokenizer->Decode(tokens);
 }
 
+std::vector<std::string> decode_tensor(std::unique_ptr<Tokenizer>& tokenizer, custom::Tensor& tokens) {
+    std::array<size_t, 5> tokens_shape = tokens.shape;
+    int batch_size = tokens.shape[0];
+    size_t batch_stride = tokens.strides[0];
+    std::vector<int32_t> tokens_data = std::vector<int32_t>(tokens.get_data<int32_t>() ,
+        tokens.get_data<int32_t>() + tokens.nelem());
+    std::vector<std::string> out_tokens;
+    for (int batch_ind = 0; batch_ind < batch_size; batch_ind++) {        
+        std::vector<int32_t> batch_slice = std::vector<int32_t>(
+            tokens_data.begin() + batch_stride * batch_ind,
+            tokens_data.begin() + (batch_ind + 1) * batch_stride
+        );
+        out_tokens.push_back(tokenizer->Decode(batch_slice));
+    }
+    return out_tokens;
+}
 
 
 

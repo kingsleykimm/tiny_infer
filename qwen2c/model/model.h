@@ -22,6 +22,26 @@ class Model {
         virtual void organize_model() = 0;
 };
 
+struct GenerationConfig {
+    bool do_sample;
+    std::vector<int> eos_token_id;
+    float repetition_penalty;
+    float temperature;
+    float top_p;
+    int top_k;
+    std::string transformers_version;
+    GenerationConfig() {};
+    GenerationConfig(bool do_sample, std::vector<int> eos_token_id, float repetition_penalty, float temperature, float top_p, int top_k, std::string transformers_version) : do_sample(do_sample), eos_token_id(eos_token_id), repetition_penalty(repetition_penalty), temperature(temperature), top_p(top_p), top_k(top_k), transformers_version(transformers_version) {};
+    std::string to_str() {
+        std::ostringstream stream;
+        stream << "do_sample " << do_sample << " \n";
+        stream << "eos_token_id " << eos_token_id << " \n";
+        stream << "repetition_penalty " << repetition_penalty << " \n";
+        stream << "temperature " << temperature << " \n";
+        stream << "top_p " << top_p << " \n";
+        return stream.str();
+    };
+};
 
 class Qwen2ModelConfig {
     // mostly copied from the huggingface config
@@ -40,7 +60,14 @@ class Qwen2ModelConfig {
         int head_dim;
         float rope_theta;
         float rms_norm_eps;
+        GenerationConfig generation_config;
 
+        Qwen2ModelConfig() {};
+        Qwen2ModelConfig(std::string model_type, int vocab_size, int hidden_size, 
+            int num_attention_heads, int num_key_value_heads, int num_hidden_layers, int intermediate_size, 
+            int max_model_length, int eos_token_id, int pad_token_id, int bos_token_id, int head_dim, 
+            float rope_theta, float rms_norm_eps, GenerationConfig generation_config) : model_type(model_type), vocab_size(vocab_size), hidden_size(hidden_size), num_attention_heads(num_attention_heads), num_key_value_heads(num_key_value_heads), num_hidden_layers(num_hidden_layers), intermediate_size(intermediate_size), max_model_length(max_model_length), eos_token_id(eos_token_id), pad_token_id(pad_token_id), bos_token_id(bos_token_id), head_dim(head_dim), rope_theta(rope_theta), rms_norm_eps(rms_norm_eps), generation_config(generation_config) {};
+        
         std::string to_str () {
             std::ostringstream stream;
             stream << "vocab_size " << vocab_size << " \n";
@@ -103,5 +130,7 @@ class Qwen2Model : public Model {
 
 
 std::unique_ptr<Qwen2Model> load_qwen2_model(const std::string& model_path, int device);
+
+void add_generation_config(Qwen2ModelConfig& config, const std::string& generation_config_path);
 
 #endif  // QWEN2C_MODEL_H

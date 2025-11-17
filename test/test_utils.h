@@ -1,7 +1,7 @@
 #ifndef TEST_TEST_UTILS_H
 #define TEST_TEST_UTILS_H
 
-#include "utils/dtype.h"
+#include "../qwen2c/utils/dtype.h"
 #include <c10/core/Device.h>
 #include <iostream>
 #include <cstdint>
@@ -85,12 +85,15 @@ inline bool check_tensor_close(const torch::Tensor &tensor1, const torch::Tensor
 template <typename ScalarType>
 inline bool check_tensor_close(torch::Tensor& tensor1, custom::Tensor& tensor2, float atol, float rtol) {
     // load tensor2 data into 
+    tensor1 = tensor1.contiguous();
     std::vector<int64_t> shape_ref_vec(tensor2.shape.begin(), tensor2.shape.begin() + tensor2.ndim);
     at::IntArrayRef arr(shape_ref_vec);
     std::vector<int64_t> strides_vec(tensor2.strides.begin(), tensor2.strides.begin() + tensor2.ndim);
     at::IntArrayRef strides(strides_vec);
     torch::TensorOptions options;
     options = torch::TensorOptions().device(tensor1.device()).dtype(tensor1.dtype());
+    // Check if tensor2 data is on CUDA device
+
     torch::Tensor tens2 = torch::from_blob(tensor2.get_data<ScalarType>(), arr, strides,options);
     printf("Torch shape: %s, Strides: %s\n", shape_to_string(tensor1.sizes().vec()).c_str(), shape_to_string(tensor1.strides().vec()).c_str());
     printf("Shape: %s, Strides: %s\n", shape_to_string(tens2.sizes().vec()).c_str(), shape_to_string(tens2.strides().vec()).c_str());
@@ -102,9 +105,9 @@ inline bool check_tensor_close(torch::Tensor& tensor1, custom::Tensor& tensor2, 
     if (!pass) {
         int argmax_ind = torch::abs(tensor1 - tens2).argmax().item().toInt();
         std::cout << "Tensor mismatch" << std::endl;
-        std::cout << "Ind Diff: " << torch::abs(tensor1 - tens2).argmax().item().toFloat() << std::endl;
-        std::cout << "Diff: " << torch::abs(tensor1 - tens2).max().item().toFloat() << std::endl;
-        std::cout << "Avg Diff : " << torch::abs(tensor1 - tens2).mean().item().toFloat() << std::endl;
+        std::cout << "Ind Diff: " << torch::abs(tensor1 - tens2).argmax().item() << std::endl;
+        std::cout << "Diff: " << torch::abs(tensor1 - tens2).max().item() << std::endl;
+        std::cout << "Avg Diff : " << torch::abs(tensor1 - tens2).mean().item() << std::endl;
         std::cout << "Tensor 1 : " << tensor1.flatten()[argmax_ind].item() << std::endl;
         std::cout << "Tensor 2 : " << tens2.flatten()[argmax_ind].item() << std::endl;
     }

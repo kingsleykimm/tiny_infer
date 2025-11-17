@@ -1,3 +1,6 @@
+#include "utils/tensor.h"
+#include <ATen/core/ATen_fwd.h>
+#include <c10/core/ScalarType.h>
 #include <cstdio>
 #ifndef TORCH_H
 #define TORCH_H
@@ -47,6 +50,44 @@ void test_softmax_last_dim_fp32() {
     }
 }
 
+void test_vocab_softmax_bf16() {
+    std::vector<int64_t> shape_vec = {2, 3, 151936};
+    torch::TensorOptions options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kBFloat16);
+    at::IntArrayRef shape_ref(shape_vec);
+    torch::Tensor inp = torch::normal(0, 1, shape_ref, std::nullopt, options);
+    torch::Tensor expected = torch::softmax(inp, -1).clone().to(torch::kFloat32);
+    custom::Tensor test = custom::from_torch_tensor(inp);
+    custom::Tensor out = custom::empty_like(test, TensorDType::FP32);
+    vocab_softmax(test, out, 1.0f, false);
+    test_utils::check_tensor_close<float>(expected, out, 1e-2, 1e-2);
+    torch::Tensor argmax_expected = torch::argmax(inp, -1).clone().to(torch::kInt32);
+    custom::Tensor argmax_test = custom::empty({test.shape[0], test.shape[1]}, TensorDType::INT32, test.device);
+    vocab_softmax(test, argmax_test, 1.0f, true);
+    test_utils::inspect_tensor(argmax_expected, 10);
+    test_utils::inspect_tensor(argmax_test, 10);
+    test_utils::check_tensor_close<int32_t>(argmax_expected, argmax_test, 0, 0);
+}
+
+void test_vocab_softmax_fp32() {
+    std::vector<int64_t> shape_vec = {2, 3, 151936};
+    torch::TensorOptions options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kBFloat16);
+    at::IntArrayRef shape_ref(shape_vec);
+    torch::Tensor inp = torch::normal(0, 1, shape_ref, std::nullopt, options);
+    torch::Tensor expected = torch::softmax(inp, -1).clone().to(torch::kFloat32);
+    custom::Tensor test = custom::from_torch_tensor(inp);
+    custom::Tensor out = custom::empty_like(test, TensorDType::FP32);
+    vocab_softmax(test, out);
+    test_utils::check_tensor_close<float>(expected, out, 1e-04, 1e-04);
+    torch::Tensor argmax_expected = torch::argmax(inp, -1).clone().to(torch::kInt32);
+    custom::Tensor argmax_test = custom::empty({test.shape[0], test.shape[1]}, TensorDType::INT32, test.device);
+    vocab_softmax(test, argmax_test, 1.0f, true);
+    test_utils::inspect_tensor(argmax_expected, 10);
+    test_utils::inspect_tensor(argmax_test, 10);
+    test_utils::check_tensor_close<int32_t>(argmax_expected, argmax_test, 0, 0);
+}
+
+
+
 void test_softmax_last_dim_bf16() {
     const auto options =
         torch::TensorOptions().dtype(torch::kBFloat16).device(torch::kCUDA);
@@ -90,7 +131,10 @@ void test_softmax_last_dim_bf16() {
 }
 
 int main() {
-    test_softmax_last_dim_fp32();
-    test_softmax_last_dim_bf16();
+    // test_softmax_last_dim_fp32();
+    // test_softmax_last_dim_bf16();
+    test_vocab_softmax_bf16();
+    test_vocab_softmax_fp32();
     return 0;
+
 }

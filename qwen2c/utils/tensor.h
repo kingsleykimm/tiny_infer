@@ -20,6 +20,41 @@ main building block of the entire backbone Going to base this mostly off Pytorch
 */
 namespace custom {
 
+
+  struct Index {
+    std::array<size_t, 5> index;
+    int ndim = 0;
+    Index(size_t i0) {
+      index[0] = i0;
+      ndim = 1;
+    }
+    Index(size_t i0, size_t i1) {
+      index[0] = i0;
+      index[1] = i1;
+      ndim = 2;
+    }
+    Index(size_t i0, size_t i1, size_t i2) {
+      index[0] = i0;
+      index[1] = i1;
+      index[2] = i2;
+      ndim = 3;
+    }
+    Index(size_t i0, size_t i1, size_t i2, size_t i3) {
+      index[0] = i0;
+      index[1] = i1;
+      index[2] = i2;
+      index[3] = i3;
+      ndim = 4;
+    }
+    Index(size_t i0, size_t i1, size_t i2, size_t i3, size_t i4) {
+      index[0] = i0;
+      index[1] = i1;
+      index[2] = i2;
+      index[3] = i3;
+      index[4] = i4;
+      ndim = 5;
+    }
+  };
   struct Tensor {
     TensorDType dtype;
     std::string name;
@@ -54,7 +89,12 @@ namespace custom {
              << ", dtype=" << type_to_string(dtype) << ")\n";
       stream << "[";
       std::byte * tmp_buffer = (std::byte *) malloc(get_type_size(dtype) * n);
-      if (device >= 0) {
+      n = std::min((size_t)n, this->nelem());
+      if (tmp_buffer == nullptr) {
+        throw std::runtime_error("Failed to allocate temporary buffer");
+      }
+      if (this->device >= 0) {
+        
         CUDA_CHECK(cudaMemcpy(tmp_buffer, data + s * get_type_size(dtype), get_type_size(dtype) * n, cudaMemcpyDeviceToHost));
       }
       else {
@@ -112,8 +152,9 @@ namespace custom {
       stream << "]";
       return stream.str();
     }
-    void to(int device);
-  
+    Tensor to(int device);
+    Tensor to(TensorDType dtype);
+
     void reshape(const std::vector<size_t> new_shape);
     
     template <typename T> T *get_data() {
@@ -141,17 +182,26 @@ namespace custom {
     ~Tensor();
   
     Tensor &operator+(Tensor &other);
+    Tensor operator[](Index index) const;
     
   };
   
   // some nice tensor util functions
   Tensor empty(const std::vector<size_t> & shape, TensorDType dtype, int device);
+  Tensor empty_like(const Tensor& self, std::optional<TensorDType> dtype = std::nullopt);
   Tensor zeros(const std::vector<size_t> & shape, TensorDType dtype, int device);
+  Tensor zeros_like(const Tensor& self, std::optional<TensorDType> dtype = std::nullopt);
   Tensor ones(const std::vector<size_t> &shape, TensorDType dtype, int device);
+  Tensor ones_like(const Tensor& self, std::optional<TensorDType> dtype = std::nullopt);
   Tensor view(const Tensor& self, const std::vector<size_t> new_shape);
   Tensor repeat_interleave (Tensor& self, int dim, size_t num_repeats);
   Tensor deepcopy(Tensor& self);
+  Tensor shallow_copy(Tensor& self);
   Tensor from_torch_tensor(torch::Tensor tensor);
+  Tensor concat(std::vector<custom::Tensor> tensors, int dim);
+  Tensor squeeze(custom::Tensor other);
+
+
   // design a tensor container with mappings from weight to
   
   
