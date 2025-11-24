@@ -1,5 +1,6 @@
 #include "kernel.h"
 #include <cuda_runtime.h>
+#include <stdexcept>
 #include <vector>
 
 template <typename TO, typename TW>
@@ -58,7 +59,9 @@ __global__ void embed_tokens_kernel(const uint32_t *tokens, TO *output,
 void embed_tokens(custom::Tensor &tokens, custom::Tensor &output,
                   custom::Tensor &weights, cudaStream_t stream) {
 
-  assert(tokens.device == weights.device);
+  if (tokens.device != weights.device) {
+    throw std::runtime_error("embed_tokens expects tokens and weights on same device");
+  }
   size_t problem_size = tokens.nelem();
   int block_size = 256;
   dim3 blockDim(block_size);
@@ -72,12 +75,15 @@ void embed_tokens(custom::Tensor &tokens, custom::Tensor &output,
   CUDA_CHECK(cudaPointerGetAttributes(&weights_attr, weights.data));
   CUDA_CHECK(cudaPointerGetAttributes(&output_attr, output.data));
 
-  assert(tokens_attr.type == cudaMemoryTypeDevice &&
-         "tokens must be on CUDA device");
-  assert(weights_attr.type == cudaMemoryTypeDevice &&
-         "weights must be on CUDA device");
-  assert(output_attr.type == cudaMemoryTypeDevice &&
-         "output must be on CUDA device");
+  if (tokens_attr.type != cudaMemoryTypeDevice) {
+    throw std::runtime_error("embed_tokens expects tokens to reside on device memory");
+  }
+  if (weights_attr.type != cudaMemoryTypeDevice) {
+    throw std::runtime_error("embed_tokens expects weights to reside on device memory");
+  }
+  if (output_attr.type != cudaMemoryTypeDevice) {
+    throw std::runtime_error("embed_tokens expects output to reside on device memory");
+  }
 
   if (weights.dtype == TensorDType::FP32) {
     embed_tokens_kernel<float, float><<<gridDim, blockDim, 0, stream>>>(

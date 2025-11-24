@@ -95,8 +95,9 @@ inline bool check_tensor_close(torch::Tensor& tensor1, custom::Tensor& tensor2, 
     // Check if tensor2 data is on CUDA device
 
     torch::Tensor tens2 = torch::from_blob(tensor2.get_data<ScalarType>(), arr, strides,options);
-    printf("Torch shape: %s, Strides: %s\n", shape_to_string(tensor1.sizes().vec()).c_str(), shape_to_string(tensor1.strides().vec()).c_str());
-    printf("Shape: %s, Strides: %s\n", shape_to_string(tens2.sizes().vec()).c_str(), shape_to_string(tens2.strides().vec()).c_str());
+    tens2 = tens2.contiguous();
+
+    
     // std::cout << "Expected: \n";
     // std::cout << tensor1.flatten().slice(0, 255, std::min(355, (int)tensor1.numel())) << "\n";
     // std::cout << "Actual: \n";
@@ -104,25 +105,29 @@ inline bool check_tensor_close(torch::Tensor& tensor1, custom::Tensor& tensor2, 
     bool pass = torch::allclose(tensor1, tens2, rtol, atol);
     if (!pass) {
         int argmax_ind = torch::abs(tensor1 - tens2).argmax().item().toInt();
-        std::cout << "Tensor mismatch" << std::endl;
-        std::cout << "Ind Diff: " << torch::abs(tensor1 - tens2).argmax().item() << std::endl;
-        std::cout << "Diff: " << torch::abs(tensor1 - tens2).max().item() << std::endl;
-        std::cout << "Avg Diff : " << torch::abs(tensor1 - tens2).mean().item() << std::endl;
-        std::cout << "Tensor 1 : " << tensor1.flatten()[argmax_ind].item() << std::endl;
-        std::cout << "Tensor 2 : " << tens2.flatten()[argmax_ind].item() << std::endl;
+        std::cout << "\033[0;31mTensor mismatch\033[0m" << std::endl;
+        printf("\033[0;31mTorch shape: %s, Strides: %s\033[0m\n", shape_to_string(tensor1.sizes().vec()).c_str(), shape_to_string(tensor1.strides().vec()).c_str());
+        printf("\033[0;31mShape: %s, Strides: %s\033[0m\n", shape_to_string(tens2.sizes().vec()).c_str(), shape_to_string(tens2.strides().vec()).c_str());
+        std::cout << "\033[0;31mInd Diff: " << torch::abs(tensor1 - tens2).argmax().item() << "\033[0m" << std::endl;
+        std::cout << "\033[0;31mDiff: " << torch::abs(tensor1 - tens2).max().item() << "\033[0m" << std::endl;
+        std::cout << "\033[0;31mAvg Diff : " << torch::abs(tensor1 - tens2).mean().item() << "\033[0m" << std::endl;
+        std::cout << "\033[0;31mTensor 1 : " << tensor1.flatten()[argmax_ind].item() << "\033[0m" << std::endl;
+        std::cout << "\033[0;31mTensor 2 : " << tens2.flatten()[argmax_ind].item() << "\033[0m" << std::endl;
     }
     else {
         int argmax_ind = torch::abs(tensor1 - tens2).argmax().item().toInt();
-        std::cout << "Tensor passed" << std::endl;
-        std::cout << "Ind Diff: " << torch::abs(tensor1 - tens2).argmax().item().toFloat() << std::endl;
-        std::cout << "Diff: " << torch::abs(tensor1 - tens2).max().item().toFloat() << std::endl;
-        std::cout << "Tensor 1 : " << tensor1.flatten()[argmax_ind].item() << std::endl;
-        std::cout << "Tensor 2 : " << tens2.flatten()[argmax_ind].item() << std::endl;
+        std::cout << "\033[0;32mTensor passed\033[0m" << std::endl;
+        printf("\033[0;32mTorch shape: %s, Strides: %s\033[0m\n", shape_to_string(tensor1.sizes().vec()).c_str(), shape_to_string(tensor1.strides().vec()).c_str());
+        printf("\033[0;32mShape: %s, Strides: %s\033[0m\n", shape_to_string(tens2.sizes().vec()).c_str(), shape_to_string(tens2.strides().vec()).c_str());
+        std::cout << "\033[0;32mInd Diff: " << torch::abs(tensor1 - tens2).argmax().item().toFloat() << "\033[0m" << std::endl;
+        std::cout << "\033[0;32mDiff: " << torch::abs(tensor1 - tens2).max().item().toFloat() << "\033[0m" << std::endl;
+        std::cout << "\033[0;32mTensor 1 : " << tensor1.flatten()[argmax_ind].item() << "\033[0m" << std::endl;
+        std::cout << "\033[0;32mTensor 2 : " << tens2.flatten()[argmax_ind].item() << "\033[0m" << std::endl;
     }
     return pass;
 }
 
-custom::Tensor from_torch_tensor(const torch::Tensor &tensor) {
+inline custom::Tensor from_torch_tensor(const torch::Tensor &tensor) {
     std::vector<size_t> shape_ref_vec(tensor.sizes().vec().begin(), tensor.sizes().vec().end());
     std::vector<size_t> strides_vec(tensor.strides().vec().begin(), tensor.strides().vec().end());
 

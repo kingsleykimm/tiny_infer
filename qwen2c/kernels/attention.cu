@@ -3,6 +3,7 @@
 #include <cuda/barrier>
 #include <cuda_runtime.h>
 #include <mma.h>
+#include <stdexcept>
 #include <type_traits>
 
 // TODO: more optimizations
@@ -185,8 +186,10 @@ void attention(T *Q, T *K, T *V, T *O, float *lse, std::string type, size_t B,
     dim3 grid((D + BD - 1) / BD, (N + BN - 1) / BN, B * H);
     size_t sMemSize =
         (2 * BN + 4 * BN * BD + 2 * BN * BN) * sizeof(compute_t_t<T>);
-    assert(sizeof(compute_t_t<T>) * BD % 16 ==
-           0); // to ensure vectorized 128-bit loads
+    if ((sizeof(compute_t_t<T>) * BD) % 16 != 0) {
+      throw std::runtime_error(
+          "WMMA attention requires 16-byte aligned row strides");
+    }
     // wmma_flash_attn<T, 8, 32, 16><<<grid, block, sMemSize, stream>>>(
     //     Q, K, V, O, lse, BN, BD, N, D, scale_factor);
     CUDA_CHECK(cudaGetLastError());
@@ -204,11 +207,19 @@ void attention(T *Q, T *K, T *V, T *O, float *lse, std::string type, size_t B,
 void attention(custom::Tensor &Q, custom::Tensor &K, custom::Tensor &V, custom::Tensor &O, custom::Tensor &lse,
                std::string type, cudaStream_t stream, bool use_wmma) {
   // couple of asserts
-  assert(Q.device >= 0 && K.device >= 0 && V.device >= 0 && O.device >= 0);
+  if (Q.device < 0 || K.device < 0 || V.device < 0 || O.device < 0) {
+    throw std::runtime_error("attention expects tensors resident on device");
+  }
   // check shapes
-  assert(Q.ndim == K.ndim && K.ndim == V.ndim && V.ndim == O.ndim);
-  assert(Q.ndim == 4);
-  assert(Q.shape == K.shape && K.shape == V.shape && V.shape == O.shape);
+  if (!(Q.ndim == K.ndim && K.ndim == V.ndim && V.ndim == O.ndim)) {
+    throw std::runtime_error("attention expects matching tensor ranks");
+  }
+  if (Q.ndim != 4) {
+    throw std::runtime_error("attention expects 4D tensors");
+  }
+  if (!(Q.shape == K.shape && K.shape == V.shape && V.shape == O.shape)) {
+    throw std::runtime_error("attention expects Q/K/V/O to share the same shape");
+  }
   size_t B = Q.shape[0];
   size_t H = Q.shape[1];
   size_t N = Q.shape[2];
@@ -226,6 +237,6 @@ void attention(custom::Tensor &Q, custom::Tensor &K, custom::Tensor &V, custom::
         V.get_data<__nv_bfloat16>(), O.get_data<__nv_bfloat16>(),
         lse.get_data<float>(), type, B, H, N, D, stream, use_wmma);
   } else {
-    assert(false);
+    throw std::runtime_error("attention only supports FP32 or BF16 tensors");
   }
 }

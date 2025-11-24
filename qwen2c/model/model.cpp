@@ -17,8 +17,9 @@
 enum GGML_type {
     F32 = 0,
     F16 = 1,
-    Q4_0 = 2,
-    Q4_1 = 3,
+    BF16 = 2,
+    Q4_0 = 3,
+    Q4_1 = 4,
     Q5_0 = 6,
     Q5_1 = 7,
     Q8_0 = 8,
@@ -163,6 +164,7 @@ void Qwen2Model::organize_model() {
             norm.dtype = this->weights[i].storage.dtype;
             norm.dim = this->weights[i].storage.shape[0];
             norm.weight = std::move(this->weights[i]);
+            norm.eps = this->config.rms_norm_eps;
             this->model_norm = std::move(norm);
         }
         else if (name == "lm_head.weight") {
@@ -302,6 +304,7 @@ void Qwen2Model::organize_model() {
                     input_layernorm.dtype = this->weights[i].storage.dtype;
                     input_layernorm.dim = this->weights[i].storage.shape[0];
                     input_layernorm.weight = std::move(this->weights[i]);
+                    input_layernorm.eps = this->config.rms_norm_eps;
                     this->attention_layers[layer_num].input_layernorm = std::move(input_layernorm);
                 }
                 else if (name.find("post_attention_layernorm") != std::string::npos) {
@@ -311,6 +314,7 @@ void Qwen2Model::organize_model() {
                     post_layernorm.dtype = this->weights[i].storage.dtype;
                     post_layernorm.dim = this->weights[i].storage.shape[0];
                     post_layernorm.weight = std::move(this->weights[i]);
+                    post_layernorm.eps = this->config.rms_norm_eps;
                     this->attention_layers[layer_num].post_attention_norm = std::move(post_layernorm);
                 }
             }
@@ -387,18 +391,23 @@ custom::Tensor Qwen2Model::forward(custom::Tensor& batch,
     cudaStream_t stream) {
 
     custom::Tensor act = this->embed_tokens.forward(batch, stream);
-
+    #pragma unroll
     for (int i = 0; i < this->attention_layers.size(); ++i) {
         act = this->attention_layers[i].forward(act, this->config.head_dim, this->config.rope_theta, handle, workspace, workspace_size, stream);
-        printf("Layer %d forward done\n", i);
+        // if (i == 0) {
+        //     custom::Index index = {0, static_cast<int>(act.shape[1] - 1)};
+        //     printf("seq ind  %d: %s\n", index[1], act[index].to_string(15).c_str());
+        // }
+        
     }
     std::optional<custom::Tensor> residual = std::nullopt;
-    act = this->model_norm.forward(act, residual, false,-1, this->config.rms_norm_eps, stream);
-    printf("Model norm forward done\n");
-    custom::Tensor logits = this->lm_head.forward(act, handle, workspace, workspace_size, stream);
-    printf("LM head forward done\n");
-    assert (logits.ndim == 3);
-    assert (logits.shape[2] == this->config.vocab_size);
+    act = this->model_norm.forward(act, residual, false,act.ndim - 1, this->config.rms_norm_eps, stream);
+    custom::Tensor act_bf16 = custom::empty_like(act, TensorDType::BF16);
+    cast(act, act_bf16, stream);
+    custom::Tensor logits = this->lm_head.forward(act_bf16, handle, workspace, workspace_size, stream, false);
+    if (logits.ndim != 3 || logits.shape[2] != this->config.vocab_size) {
+        throw std::runtime_error("logits should be of shape (batch_size, seq_len, vocab_size)");
+    }
     // need to perform softmax here
     if (this->config.generation_config.do_sample) {
         custom::Tensor vocab_probs = custom::empty_like(logits, TensorDType::FP32);
@@ -406,8 +415,16 @@ custom::Tensor Qwen2Model::forward(custom::Tensor& batch,
         // need to perform a sampling here? a kernel 
     }
     else {
-        custom::Tensor max_token_ind = custom::empty({logits.shape[0], logits.shape[1]}, TensorDType::INT32, this->device);
-        vocab_softmax(logits, max_token_ind, 1.0f, true, stream);
-        return std::move(max_token_ind);
+        custom::Tensor token_inds = custom::empty({logits.shape[0], logits.shape[1]}, TensorDType::INT32, this->device);
+        vocab_softmax(logits, token_inds, 1.0f, true, stream);
+        return std::move(token_inds);
+        // custom::Tensor probs = custom::empty_like(logits, TensorDType::FP32);
+        // vocab_softmax(logits, probs, 1.0f, false, stream);
+        // // 
+        // // printf("Probs inspect: %s", probs.to_string(10).c_str());
+        // custom::Tensor token_inds = custom::empty({logits.shape[0], logits.shape[1]}, TensorDType::INT32, this->device);
+        // vocab_softmax(probs, token_inds, 1.0f, true, stream);
+        // return std::move(token_inds);
+        
     }
 }

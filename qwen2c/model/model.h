@@ -11,7 +11,6 @@
 #include "model_blocks.h"
 
 
-
 class Model {
     public:
         std::string model_type;
@@ -120,6 +119,7 @@ class Qwen2Model : public Model {
                 attention.print();
             }
         }
+
         Embedding embed_tokens;
         std::vector<Attention> attention_layers;
         RMSNorm model_norm;

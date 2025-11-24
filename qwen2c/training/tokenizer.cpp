@@ -28,6 +28,7 @@ std::vector<int32_t> encode (std::unique_ptr<Tokenizer>& tokenizer, const std::s
     return tokenizer->Encode(text);
 }
 
+// this always assume on CPU, since we are taking in std::string
 custom::Tensor encode_tensor(std::unique_ptr<Tokenizer>& tokenizer, const std::string& text) {
     std::vector<int32_t> tokens = encode(tokenizer, text);
     return custom::Tensor({1, tokens.size()}, tokens.data(), true, TensorDType::INT32);

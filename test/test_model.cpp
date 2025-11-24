@@ -35,7 +35,7 @@ torch::Tensor torch_embedding_test(custom::Tensor & embedding_tensor, custom::Te
 }
 
 void test_embedding() {
-    const std::string model_path = "/u/bjb3az/qwen2.c/models/Qwen2.5-0.5B-Instruct-ggml.bin";
+    const std::string model_path = "/u/bjb3az/qwen2.c/models/Qwen2.5-0.5B-Instruct/qwen2.5_0.5B_bf16-ggml.bin";
     std::unique_ptr<Qwen2Model> model = load_qwen2_model(model_path, 0);
     // model->print();
 

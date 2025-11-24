@@ -15,6 +15,7 @@
 #include <cute/tensor.hpp>
 #include <cutlass/cluster_launch.hpp>
 #include <cutlass/cutlass.h>
+#include <stdexcept>
 
 #include "./hopper_softmax.hpp"
 using namespace cutlass;
@@ -75,7 +76,6 @@ __global__ void __launch_bounds__(decltype(size(TiledMMAQK{}))::value)
       make_shape(K, N, B / num_q_heads * num_k_heads));
   cute::Tensor mO = make_tensor(make_gmem_ptr(O_ptr), make_shape(M, K, B), dO);
   // (bM, bK, bL, k) -> (bM, bK, k)
-  assert(num_q_heads >= num_k_heads && num_q_heads % num_k_heads == 0);
 
   int batch_size = B / num_q_heads;
   int batch_idx =
@@ -387,6 +387,10 @@ void kernel_attention(TQ *Query, TK *Key, TV *Value, TO *Output, float *lse,
                       int B, int num_q_heads, int num_k_heads, int M, int K,
                       int N, cudaStream_t stream) {
 
+  if (num_q_heads < num_k_heads || num_q_heads % num_k_heads != 0) {
+    throw std::runtime_error(
+        "kernel_attention expects num_q_heads >= num_k_heads and divisible");
+  }
   auto bM = Int<64>{};
   auto bN = Int<32>{};
   auto bK = Int<32>{};
@@ -481,9 +485,12 @@ void cutlass_attention_bf16_fp32(custom::Tensor &Query, custom::Tensor &Key,
   int M = Query.shape[2]; // (seq_len)
   int K = Query.shape[3];
   int N = Key.shape[2];
-  assert(Query.dtype == TensorDType::BF16 && Key.dtype == TensorDType::BF16 &&
-         Value.dtype == TensorDType::BF16 && O.dtype == TensorDType::BF16 &&
-         lse.dtype == TensorDType::FP32);
+  if (!(Query.dtype == TensorDType::BF16 && Key.dtype == TensorDType::BF16 &&
+        Value.dtype == TensorDType::BF16 && O.dtype == TensorDType::BF16 &&
+        lse.dtype == TensorDType::FP32)) {
+    throw std::runtime_error(
+        "cutlass_attention_bf16_fp32 expects BF16 Q/K/V/O and FP32 lse tensors");
+  }
 
   kernel_attention(
       Query.get_data<cute::bfloat16_t>(), Key.get_data<cute::bfloat16_t>(),

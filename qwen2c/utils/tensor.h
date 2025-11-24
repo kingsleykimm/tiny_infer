@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cuda_runtime_api.h>
 #include <sstream>
+#include <stdexcept>
 #include <stdlib.h>
 #include <string>
 #include <vector>
@@ -22,37 +23,47 @@ namespace custom {
 
 
   struct Index {
-    std::array<size_t, 5> index;
-    int ndim = 0;
+    std::array<int, 5> index;
+    size_t ndim = 0;
     Index(size_t i0) {
       index[0] = i0;
       ndim = 1;
     }
-    Index(size_t i0, size_t i1) {
+    Index(int i0, int i1) {
       index[0] = i0;
       index[1] = i1;
       ndim = 2;
     }
-    Index(size_t i0, size_t i1, size_t i2) {
+    Index(int i0, int i1, int i2) {
       index[0] = i0;
       index[1] = i1;
       index[2] = i2;
       ndim = 3;
     }
-    Index(size_t i0, size_t i1, size_t i2, size_t i3) {
+    Index(int i0, int i1, int i2, int i3) {
       index[0] = i0;
       index[1] = i1;
       index[2] = i2;
       index[3] = i3;
       ndim = 4;
     }
-    Index(size_t i0, size_t i1, size_t i2, size_t i3, size_t i4) {
+    Index(int i0, int i1, int i2, int i3, int i4) {
       index[0] = i0;
       index[1] = i1;
       index[2] = i2;
       index[3] = i3;
       index[4] = i4;
       ndim = 5;
+    }
+
+    int operator[](int i) const {
+      if (i < 0) {
+        i += ndim;
+      }
+      if (i < 0 || i >= ndim) {
+        throw std::runtime_error("Index out of bounds");
+      }
+      return index[i];
     }
   };
   struct Tensor {
@@ -84,6 +95,10 @@ namespace custom {
       return stream.str();
     }
     std::string to_string(int n, int s = 0, int e = -1) {
+
+      if (s > nelem()) {
+        return "";
+      }
       std::ostringstream stream;
       stream << "Tensor(name=" << name << ", shape=" << shape_to_string()
              << ", dtype=" << type_to_string(dtype) << ")\n";
@@ -94,7 +109,6 @@ namespace custom {
         throw std::runtime_error("Failed to allocate temporary buffer");
       }
       if (this->device >= 0) {
-        
         CUDA_CHECK(cudaMemcpy(tmp_buffer, data + s * get_type_size(dtype), get_type_size(dtype) * n, cudaMemcpyDeviceToHost));
       }
       else {
@@ -166,22 +180,23 @@ namespace custom {
   
     // remove copy operators and make copying an explicit function
     explicit Tensor();
-    explicit Tensor(const std::vector<size_t> &shape, TensorDType dtype) noexcept;
-    explicit Tensor(const std::vector<size_t> &shape, TensorDType dtype, int device) noexcept;
-    explicit Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, TensorDType dtype) noexcept;
-    explicit Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, int device, TensorDType dtype) noexcept;
+    explicit Tensor(const std::vector<size_t> &shape, TensorDType dtype);
+    explicit Tensor(const std::vector<size_t> &shape, TensorDType dtype, int device);
+    explicit Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, TensorDType dtype);
+    explicit Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, int device, TensorDType dtype);
     explicit Tensor(const std::vector<size_t> &shape, int ndim, std::byte *data,
                     bool owns_memory, int device, int rank,
-                    TensorDType dtype) noexcept;
+                    TensorDType dtype);
     Tensor(const Tensor &) = delete;
     Tensor &operator=(const Tensor &) = delete;
     // move copy is for NEW Tensors
     Tensor(Tensor &&other);
+    bool is_finite() const;
     // move assignment is for EXISTING tensors
     Tensor &operator=(Tensor &&other);
     ~Tensor();
   
-    Tensor &operator+(Tensor &other);
+    Tensor operator+(Tensor &other);
     Tensor operator[](Index index) const;
     
   };
@@ -198,8 +213,9 @@ namespace custom {
   Tensor deepcopy(Tensor& self);
   Tensor shallow_copy(Tensor& self);
   Tensor from_torch_tensor(torch::Tensor tensor);
-  Tensor concat(std::vector<custom::Tensor> tensors, int dim);
+  Tensor concat(std::vector<custom::Tensor*> tensors, int dim);
   Tensor squeeze(custom::Tensor other);
+  void broadcast_to(custom::Tensor& self, const custom::Tensor& reference);
 
 
   // design a tensor container with mappings from weight to
@@ -214,6 +230,7 @@ namespace custom {
         void print() {
             printf("Weight name: %s \n", name.c_str());
             printf("Weight shape %s \n", storage.shape_to_string().c_str());
+            printf("Weight dtype %s \n", type_to_string(storage.dtype).c_str());
         }
         void to (int device) {
           this->storage.to(device);

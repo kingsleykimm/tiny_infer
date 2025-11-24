@@ -59,12 +59,13 @@ void test_vocab_softmax_bf16() {
     custom::Tensor test = custom::from_torch_tensor(inp);
     custom::Tensor out = custom::empty_like(test, TensorDType::FP32);
     vocab_softmax(test, out, 1.0f, false);
-    test_utils::check_tensor_close<float>(expected, out, 1e-2, 1e-2);
-    torch::Tensor argmax_expected = torch::argmax(inp, -1).clone().to(torch::kInt32);
+    test_utils::check_tensor_close<float>(expected, out, 1e-04, 1e-04);
+    torch::Tensor argmax_expected = torch::argmax(expected, -1).clone().to(torch::kInt32);
     custom::Tensor argmax_test = custom::empty({test.shape[0], test.shape[1]}, TensorDType::INT32, test.device);
-    vocab_softmax(test, argmax_test, 1.0f, true);
+    vocab_softmax(out, argmax_test, 1.0f, true);
     test_utils::inspect_tensor(argmax_expected, 10);
     test_utils::inspect_tensor(argmax_test, 10);
+
     test_utils::check_tensor_close<int32_t>(argmax_expected, argmax_test, 0, 0);
 }
 
@@ -78,9 +79,9 @@ void test_vocab_softmax_fp32() {
     custom::Tensor out = custom::empty_like(test, TensorDType::FP32);
     vocab_softmax(test, out);
     test_utils::check_tensor_close<float>(expected, out, 1e-04, 1e-04);
-    torch::Tensor argmax_expected = torch::argmax(inp, -1).clone().to(torch::kInt32);
+    torch::Tensor argmax_expected = torch::argmax(expected, -1).clone().to(torch::kInt32);
     custom::Tensor argmax_test = custom::empty({test.shape[0], test.shape[1]}, TensorDType::INT32, test.device);
-    vocab_softmax(test, argmax_test, 1.0f, true);
+    vocab_softmax(out, argmax_test, 1.0f, true);
     test_utils::inspect_tensor(argmax_expected, 10);
     test_utils::inspect_tensor(argmax_test, 10);
     test_utils::check_tensor_close<int32_t>(argmax_expected, argmax_test, 0, 0);

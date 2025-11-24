@@ -1,9 +1,9 @@
 #include "kernel.h"
-#include <cassert>
 #include <cuda_runtime.h>
 #include <cuda_runtime_api.h>
 #include <cute/tensor.hpp>
 #include <cutlass/cutlass.h>
+#include <stdexcept>
 
 using namespace cute;
 using namespace cutlass;
@@ -128,7 +128,7 @@ __global__ void softmax_argmax_kernel(T *input, float *output, int C,
       threadSum += norm_val;
       tid += blockDim.x;
     }
-    for (int offset = 1; offset < blockDim.x; offset *= 2) {
+    for (int offset = 1; offset < blockDim.x / 32; offset *= 2) {
       threadSum += __shfl_xor_sync(uint32_t(-1), threadSum, offset);
     }
     if (inWarpIdx == 0) {
@@ -330,11 +330,15 @@ For softmax, tensor should already be on device at this point, throw error if
 not
 */
 void softmax(custom::Tensor &inp, int dim, cudaStream_t stream) {
-  assert(inp.device > -1);
+  if (inp.device <= -1) {
+    throw std::runtime_error("softmax expects a tensor on device memory");
+  }
   if (dim < 0) {
     dim += inp.ndim;
   }
-  assert(dim >= 0 && dim <= inp.ndim - 1);
+  if (dim < 0 || dim > inp.ndim - 1) {
+    throw std::runtime_error("softmax dimension out of range");
+  }
   if (inp.dtype == TensorDType::FP32) {
     softmax<float>(inp.get_data<float>(), dim, inp.ndim, &(inp.shape[0]),
                    &(inp.strides[0]), inp.device, stream);
@@ -347,15 +351,21 @@ void softmax(custom::Tensor &inp, int dim, cudaStream_t stream) {
 
 void vocab_softmax(custom::Tensor &inp, custom::Tensor &out, float temperature,
                    bool greedy, cudaStream_t stream) {
-  assert(inp.device > -1 && out.device > -1);
+  if (inp.device <= -1 || out.device <= -1) {
+    throw std::runtime_error("vocab_softmax expects tensors on device memory");
+  }
   int C = inp.shape[inp.ndim - 1];
   int total_batch_size = 1;
   for (int i = 0; i < inp.ndim - 1; ++i) {
     total_batch_size *= inp.shape[i];
   }
+
   if (inp.dtype == TensorDType::FP32) {
     if (greedy) {
-      assert(out.dtype == TensorDType::INT32);
+      if (out.dtype != TensorDType::INT32) {
+        throw std::runtime_error(
+            "greedy vocab_softmax expects INT32 output tensors");
+      }
       greedy_decode(inp.get_data<float>(), out.get_data<uint32_t>(), C,
                     total_batch_size, stream);
     } else {
@@ -364,7 +374,10 @@ void vocab_softmax(custom::Tensor &inp, custom::Tensor &out, float temperature,
     }
   } else if (inp.dtype == TensorDType::BF16) {
     if (greedy) {
-      assert(out.dtype == TensorDType::INT32);
+      if (out.dtype != TensorDType::INT32) {
+        throw std::runtime_error(
+            "greedy vocab_softmax expects INT32 output tensors");
+      }
       greedy_decode(inp.get_data<__nv_bfloat16>(), out.get_data<uint32_t>(), C,
                     total_batch_size, stream);
     } else {
@@ -372,6 +385,9 @@ void vocab_softmax(custom::Tensor &inp, custom::Tensor &out, float temperature,
                                    out.get_data<float>(), C, total_batch_size,
                                    temperature, stream);
     }
+  } else {
+    throw std::runtime_error(
+        "vocab_softmax only supports FP32 or BF16 input tensors");
   }
   CUDA_CHECK(cudaDeviceSynchronize());
 }

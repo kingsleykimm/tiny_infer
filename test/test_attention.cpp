@@ -35,15 +35,23 @@ torch::Tensor torch_rope_implementation(torch::Tensor q, float rope_theta) {
     long num_heads = q.size(1);
     long seq_len = q.size(2);
     long D = q.size(3);
-    torch::Tensor indices = torch::arange(D / 2, q.options()).repeat_interleave(2, 0) / D;
-    torch::Tensor denominator = torch::pow(rope_theta, -1 * indices).repeat_interleave(seq_len, 0).reshape({seq_len, D});
-    torch::Tensor positions = torch::arange(seq_len, q.options());
+    torch::Tensor float_q = q.to(torch::kFloat32);
+    torch::Tensor indices = torch::arange(D / 2, q.options().dtype(torch::kLong)).repeat_interleave(2, 0) * 2.0f / D;
+    // torch::Tensor denominator = torch::pow(torch::tensor(rope_theta).to(float_q.options()), -1 * indices).repeat_interleave(seq_len, 0).reshape({seq_len, D});
+    torch::Tensor denominator = torch::exp(-1 * indices * logf(rope_theta)).unsqueeze(0); // shape (1, D)
+    torch::Tensor positions = torch::arange(seq_len, q.options()).to(torch::kFloat32);
     torch::Tensor omegas = positions.unsqueeze(-1) * denominator; //
-    torch::Tensor evens = torch::arange(0, D, 2, q.options().dtype(torch::kInt32)); // 10: 0, 2, 4, 6, 8
-    torch::Tensor odds = torch::arange(1, D, 2, q.options().dtype(torch::kInt32)); // 10 : 1, 3, 5, 7, 9
+    torch::Tensor evens = torch::arange(0, D, 2, q.options().dtype(torch::kLong)); // 10: 0, 2, 4, 6, 8
+    torch::Tensor odds = torch::arange(1, D, 2, q.options().dtype(torch::kLong)); // 10 : 1, 3, 5, 7, 9
     // we only want to use the evens / odds as indices along
-    torch::Tensor concat_tensors = torch::concat({-1 * torch::index_select(q, 3, odds), torch::index_select(q, 3, evens)}, 3);
-    return q * torch::cos(omegas) + concat_tensors * torch::sin(omegas);
+    // odds and evens are of shape (bs, num_heads, seq_len, D/2), get stacked into shape (bs, num_heads, seq_len, D/2, 2)
+    auto odds_sel  = torch::index_select(float_q, 3, odds); 
+    auto evens_sel = torch::index_select(float_q, 3, evens);
+    torch::Tensor concat_tensors =
+        torch::stack({-odds_sel, evens_sel}, -1)   // new dim at the very end, now [-q1, q0, -q3, q2, …]                 // move new dim to the front
+        .reshape_as(q);                            // reshape to original shape
+    torch::Tensor result = float_q * torch::cos(omegas).broadcast_to(q.sizes()) + concat_tensors * torch::sin(omegas).broadcast_to(q.sizes());
+    return result.to(q.dtype());
 }
 template <typename TorchScalar, typename TensorScalar>
 AttentionResult run_attention_case(const std::vector<int64_t> &shape,
@@ -101,11 +109,11 @@ AttentionResult run_attention_case(const std::vector<int64_t> &shape,
     CUDA_CHECK(cudaDeviceSynchronize());
 
     
-    test_utils::inspect_tensor(expected_O, 0, 64);
-    test_utils::inspect_tensor(tensO, 0, 64);
+    // test_utils::inspect_tensor(expected_O, 0, 64);
+    // test_utils::inspect_tensor(tensO, 0, 64);
 
-    test_utils::inspect_tensor(expected_O, 64, 80);
-    test_utils::inspect_tensor(tensO, 64, 80);
+    // test_utils::inspect_tensor(expected_O, 64, 80);
+    // test_utils::inspect_tensor(tensO, 64, 80);
 
     constexpr double atol = 1e-2;
     constexpr double rtol = 1e-2;
@@ -142,7 +150,6 @@ float rope_theta) {
     auto residual = input.clone();
 
     torch::Tensor activation = torch::rms_norm(input, {input.size(-1)}, pre_ln_affines);
-
     // input is shape (bs, seq_len, num_heads * head_dim), W_q is shape (out_dim, in_dim)
     auto Q = torch::nn::functional::linear(activation, W_Q, bias_Q);
     auto K = torch::nn::functional::linear(activation, W_K, bias_K);
@@ -164,24 +171,23 @@ float rope_theta) {
 
     Q = torch_rope_implementation(Q, rope_theta);
     K = torch_rope_implementation(K, rope_theta);
-    V = torch_rope_implementation(V, rope_theta);
-
+    // V = torch_rope_implementation(V, rope_theta);
+    
     auto attention_result = torch::_scaled_dot_product_flash_attention(Q, K, V, /*dropout_p=*/0,
                                                                        /*is_causal=*/true);
     auto O = std::get<0>(attention_result);
     auto lse = std::get<1>(attention_result);
-    O = O.permute({0, 2, 1, 3}).reshape({batch_size, seq_len, hidden_dim});
-    O = torch::nn::functional::linear(O, W_O, bias_O);
-    O += residual;
-    O = torch::rms_norm(O, {O.size(-1)}, post_ln_affines);
-
+    O = O.permute({0, 2, 1, 3}).reshape({batch_size, seq_len, hidden_dim}).contiguous();
+    O = torch::nn::functional::linear(O, W_O);
+    O = O + residual;
     residual = O.clone();
+    O = torch::rms_norm(O, {O.size(-1)}, post_ln_affines);
     auto gate_result = torch::nn::functional::linear(O, gate_proj);
-    gate_result = torch::silu(gate_result);
     auto up_result = torch::nn::functional::linear(O, up_proj);
-    O = up_result * gate_result;
+    O = up_result * torch::silu(gate_result);
     O = torch::nn::functional::linear(O, down_proj);
-    O += residual;
+    O = O + residual;
+    test_utils::inspect_tensor(O, 0, 10);
     return std::make_tuple(O);
 }
 
@@ -190,32 +196,33 @@ void test_attention_forward_bf16() {
     constexpr float rope_theta = 1e7;
     torch::TensorOptions options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kBFloat16);
     torch::Tensor W_q = torch::normal(0.0, 0.02, {896, 896}, std::nullopt, options);
-    torch::Tensor bias_q = torch::normal(0.0, 0.02, {896}, std::nullopt,options);
+    torch::Tensor bias_q = torch::normal(0.0, 0.02, {896}, std::nullopt,options.dtype(torch::kFloat32));
 
     torch::Tensor W_k = torch::normal(0.0, 0.02, {128, 896}, std::nullopt, options);
-    torch::Tensor bias_k = torch::normal(0.0, 0.02, {128}, std::nullopt, options);
+    torch::Tensor bias_k = torch::normal(0.0, 0.02, {128}, std::nullopt, options.dtype(torch::kFloat32));
     torch::Tensor W_v = torch::normal(0.0, 0.02, {128, 896}, std::nullopt, options);
-    torch::Tensor bias_v = torch::normal(0.0, 0.02, {128}, std::nullopt, options);
+    torch::Tensor bias_v = torch::normal(0.0, 0.02, {128}, std::nullopt, options.dtype(torch::kFloat32));
     torch::Tensor W_o = torch::normal(0.0, 0.02, {896, 896}, std::nullopt, options);
-    torch::Tensor bias_o = torch::normal(0.0, 0.02, {896}, std::nullopt, options);
+    torch::Tensor bias_o = torch::normal(0.0, 0.02, {896}, std::nullopt, options.dtype(torch::kFloat32));
 
-    torch::Tensor pre_ln_affines = torch::normal(0.0, 0.02, {896}, std::nullopt, options);
-    torch::Tensor post_ln_affines = torch::normal(0.0, 0.02, {896}, std::nullopt, options);
+    torch::Tensor pre_ln_affines = torch::normal(0.0, 0.02, {896}, std::nullopt, options.dtype(torch::kFloat32));
+    torch::Tensor post_ln_affines = torch::normal(0.0, 0.02, {896}, std::nullopt, options.dtype(torch::kFloat32));
 
     torch::Tensor up_proj = torch::normal(0.0, 0.02, {4864, 896}, std::nullopt, options);
     torch::Tensor gate_proj = torch::normal(0.0, 0.02, {4864, 896}, std::nullopt, options);
     torch::Tensor down_proj = torch::normal(0.0, 0.02, {896, 4864}, std::nullopt, options);
-
-    torch::Tensor input = torch::rand({1, 8, 896}, options);
+    torch::Tensor input = torch::rand({1, 256, 896}, options);
+    torch::Tensor starting_input = input.clone();
     auto output_tensors = torch_attention_layer(input, W_q, bias_q, W_k, bias_k, 
         W_v, bias_v, W_o, bias_o, 
         pre_ln_affines, post_ln_affines, up_proj, gate_proj, down_proj, 14, 2, rms_norm_eps, rope_theta);
+
     // torch::Tensor expected_output = output.clone();
     printf("Torch run complete\n");
     // now for our turn
     // convert all the tensors to custom tenors
 
-    custom::Tensor tens_input = custom::from_torch_tensor(input);
+    custom::Tensor tens_input = custom::from_torch_tensor(starting_input);
     custom::Tensor tens_W_q = custom::from_torch_tensor(W_q);
     custom::Tensor tens_bias_q = custom::from_torch_tensor(bias_q);
     custom::Tensor tens_W_k = custom::from_torch_tensor(W_k);
@@ -236,7 +243,7 @@ void test_attention_forward_bf16() {
     Linear q_proj(tens_W_q, tens_bias_q);
     Linear k_proj(tens_W_k, tens_bias_k);
     Linear v_proj(tens_W_v, tens_bias_v);
-    Linear o_proj(tens_W_o, tens_bias_o);
+    Linear o_proj(tens_W_o);
 
     Linear mlp_up_proj(tens_up_proj);
     Linear mlp_down_proj(tens_down_proj);
@@ -258,8 +265,10 @@ void test_attention_forward_bf16() {
     CUDA_CHECK(cudaMalloc(&cublaslt_workspace, cublaslt_workspace_size));
     printf("Attention forward call\n");
     // custom::Tensor tens_output = attention.forward(tens_input, 64, handle, cublaslt_workspace, cublaslt_workspace_size, NULL);
-    auto attention_result = attention.forward(tens_input, 64, rope_theta, handle, cublaslt_workspace, cublaslt_workspace_size, NULL);
 
+    auto attention_result = attention.forward(tens_input, 64, rope_theta, handle, cublaslt_workspace, cublaslt_workspace_size, NULL);
+    // tens_input = std::move(attention_result);
+    printf("tensor dtype %d\n", attention_result.dtype);
     test_utils::check_tensor_close<__nv_bfloat16>(std::get<0>(output_tensors), attention_result, 1e-2, 1e-2);
     CUDA_CHECK(cudaGetLastError());
     CUBLAS_CHECK(cublasLtDestroy(handle));
@@ -384,11 +393,12 @@ void test_permute_fp32() {
     for (const auto& shape : shapes) {
         std::string shape_str = shape_to_string(shape);
         torch::Tensor t = torch::rand(shape, options);
-        t = torch::transpose(t, 2, 3).contiguous();
+        torch::Tensor permuted_t = torch::permute(t, {0, 2, 1, 3});
         custom::Tensor inp = custom::from_torch_tensor(t);
-        custom::Tensor out = custom::empty(std::vector<size_t>(shape.begin(), shape.end()), inp.dtype, inp.device);
-        permute(inp, out, 2, 3, NULL);
-        bool pass = test_utils::check_tensor_close<float>(t, out, 1e-3, 1e-5);
+        std::vector<size_t> out_shape = std::vector<size_t>(permuted_t.sizes().begin(), permuted_t.sizes().end());
+        custom::Tensor out = custom::empty(out_shape, inp.dtype, inp.device);
+        permute(inp, out, 1, 2, NULL);
+        bool pass = test_utils::check_tensor_close<float>(permuted_t, out, 1e-3, 1e-5);
         if (pass) {
             printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
         } else {
@@ -411,15 +421,12 @@ void test_permute_bf16() {
         std::string shape_str = shape_to_string(shape);
         torch::Tensor t = torch::rand(shape, options);
         custom::Tensor inp = custom::from_torch_tensor(t);
-        t = torch::transpose(t, 1, 2).contiguous();
+        torch::Tensor permuted_t = torch::permute(t, {0, 2, 1, 3});
         // perform manual permute here
-        std::vector<size_t> out_shape = std::vector<size_t>(shape.begin(), shape.end());
-        std::swap(out_shape[1], out_shape[2]);        
+        std::vector<size_t> out_shape = std::vector<size_t>(permuted_t.sizes().begin(), permuted_t.sizes().end());
         custom::Tensor out = custom::empty(out_shape, inp.dtype, inp.device);
-        test_utils::inspect_tensor(out, 10);
         permute(inp, out, 1, 2, NULL);
-        test_utils::inspect_tensor(out, 10);
-        bool pass = test_utils::check_tensor_close<__nv_bfloat16>(t, out, 1e-3, 1e-5);
+        bool pass = test_utils::check_tensor_close<__nv_bfloat16>(permuted_t, out, 1e-3, 1e-5);
         if (pass) {
             printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
         } else {

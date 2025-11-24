@@ -2,6 +2,7 @@
 #include "utils/dtype.h"
 #include <cuda_runtime_api.h>
 #include <driver_types.h>
+#include "kernels/kernel.h"
 namespace custom {
 Tensor custom::Tensor::to(int device) {
     if (device == this->device) return std::move(*this);
@@ -30,43 +31,67 @@ Tensor custom::Tensor::to(int device) {
 }
 
 // for special cases and E4M3, NVFP4, MXFP4 with block scaling, we need a different method
-// Tensor custom::Tensor::to(std::optional<TensorDType> dtype) {
-//     if (dtype.has_value() && this->dtype == dtype.value()) return std::move(*this);
-//     if (!dtype.has_value() || this->data == nullptr) return std::move(*this);
+Tensor custom::Tensor::to(TensorDType dtype) {
+    if (this->dtype == dtype) return std::move(*this);
+    if (this->data == nullptr) return std::move(*this);
 
-//     // this one is harder because we need to actually calculate nelem manually
-//     custom::Tensor new_tensor({this->shape.begin(), this->shape.begin() + this->ndim}, dtype.value(), this->device);
-//     // the data has nbytes allocated, but now we need to convert it using explicit casting between all the different types we could have
+    // this one is harder because we need to actually calculate nelem manually
+    custom::Tensor new_tensor({this->shape.begin(), this->shape.begin() + this->ndim}, dtype, this->device);
+    // the data has nbytes allocated, but now we need to convert it using explicit casting between all the different types we could have
 
-//     for (int i = 0; i < this->nelem(); ++i) {
-//         if (this->dtype == TensorDType::FP32) {
-//             if (dtype.value() == TensorDType::BF16) {
-//                 new_tensor.data[i] = __float2bfloat16()
-//             }
-//         }
-//     }
+    if (this->device < 0) {
 
-
-// };
+        for (int i = 0; i < this->nelem(); ++i) {
+            if (this->dtype == TensorDType::FP32) {
+                if (dtype == TensorDType::BF16) {
+                    __nv_bfloat16 * new_data = (__nv_bfloat16 *) new_tensor.data;
+                    new_data[i] = __float2bfloat16(*(float *) &this->data[i]);
+                }
+                else if (dtype == TensorDType::FP16) {
+                    __half * new_data = (__half *) new_tensor.data;
+                    new_data[i] = __float2half(*(float *) &this->data[i]);
+                }
+            }
+            else if (this->dtype == TensorDType::BF16) {
+                if (dtype == TensorDType::FP32) {
+                    float * new_data = (float *) new_tensor.data;
+                    new_data[i] = __bfloat162float(*(__nv_bfloat16 *) &this->data[i]);
+                }
+            }
+        }
+    }
+    else {
+        cast(*this, new_tensor, nullptr);
+    }
+    return std::move(new_tensor);
+};
 
 void custom::Tensor::reshape(const std::vector<size_t> new_shape) {
-    assert (new_shape.size() <= 5);
-    this->ndim = new_shape.size();
+    if (new_shape.size() > 5) {
+        throw std::runtime_error("reshape supports up to 5 dimensions");
+    }
+    int new_ndim = new_shape.size();
     size_t total_elem = 1;
-    for (int i = 0; i < this->ndim; ++i) {
+    for (int i = 0; i < new_ndim; ++i) {
         total_elem *= new_shape[i];
     }
-    assert (total_elem == this->nelem());
-    assert (this->nelem() == total_elem); // so that we're not missing any 
-    for (int i = 0; i < this->ndim; ++i) {
+    if (total_elem != this->nelem()) {
+        printf("total_elem: %zu, nelem: %zu\n", total_elem, this->nelem());
+        throw std::runtime_error("reshape requires the same number of elements");
+    }
+    for (int i = 0; i < new_ndim; ++i) {
         this->shape[i] = new_shape[i];
     }
+    for (int i = new_ndim; i < 5; ++i) {
+        this->shape[i] = 0;
+    }
     size_t acc = 1;
-    for (int i = this->ndim - 1; i >= 0; --i) {
+    for (int i = new_ndim - 1; i >= 0; --i) {
         this->strides[i] = acc;
-        acc *= shape[i];
+        acc *= new_shape[i];
         if (i == 0) break;
     }
+    this->ndim = new_ndim;
 }
 
 custom::Tensor view(const custom::Tensor& self, const std::vector<size_t> new_shape) {
@@ -75,11 +100,44 @@ custom::Tensor view(const custom::Tensor& self, const std::vector<size_t> new_sh
     return std::move(t);
 }
 
+void broadcast_to(custom::Tensor& self, const custom::Tensor& reference) {
+
+    std::vector<size_t> new_shape = std::vector<size_t>(reference.shape.begin(), reference.shape.begin() + reference.ndim);
+    if (self.ndim > new_shape.size()) {
+        throw std::runtime_error("Invalid shape for broadcast_to");
+    }
+
+    size_t cur_ndim = self.ndim;
+    size_t new_ndim = new_shape.size();
+
+    std::vector<size_t> broadcasted_shape = std::vector<size_t>(self.shape.begin(), self.shape.begin() + self.ndim);
+    for (int diff = 0; diff < new_ndim - cur_ndim; ++diff) {
+        broadcasted_shape.insert(broadcasted_shape.begin(), 1);
+    }
+    // broadcasted_shape now has the same shape as the new_shape, but we need to check that the actual dimensions were the same
+    // for the nonbroadcasted dimensions
+    // example: with cur_ndim 2, new_ndim 4, the i index starts at 2, which would be the broadcasted shape
+    // for (int i = new_ndim - cur_ndim; i < broadcasted_shape.size(); ++i) {
+    //     if (broadcasted_shape[i] != new_shape[i]) {
+    //         throw std::runtime_error("Invalid shapes for broadcast, mismatched dimensions with sizes greater than 1");
+    //     }
+    // }
+    self.ndim = new_ndim;
+    size_t acc = 1;
+    for (int i = new_ndim - 1; i >= 0; --i) {
+        self.strides[i] = acc;
+        self.shape[i] = broadcasted_shape[i];
+        acc *= self.shape[i];
+    }
+}
+
 custom::Tensor repeat_interleave (custom::Tensor& self, int dim, size_t num_repeats) { // returns on the same device
     if (dim < 0) {
         dim += self.ndim;
     }
-    assert (dim >= 0 && dim <= self.ndim - 1);
+    if (dim < 0 || dim > self.ndim - 1) {
+        throw std::runtime_error("repeat_interleave dimension out of range");
+    }
     std::vector<size_t> new_shape(self.ndim);
     std::copy(self.shape.begin(), self.shape.begin() + self.ndim, new_shape.begin());
     new_shape[dim] *= num_repeats;
@@ -178,16 +236,16 @@ custom::Tensor ones(const std::vector<size_t>& shape, TensorDType dtype, int dev
     void * tmp  = malloc(t_size * ones.nelem());
     switch (dtype) {
         case TensorDType::FP32:
-            std::fill_n(ones.get_data<float>(), ones.nelem(), 1);    
+            std::fill_n((float *) tmp, ones.nelem(), 1);    
             break;    
         case TensorDType::FP16:
-            std::fill_n(ones.get_data<__half>(), ones.nelem(), 1);
+            std::fill_n((__half *) tmp, ones.nelem(), 1);
             break;
         case TensorDType::BF16:
-            std::fill_n(ones.get_data<__nv_bfloat16>(), ones.nelem(), 1);
+                std::fill_n((__nv_bfloat16 *) tmp, ones.nelem(), 1);
             break;
         default:
-            std::fill_n(ones.get_data<float>(), ones.nelem(), 1);    
+            std::fill_n((float *) tmp, ones.nelem(), 1);    
                 break;
     }
     if (device < 0) {
@@ -241,62 +299,95 @@ custom::Tensor from_torch_tensor(torch::Tensor tensor) {
     return std::move(new_tensor);
 }
 
-custom::Tensor concat(std::vector<custom::Tensor> tensors, int dim) {
-    assert (tensors.size() > 1);
+
+
+custom::Tensor concat(std::vector<custom::Tensor*> tensors, int dim) {
+    if (tensors.size() <= 1) {
+        throw std::runtime_error("concat requires at least two tensors");
+    }
+    if (dim < 0) {
+        dim += tensors[0]->ndim;
+    }
     size_t new_dim_size = 0;
-    int common_device = tensors[0].device;
-    TensorDType common_dtype = tensors[0].dtype;
-    std::array<size_t, 5> common_shape = tensors[0].shape;
+    int common_device = tensors[0]->device;
+    TensorDType common_dtype = tensors[0]->dtype;
+    std::array<size_t, 5> common_shape = tensors[0]->shape;
     common_shape[dim] = 0;
 
     for (int i = 0; i < tensors.size(); ++i) {
-        new_dim_size += tensors[i].shape[dim];
-        if (common_device != tensors[i].device || common_dtype != tensors[i].dtype) {
+        new_dim_size += tensors[i]->shape[dim];
+        if (common_device != tensors[i]->device || common_dtype != tensors[i]->dtype) {
             throw std::runtime_error("All tensors must have the same device and dtype");
         }
-        std::array<size_t, 5> tmp_shape = tensors[i].shape;
+        std::array<size_t, 5> tmp_shape = tensors[i]->shape;
         tmp_shape[dim] = 0;
-        assert (tmp_shape == common_shape);
+        if (tmp_shape != common_shape) {
+            throw std::runtime_error("concat requires tensors to share the same shape for non-concat dimensions");
+        }
+        if (tensors[i]->ndim != tensors[0]->ndim) {
+            throw std::runtime_error("concat requires tensors to share the same rank");
+        }
 
     }
-    std::vector<size_t> new_shape = std::vector<size_t>(tensors[0].shape.begin(), tensors[0].shape.begin() + tensors[0].ndim);
+    std::vector<size_t> new_shape = std::vector<size_t>(tensors[0]->shape.begin(), tensors[0]->shape.begin() + tensors[0]->ndim);
     new_shape[dim] = new_dim_size;
-    custom::Tensor new_tens = custom::empty(new_shape, tensors[0].dtype, tensors[0].device);
+    custom::Tensor new_tens = custom::empty(new_shape, tensors[0]->dtype, tensors[0]->device);
     // for concat, we need to write out iterate through all the outer dimensions first to get to the dimension that is strided
-
-    size_t higher_stride = new_tens.nelem();
-    if (dim > 0) {
-        higher_stride = tensors[0].strides[dim - 1];
-    }
-    size_t acc = 1;
-    for (int i = 0; i < dim; ++i) {
-        acc *= tensors[0].shape[i];
-    }
     std::byte * current_offset = new_tens.data;
-
-    for (int outer = 0; outer < acc; ++outer) { // this describes the number of outer dimensions we are indexing
-        for (int i = 0; i < tensors.size(); i++) { // per tensor
-            size_t amt_to_copy = (dim == 0) ? tensors[i].nelem() : tensors[i].strides[dim - 1]; // the per-tensor specific stride
+    if (dim == 0) {
+        for (int i = 0; i < tensors.size(); i++) {
+            size_t amt_to_copy = tensors[i]->nelem();
             if (common_device < 0) {
-                void * pointer = memcpy(current_offset, tensors[i].data, 
+                void * pointer = memcpy(current_offset, tensors[i]->data, 
                      get_type_size(common_dtype) * amt_to_copy);
                 if (pointer == nullptr) {
                     throw std::runtime_error("Memory allocation failed");
                 }
             }
             else {
-                CUDA_CHECK(cudaMemcpy(current_offset, tensors[i].data, 
-                get_type_size(common_dtype) * amt_to_copy, cudaMemcpyDeviceToDevice));
+                CUDA_CHECK(cudaMemcpy(current_offset, tensors[i]->data, 
+                    get_type_size(common_dtype) * amt_to_copy, cudaMemcpyDeviceToDevice));
             }
             current_offset += amt_to_copy * get_type_size(common_dtype);
         }
     }
+    else {
+        size_t acc = 1;
+        for (int i = 0; i < dim; ++i) {
+            acc *= tensors[0]->shape[i];
+        }
+        for (int outer = 0; outer < acc; ++outer) { // this describes the number of outer dimensions we are indexing
+            for (int i = 0; i < tensors.size(); i++) { // per tensor
+                size_t amt_to_copy = tensors[i]->strides[dim - 1]; // the per-tensor specific stride
+                if (common_device < 0) {
+                    void * pointer = memcpy(current_offset, tensors[i]->data + (amt_to_copy * get_type_size(common_dtype) * outer), 
+                         get_type_size(common_dtype) * amt_to_copy);
+                    if (pointer == nullptr) {
+                        throw std::runtime_error("Memory allocation failed");
+                    }
+                }
+                else {
+                    CUDA_CHECK(cudaMemcpy(current_offset, tensors[i]->data + (amt_to_copy * get_type_size(common_dtype) * outer), 
+                    get_type_size(common_dtype) * amt_to_copy, cudaMemcpyDeviceToDevice));
+                }
+                current_offset += amt_to_copy * get_type_size(common_dtype);
+            }
+        }
+    }
+
     return std::move(new_tens);
 }
 
 
 
 custom::Tensor stack(std::vector<custom::Tensor> tensors, int dim) {
+
+}
+
+custom::Tensor unsqueeze(custom::Tensor& other, int dim) {
+    // this will modify in place
+    int new_ndim = other.ndim + 1;
+    int new_dim = dim < 0 ? new_ndim + dim : dim;
 
 }
 
@@ -320,9 +411,11 @@ custom::Tensor::Tensor() {
     this->data = nullptr;
 }
 
-custom::Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype) noexcept {
+custom::Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype) {
     size_t ndim = shape.size();
-    assert(ndim <= 5);
+    if (ndim > 5) {
+        throw std::runtime_error("Tensor supports at most 5 dimensions");
+    }
     size_t acc = 1;
     for (int i = ndim - 1; i >= 0; --i) {
         this->shape[i] = static_cast<size_t>(shape[i]);
@@ -332,12 +425,15 @@ custom::Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype) noex
     this->dtype = dtype;
     this->ndim = static_cast<size_t>(ndim);
     this->device = -1;
+    this->data = nullptr;
 }
 
-custom::Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype, int device) noexcept {
+custom::Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype, int device) {
     // if owns_memory is not provided, we will allocate memory on the device
     size_t ndim = shape.size();
-    assert(ndim <= 5);
+    if (ndim > 5) {
+        throw std::runtime_error("Tensor supports at most 5 dimensions");
+    }
     size_t acc = 1;
     for (int i = ndim - 1; i >= 0; --i) {
         this->shape[i] = static_cast<size_t>(shape[i]);
@@ -356,25 +452,51 @@ custom::Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype, int 
         CUDA_CHECK(cudaMalloc(&this->data, this->nbytes()));
     }
 }
-custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory,TensorDType dtype) noexcept {
+custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory,TensorDType dtype) {
     size_t ndim = shape.size();
-    assert(ndim <= 5);
+    if (ndim > 5) {
+        throw std::runtime_error("Tensor supports at most 5 dimensions");
+    }
     size_t acc = 1;
     for (int i = ndim - 1; i >= 0; --i) {
         this->shape[i] = static_cast<size_t>(shape[i]);
         this->strides[i] = acc;
         acc *= static_cast<size_t>(shape[i]);
     }
+    this->data = nullptr;
     this->dtype = dtype;
     this->ndim = static_cast<size_t>(ndim);
-    this->data = (std::byte *)data;
     this->device = -1;
     this->owns_memory = owns_memory;
+    if (owns_memory) {
+        if (device < 0) {
+            this->data = (std::byte *) malloc(this->nbytes());
+            if (data != nullptr) {
+                memcpy(this->data, data, this->nbytes());
+            }
+        }
+        else {
+            CUDA_CHECK(cudaMalloc(&this->data, this->nbytes()));
+            if (data != nullptr) {
+                cudaPointerAttributes attributes;
+                cudaPointerGetAttributes(&attributes, data);
+                if (attributes.type != cudaMemoryTypeDevice) {
+                    throw std::runtime_error("Expected device memory for GPU tensor data");
+                }
+                CUDA_CHECK(cudaMemcpy(this->data, data, this->nbytes(), cudaMemcpyDeviceToDevice));
+            }
+        }
+    }
+    else {
+        this->data = (std::byte *)data;
+    }
 }
 
-custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, int device, TensorDType dtype) noexcept {
+custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, int device, TensorDType dtype) {
     size_t ndim = shape.size();
-    assert(ndim <= 5);
+    if (ndim > 5) {
+        throw std::runtime_error("Tensor supports at most 5 dimensions");
+    }
     size_t acc = 1;
     for (int i = ndim - 1; i >= 0; --i) {
         this->shape[i] = static_cast<size_t>(shape[i]);
@@ -383,24 +505,35 @@ custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_
     }
     this->dtype = dtype;
     this->ndim = static_cast<size_t>(ndim);
-    this->data = (std::byte *)data;
+    this->data = nullptr;
     this->device = device;
     this->owns_memory = owns_memory;
-    // if (device >= 0) {
-    //     // Verify that the pointer is actually a device pointer
-    //     cudaPointerAttributes attributes;
-    //     cudaError_t err = cudaPointerGetAttributes(&attributes, data);
-    //     if (attributes.type == cudaMemoryTypeHost) {
-    //         fprintf(stderr, "Error: Pointer is on host but device %d was specified\n, moving to device %d", device, device);
-    //         this->to(device);
-    //     }
-    // }
+    
+    if (owns_memory) {
+        if (device < 0) {
+            this->data = (std::byte *) malloc(this->nbytes());
+            if (data != nullptr) {
+                memcpy(this->data, data, this->nbytes());
+            }
+        }
+        else {
+            CUDA_CHECK(cudaMalloc(&this->data, this->nbytes()));
+            if (data != nullptr) {
+                CUDA_CHECK(cudaMemcpy(this->data, data, this->nbytes(), cudaMemcpyDeviceToDevice));
+            }
+        }
+    }
+    else {
+        this->data = (std::byte *)data;
+    }
 }
 
 custom::Tensor::Tensor(const std::vector<size_t> &shape, int ndim, std::byte *data,
                bool owns_memory, int device, int rank,
-               TensorDType dtype) noexcept {
-    assert(ndim <= 5);
+               TensorDType dtype) {
+    if (ndim > 5) {
+        throw std::runtime_error("Tensor supports at most 5 dimensions");
+    }
     size_t acc = 1;
     for (int i = ndim - 1; i >= 0; --i) {
         this->shape[i] = static_cast<size_t>(shape[i]);
@@ -433,23 +566,35 @@ custom::Tensor::Tensor(custom::Tensor &&other) {
 
 // operator [] should always return a new Tensor
 custom::Tensor custom::Tensor::operator[](Index index) const {
-    assert (index.ndim < ndim);
+    if (index.ndim > ndim) {
+        throw std::runtime_error("Index dimensionality exceeds tensor rank");
+    }
     std::byte * data_ptr = this->data;
+    size_t total_offset = 0;
+    
     for (int i = 0; i < index.ndim; ++i) {
+
+        if (index.index[i] < 0) {
+            index.index[i] += shape[i];
+        }
         data_ptr += index.index[i] * strides[i] * get_type_size(dtype);
+        total_offset += index.index[i] * strides[i] * get_type_size(dtype);
+
     }
-    std::vector<size_t> new_shape(ndim - index.ndim);
-    for (int i = index.ndim; i < ndim; i++) {
-        new_shape[i - index.ndim] = shape[i];
-    }
-    custom::Tensor slice (new_shape, nullptr, true, device, dtype);
-    if (device < 0) {
-        memcpy(slice.data, data_ptr, slice.nbytes());
+    if (index.ndim == ndim) {
+        std::vector<size_t> new_shape(1);
+        new_shape[0] = 1;
+        custom::Tensor slice (new_shape, data_ptr, true, device, dtype);
+        return slice;
     }
     else {
-        CUDA_CHECK(cudaMemcpy(slice.data, data_ptr, slice.nbytes(), cudaMemcpyDeviceToDevice));
+        std::vector<size_t> new_shape(ndim - index.ndim);
+        for (int i = index.ndim; i < ndim; i++) {
+            new_shape[i - index.ndim] = shape[i];
+        }
+        custom::Tensor slice (new_shape, data_ptr, true, device, dtype);
+        return slice;
     }
-    return slice;
 };
 
 
@@ -457,20 +602,25 @@ custom::Tensor &custom::Tensor::operator=(custom::Tensor &&other) {
     if (this == &other) {
         return *this;
     }
-    if (owns_memory && data) {
-        if (device < 0)
-            free(data);
-        else
-            CUDA_CHECK(cudaFree(data));
+    if (this->owns_memory && this->data) {
+        if (this->device < 0)
+            free(this->data);
+        else {
+            // printf("Current tensor name: %s \n", this->name.c_str());
+            // printf("Other tensor name: %s \n", other.name.c_str());
+            CUDA_CHECK(cudaFree(this->data));
+            // CUDA_CHECK(cudaDeviceSynchronize());
+        
+        }
     }
-    data = other.data;
-    owns_memory = other.owns_memory;
-    device = other.device;
-    ndim = other.ndim;
-    dtype = other.dtype;
-    shape = other.shape;
-    strides = other.strides;
-    name = std::move(other.name);
+    this->data = other.data;
+    this->owns_memory = other.owns_memory;
+    this->device = other.device;
+    this->ndim = other.ndim;
+    this->dtype = other.dtype;
+    this->shape = other.shape;
+    this->strides = other.strides;
+    this->name = std::move(other.name);
 
     other.data = nullptr;
     other.owns_memory = false;
@@ -480,10 +630,46 @@ custom::Tensor &custom::Tensor::operator=(custom::Tensor &&other) {
     return *this;
 }
 
+// should only be used for debugging
+bool custom::Tensor::is_finite() const {
+    std::byte* tmp_data = (std::byte*)malloc(this->nbytes());
+    if (this->device >= 0) {
+        CUDA_CHECK(cudaMemcpy(tmp_data, this->data, this->nbytes(), cudaMemcpyDeviceToHost));
+    }
+    else {
+        memcpy(tmp_data, this->data, this->nbytes());
+    }
+    if (this->dtype == TensorDType::FP32) {
+        float* float_data = reinterpret_cast<float*>(tmp_data);
+        for (int i = 0; i < this->nelem(); i++) {
+            if (__isnan(float_data[i])) {
+                return false;
+            }
+        }
+    }
+    else if (this->dtype == TensorDType::FP16) {
+        half* half_data = reinterpret_cast<half*>(tmp_data);
+        for (int i = 0; i < this->nelem(); i++) {
+            if (__isnan(half_data[i])) {
+                return false;
+            }
+        }
+    }
+    else if (this->dtype == TensorDType::BF16) {
+        __nv_bfloat16* bfloat16_data = reinterpret_cast<__nv_bfloat16*>(tmp_data);
+        for (int i = 0; i < this->nelem(); i++) {
+            if (__isnan(bfloat16_data[i])) {
+                return false;
+            }
+        }
+    }
+    free(tmp_data);
+    return true;
+}
+
 custom::Tensor::~Tensor() {
+    
     if (owns_memory) {
-        // printf("Tensor destructor for tensor with name %s\n", name.c_str());
-        // printf("Tensor shape: %s\n", shape_to_string().c_str());
         if (device < 0)
             free(this->data);
         else
@@ -493,11 +679,19 @@ custom::Tensor::~Tensor() {
 }
 
 
-custom::Tensor &custom::Tensor::operator+(custom::Tensor &other) {
+custom::Tensor custom::Tensor::operator+(custom::Tensor &other) {
     if (this->device != other.device) {
-        // TODO: implement
+        throw std::runtime_error("Cannot add tensors on different devices");
     }
-    // TODO: implement
-    return *this;
+    if (this->dtype != other.dtype) {
+        throw std::runtime_error("Cannot add tensors with different data types");
+    }
+    if (this->shape != other.shape) {
+        throw std::runtime_error("Cannot add tensors with different shapes");
+    }
+    custom::Tensor result = custom::empty_like(*this);
+    add(*this, other, result, nullptr);
+    return result;
 }
+
 }

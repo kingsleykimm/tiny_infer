@@ -3,6 +3,7 @@
 #include "kernel.h"
 #include <cmath>
 #include <cuda_runtime.h>
+#include <stdexcept>
 
 #include <cute/tensor.hpp>
 #include <cutlass/cutlass.h>
@@ -88,7 +89,10 @@ template <typename T>
 void permute(T *inp, T *out, int dim1, int dim2, size_t *strides,
              size_t *new_strides, size_t *shape, int ndim, size_t nelem,
              cudaStream_t stream) {
-  assert(shape[ndim - 1] <= 1024);
+  if (shape[ndim - 1] > 1024) {
+    throw std::runtime_error(
+        "permute requires the last dimension to be <= 1024");
+  }
   // temporary allocation of strides
   size_t *d_strides = nullptr;
   size_t *d_new_strides = nullptr;
@@ -105,7 +109,7 @@ void permute(T *inp, T *out, int dim1, int dim2, size_t *strides,
   int B2 = std::min((size_t)2, shape[dim2]); // each thread will fetch 4
   int B1 = std::min((size_t)2, shape[dim1]);
   dim3 block(shape[ndim - 1]);
-  dim3 grid(ceil(shape[dim2] / B2), ceil(shape[dim1] / B1), shape[0]);
+  dim3 grid((shape[dim2] + B2 - 1) / B2, (shape[dim1] + B1 - 1) / B1, shape[0]);
   size_t sMemsize = sizeof(T) * block.x;
   permute_kernel<T><<<grid, block, sMemsize, stream>>>(
       inp, out, dim1, dim2, d_strides, d_new_strides, d_shape, nelem, B1, B2);
@@ -118,6 +122,10 @@ void permute(T *inp, T *out, int dim1, int dim2, size_t *strides,
 
 void permute(custom::Tensor &inp, custom::Tensor &out, int dim1, int dim2,
              cudaStream_t stream) {
+  if (inp.dtype != out.dtype) {
+    throw std::runtime_error(
+        "permute requires the input and output to have the same dtype");
+  }
   size_t *strides = &(inp.strides[0]);
   size_t *shape = &(inp.shape[0]);
   if (inp.dtype == TensorDType::FP32) {

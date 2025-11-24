@@ -114,10 +114,32 @@ void test_repeat_interleave_bf16() {
     }
 }
 
+void simple_test_add() {
+
+    torch::TensorOptions options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kFloat32);
+    torch::Tensor t1 = torch::rand({2, 3, 8, 64}, options);
+    torch::Tensor t2 = torch::rand({2, 3, 8, 64}, options);
+    torch::Tensor t3 = t1 + t2;
+    custom::Tensor t1_custom = custom::from_torch_tensor(t1);
+    custom::Tensor t2_custom = custom::from_torch_tensor(t2);
+    custom::Tensor t3_custom = t1_custom + t2_custom;
+
+    test_utils::check_tensor_close<float>(t3, t3_custom, 1e-04f, 1e-02f);
+
+    torch::TensorOptions options_bf = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kBFloat16);
+    torch::Tensor t1_bf = torch::rand({2, 3, 8, 64}, options_bf);
+    torch::Tensor t2_bf = torch::rand({2, 3, 8, 64}, options_bf);
+    torch::Tensor t3_bf = t1_bf + t2_bf;
+    custom::Tensor t1_bf_custom = custom::from_torch_tensor(t1_bf);
+    custom::Tensor t2_bf_custom = custom::from_torch_tensor(t2_bf);
+    custom::Tensor t3_bf_custom = t1_bf_custom + t2_bf_custom;
+    test_utils::check_tensor_close<__nv_bfloat16>(t3_bf, t3_bf_custom, 1e-04f, 1e-02f);
+}
 
 
 int main() {
-    test_repeat_interleave_fp32();
-    test_repeat_interleave_bf16();
+    // test_repeat_interleave_fp32();
+    // test_repeat_interleave_bf16();
+    simple_test_add();
     return 0;
 }

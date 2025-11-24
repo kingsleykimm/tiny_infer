@@ -1,4 +1,3 @@
-#include "../utils/utils.h"
 #include "cute/arch/copy_sm90_tma.hpp"
 #include "cute/atom/mma_atom.hpp"
 #include "cute/config.hpp"
@@ -12,7 +11,6 @@
 #include "cutlass/detail/helper_macros.hpp"
 #include "cutlass/numeric_conversion.h"
 #include "kernel.h"
-#include <algorithm>
 #include <cute/algorithm/gemm.hpp>
 #include <cute/algorithm/tensor_algorithms.hpp>
 #include <cute/arch/cluster_sm90.hpp>
@@ -26,6 +24,7 @@
 #include <cutlass/cutlass.h>
 #include <cutlass/epilogue/thread/activation.h>
 #include <cutlass/pipeline/sm90_pipeline.hpp>
+#include <stdexcept>
 using namespace cute;
 using namespace cutlass;
 /*
@@ -314,8 +313,7 @@ __global__ inline __launch_bounds__(
   // start the copies g -> s copies here + initialize barrier
   // Use the smem layout pipe dimension as the K pipeline depth
   auto K_PIPE_MAX = size<2>(SmemLayoutA{});
-  int tiles_remaining = size<3>(tAgA);
-  int tiles_loaded = min(tiles_remaining, K_PIPE_MAX);
+  int num_tiles = size<3>(tAgA);
   int k_tile = 0;
   // if (cute::thread0()) {
   //   printf("%d,\n", tiles_remaining);
@@ -356,8 +354,7 @@ __global__ inline __launch_bounds__(
   bool signaling_thread = true;
   int dst_block_id = 0;
   if (size(cluster_layout) > 1) {
-    consumer_parts = (size<0>(cluster_layout) + size<1>(cluster_layout) - 1) *
-                     cute::ceil_div(blockDim.x, 128);
+    consumer_parts = (size<0>(cluster_layout) + size<1>(cluster_layout) - 1);
     int thread_wg_idx = threadIdx.x % 128;
     auto [signaling_thread_, dst_block_id_] =
         cutlass::detail::spread_arrivals_to_warpgroup(thread_wg_idx, warp_idx);
@@ -381,11 +378,12 @@ __global__ inline __launch_bounds__(
       ConsumerBarrier::init(&mma_barrier[pipe], consumer_parts);
     }
   }
-  if (size(cluster_layout) > 1) {
-    cluster_sync();
-  } else {
-    __syncthreads();
-  }
+  cute::cluster_sync();
+  // if (size(cluster_layout) > 1) {
+  //   cluster_sync();
+  // } else {
+  //   __syncthreads();
+  // }
   // we already partitioned the global/shared tensors across either the M or N
   // dimensions, using the cluster layout and coord now we need to create the
   // masks to indicate which CTAs on the same M or N dimension are participating
@@ -393,18 +391,20 @@ __global__ inline __launch_bounds__(
   // w
   uint16_t mcast_mask_a = 0;
   uint16_t mcast_mask_b = 0;
+  for (int n = 0; n < size<1>(cluster_layout); ++n) {
+    mcast_mask_a |= (uint16_t(1))
+                    << cluster_layout(cluster_coord_2D.x, n, Int<0>{});
+  }
+
+  for (int m = 0; m < size<0>(cluster_layout); ++m) {
+    mcast_mask_b |= (uint16_t(1))
+                    << cluster_layout(m, cluster_coord_2D.y, Int<0>{});
+  }
 
   CUTE_UNROLL
-  for (int pipe = 0; pipe < tiles_loaded; pipe++) {
+  for (int pipe = 0; pipe < K_PIPE_MAX; pipe++) {
     if (warp_idx == 0 && lane_predicate) {
-      for (int n = 0; n < size<1>(cluster_layout); ++n) {
-        mcast_mask_a |= (uint16_t(1)) << cluster_layout(bid.x, n, Int<0>{});
-      }
-
-      for (int m = 0; m < size<0>(cluster_layout); ++m) {
-        mcast_mask_b |= (uint16_t(1)) << cluster_layout(m, bid.y, Int<0>{});
-      }
-      if (k_tile < size<3>(tAgA)) {
+      if (pipe < size<3>(tAgA)) {
         // Begin this producer phase and register the first expected chunk,
         // then add remaining chunks. Using arrive_and_expect_tx avoids phase
         // glitches.
@@ -412,20 +412,19 @@ __global__ inline __launch_bounds__(
                                               kTmaTransactionBytes);
         // ProducerBarrier::expect_transaction(&tma_barrier[pipe], tx_bytes_B1);
         // ProducerBarrier::expect_transaction(&tma_barrier[pipe], tx_bytes_B2);
-        copy(tma_a.with(tma_barrier[pipe], mcast_mask_a), tAgA(_, _, _, k_tile),
+        copy(tma_a.with(tma_barrier[pipe], mcast_mask_a), tAgA(_, _, _, pipe),
              tAsA(_, _, _, pipe));
         copy(tma_b1.with(tma_barrier[pipe], mcast_mask_b),
-             tB1gB1(_, _, _, k_tile), tB1sB1(_, _, _, pipe));
+             tB1gB1(_, _, _, pipe), tB1sB1(_, _, _, pipe));
         copy(tma_b2.with(tma_barrier[pipe], mcast_mask_b),
-             tB2gB2(_, _, _, k_tile), tB2sB2(_, _, _, pipe));
+             tB2gB2(_, _, _, pipe), tB2sB2(_, _, _, pipe));
       } else {
         ProducerBarrier::arrive(&tma_barrier[pipe]);
       }
-      ++k_tile;
     }
   }
+  k_tile += K_PIPE_MAX;
   int tiles_processed = 0;
-  tiles_remaining -= tiles_loaded;
 
   auto writeState = cutlass::PipelineState<K_PIPE_MAX>{};
   auto readState = cutlass::PipelineState<K_PIPE_MAX>{};
@@ -454,7 +453,7 @@ __global__ inline __launch_bounds__(
     if (warp_idx == 0 && lane_predicate) {
       // write state
       int write_index = writeState.index();
-      if (tiles_remaining > 0) {
+      if (k_tile < num_tiles) {
         // Only CTAs that issue copies need to wait for consumers
         ConsumerBarrier::wait(&mma_barrier[write_index], writeState.phase());
 
@@ -475,7 +474,6 @@ __global__ inline __launch_bounds__(
         copy(tma_b2.with(tma_barrier[write_index], mcast_mask_b),
              tB2gB2(_, _, _, k_tile), tB2sB2(_, _, _, write_index));
         ++k_tile;
-        --tiles_remaining;
       } else {
         ProducerBarrier::arrive(&tma_barrier[write_index]);
       }
@@ -496,6 +494,9 @@ __global__ inline __launch_bounds__(
   cutlass::NumericConverter<TC, FragTypeAcc> converter;
 
   if (residual != nullptr) {
+    if (cute::thread0()) {
+      printf("Residual path\n");
+    }
     cute::Tensor mRes = make_tensor(make_gmem_ptr(residual), mC.layout());
     cute::Tensor gRes =
         local_tile(mRes, make_tile(bM, bN, _1{}),
@@ -505,8 +506,11 @@ __global__ inline __launch_bounds__(
     for (int i = 0; i < size(tCrC); ++i) {
       bool pred = get<0>(tCc_mn(i)) < M && get<1>(tCc_mn(i)) < N;
       FragTypeAcc val = mul(silu(tCrC1(i)), tCrC2(i));
-      cutlass::arch::global_store<TC, sizeof(TC)>(
-          converter.convert(val) + rRes(i), &tCgC(i), pred);
+      if (pred) {
+        TC res_val = rRes(i);
+        TC out_val = converter.convert(val) + res_val;
+        cutlass::arch::global_store<TC, sizeof(TC)>(out_val, &tCgC(i), pred);
+      }
     }
   } else {
     CUTE_UNROLL
@@ -560,7 +564,8 @@ void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
   cute::Tensor mB1 = make_tensor(make_gmem_ptr(B1), make_shape(n, k), dB1);
   cute::Tensor mB2 = make_tensor(make_gmem_ptr(B2), make_shape(n, k), dB2);
 
-  auto cluster_layout = make_layout(make_shape(2, 2, 1)); // M, N, 1
+  auto cluster_layout =
+      make_layout(make_shape(Int<2>{}, Int<2>{}, Int<1>{})); // M, N, 1
   // Copy_Atom tma_a =
   //     make_tma_atom(SM90_TMA_LOAD{}, mA, sMemA(_, _, 0), make_shape(bM,
   //     bK));
@@ -573,13 +578,13 @@ void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
   // Create TMA atom from full 3D tensor but with 2D tile shape
   // This allows batch-aware base pointer while keeping descriptor 2D
   TiledCopy tma_a = make_tma_copy(SM90_TMA_LOAD_MULTICAST{}, mA, sMemA(_, _, 0),
-                                  make_shape(bM, bK), Int<2>{});
+                                  make_shape(bM, bK), size<0>(cluster_layout));
   TiledCopy tma_b1 =
       make_tma_copy(SM90_TMA_LOAD_MULTICAST{}, mB1, sMemB1(_, _, 0),
-                    make_shape(bN, bK), Int<2>{});
+                    make_shape(bN, bK), size<1>(cluster_layout));
   TiledCopy tma_b2 =
       make_tma_copy(SM90_TMA_LOAD_MULTICAST{}, mB2, sMemB2(_, _, 0),
-                    make_shape(bN, bK), Int<2>{});
+                    make_shape(bN, bK), size<1>(cluster_layout));
 
   TiledMMA tiled_mma = make_tiled_mma(
       SM90_64x64x16_F32BF16BF16_SS<GMMA::Major::K, GMMA::Major::K>{});
@@ -588,6 +593,7 @@ void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
   dim3 blockDims(size(tiled_mma));
   dim3 clusterDims(size<0>(cluster_layout), size<1>(cluster_layout),
                    size<2>(cluster_layout));
+
   dim3 gridDims(round_up(cute::ceil_div(m, bM), clusterDims.x),
                 round_up(cute::ceil_div(n, bN), clusterDims.y),
                 round_up(b, clusterDims.z));
@@ -604,14 +610,21 @@ void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
                      Alpha, Beta>);
   CUTE_CHECK_ERROR(cudaFuncSetAttribute(
       kernel_ptr, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_size));
-  // CUTE_CHECK_ERROR(cudaFuncSetAttribute(
-  //     kernel_ptr, cudaFuncAttributeNonPortableClusterSizeAllowed, 1));
+  int cluster_size = clusterDims.x * clusterDims.y * clusterDims.z;
+
+  CUTE_CHECK_ERROR(cudaFuncSetAttribute(
+      kernel_ptr, cudaFuncAttributeNonPortableClusterSizeAllowed, 1));
+
+  CUTE_CHECK_ERROR(cudaFuncSetAttribute(
+      kernel_ptr, cudaFuncAttributeRequiredClusterWidth, 2));
+  CUTE_CHECK_ERROR(cudaFuncSetAttribute(
+      kernel_ptr, cudaFuncAttributeRequiredClusterHeight, 2));
+
   cutlass::Status status = cutlass::launch_kernel_on_cluster(
       params, kernel_ptr, p_shape, ctaA, ctaB, ctaC, A, sMemA, tma_a, B1,
       sMemB1, tma_b1, B2, sMemB2, tma_b2, C, dC, tiled_mma, alpha, beta,
       residual);
-  CUTE_CHECK_LAST();
-  // CUDA_CHECK(cudaDeviceSynchronize());
+  CUDA_CHECK(cudaGetLastError());
   if (status != cutlass::Status::kSuccess) {
     printf("Error while executing kernel in %s, %d", __FILE__, __LINE__);
   }
@@ -623,31 +636,58 @@ void swiglu(custom::Tensor &input, custom::Tensor &gate_weight,
 
   // input has shape (B, S, D_IN), but needs to be transposed to (S, D_IN, B)
   // gate_weight has shape (D_OUT, D_IN)
-  assert(input.dtype == TensorDType::BF16 &&
-         gate_weight.dtype == TensorDType::BF16 &&
-         linear_weight.dtype == TensorDType::BF16 &&
-         output.dtype == TensorDType::BF16);
-  assert(aligned_128_check(input.get_data<cute::bfloat16_t>()));
-  assert(aligned_128_check(gate_weight.get_data<cute::bfloat16_t>()));
-  assert(aligned_128_check(linear_weight.get_data<cute::bfloat16_t>()));
-  assert(aligned_128_check(output.get_data<cute::bfloat16_t>()));
+  if (!(input.dtype == TensorDType::BF16 &&
+        gate_weight.dtype == TensorDType::BF16 &&
+        linear_weight.dtype == TensorDType::BF16)) {
+    throw std::runtime_error("swiglu expects input and weights use BF16 dtype");
+  }
+  if (!aligned_128_check(input.get_data<cute::bfloat16_t>())) {
+    throw std::runtime_error("swiglu input tensor must be 16-byte aligned");
+  }
+  if (!aligned_128_check(gate_weight.get_data<cute::bfloat16_t>())) {
+    throw std::runtime_error(
+        "swiglu gate_weight tensor must be 16-byte aligned");
+  }
+  if (!aligned_128_check(linear_weight.get_data<cute::bfloat16_t>())) {
+    throw std::runtime_error(
+        "swiglu linear_weight tensor must be 16-byte aligned");
+  }
+  if (!aligned_128_check(output.get_data<cute::bfloat16_t>())) {
+    throw std::runtime_error("swiglu output tensor must be 16-byte aligned");
+  }
   int B = input.shape[0];
   int S = input.shape[1];
   int D_IN = input.shape[2];
   int D_OUT = gate_weight.shape[0];
   float alpha = 1.0f;
   float beta = 0.0f;
-
-  cute::bfloat16_t *residual_ptr = nullptr;
+  void *residual_ptr = nullptr;
   if (residual.has_value()) {
-    residual_ptr = residual->get_data<cute::bfloat16_t>();
+    if (residual->dtype == TensorDType::FP32) {
+      residual_ptr = residual->get_data<float>();
+    } else if (residual->dtype == TensorDType::BF16) {
+      residual_ptr = residual->get_data<cute::bfloat16_t>();
+    } else {
+      throw std::runtime_error(
+          "swiglu residual tensor must be FP32 or BF16 dtype");
+    }
   }
-
-  cutlass_swiglu<cute::bfloat16_t, cute::bfloat16_t, cute::bfloat16_t, float,
-                 float>(B, S, D_OUT, D_IN, input.get_data<cute::bfloat16_t>(),
-                        gate_weight.get_data<cute::bfloat16_t>(),
-                        linear_weight.get_data<cute::bfloat16_t>(),
-                        output.get_data<cute::bfloat16_t>(), alpha, beta,
-                        stream, residual_ptr);
+  if (output.dtype == TensorDType::FP32) {
+    cutlass_swiglu<cute::bfloat16_t, cute::bfloat16_t, float, float, float>(
+        B, S, D_OUT, D_IN, input.get_data<cute::bfloat16_t>(),
+        gate_weight.get_data<cute::bfloat16_t>(),
+        linear_weight.get_data<cute::bfloat16_t>(), output.get_data<float>(),
+        alpha, beta, stream, reinterpret_cast<float *>(residual_ptr));
+  } else if (output.dtype == TensorDType::BF16) {
+    cutlass_swiglu<cute::bfloat16_t, cute::bfloat16_t, cute::bfloat16_t, float,
+                   float>(B, S, D_OUT, D_IN, input.get_data<cute::bfloat16_t>(),
+                          gate_weight.get_data<cute::bfloat16_t>(),
+                          linear_weight.get_data<cute::bfloat16_t>(),
+                          output.get_data<cute::bfloat16_t>(), alpha, beta,
+                          stream,
+                          reinterpret_cast<cute::bfloat16_t *>(residual_ptr));
+  } else {
+    throw std::runtime_error("swiglu output tensor must be FP32 or BF16 dtype");
+  }
   CUDA_CHECK(cudaGetLastError());
 }

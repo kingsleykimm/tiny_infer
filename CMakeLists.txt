@@ -70,7 +70,7 @@ endif()
 set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} --threads=0 --use_fast_math -Xcompiler -fPIC")
 set(TORCH_CUDA_ARCH_LIST "9.0a")
 # set(CMAKE_CUDA_FLAGS_RELEASE "-O3")
-set(CMAKE_CUDA_FLAGS_DEBUG "-g -G")
+set(CMAKE_CUDA_FLAGS_DEBUG "-g -O3")
 
 # Precision setting (default to BF16)
 set(PRECISION "BF16" CACHE STRING "Precision mode: FP32, FP16, or BF16")

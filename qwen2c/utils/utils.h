@@ -84,6 +84,16 @@ template<> struct tDType_t<TensorDType::FP16> {using type = __half; };
 
 template<TensorDType T>
 inline typename tDType_t<T>::type from_tensordtype() {
+    if (T == TensorDType::FP32) {
+        return float();
+    }
+    else if (T == TensorDType::BF16) {
+        return __nv_bfloat16();
+    }
+    else if (T == TensorDType::FP16) {
+        return __half();
+    }
+
 }
 
 // based off llm.c implementation of Nvtx range
