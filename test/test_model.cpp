@@ -30,7 +30,6 @@ torch::Tensor torch_embedding_test(custom::Tensor & embedding_tensor, custom::Te
     printf("tensors created\n");
     torch::Tensor torch_output = torch::embedding(torch_embedding, torch_tokens);
     printf("embedding output created\n");
-
     return torch_output;
 }
 
@@ -40,11 +39,11 @@ void test_embedding() {
     // model->print();
 
 
-    std::unique_ptr<Tokenizer> tokenizer = init_tokenizer("/u/bjb3az/qwen2.c/models/Qwen2.5-0.5B-Instruct/tokenizer.json");
+    TokenizerShell tokenizer_shell = init_tokenizer("/u/bjb3az/qwen2.c/models/Qwen2.5-0.5B-Instruct/tokenizer.json");
     printf("Tokenizer initialized\n");
     std::string text = "Hello, how are you?";
     printf("Encoding text\n");
-    std::vector<int32_t> tokens = encode(tokenizer, text);
+    std::vector<int32_t> tokens = encode(tokenizer_shell.tokenizer, text);
     for (int i = 0; i < tokens.size(); i++) {
         printf("%d ", tokens[i]);
     }
@@ -60,11 +59,39 @@ void test_embedding() {
     torch::Tensor torch_output = torch_embedding_test(model->embed_tokens.weight.storage, input);
 
     test_utils::check_tensor_close<__nv_bfloat16>(torch_output, output, 1e-2, 1e-2);
-
-   
 }
 
+void test_tokenizer() {
+    TokenizerShell tokenizer_shell = init_tokenizer("/u/bjb3az/qwen2.c/models/Qwen2.5-1.5B-Instruct/tokenizer.json");
+    add_tokenizer_config(tokenizer_shell, "/u/bjb3az/qwen2.c/models/Qwen2.5-1.5B-Instruct/tokenizer_config.json");
+    std::string text = "Hello, how are you? What is the capital of Belarus, the Eastern European country?";
+    nlohmann::json json_data1 = {
+    {    {"role", "user"}, {"content", text}}
+    };
+
+    nlohmann::json json_data2 = {
+        {{"role", "assistant"}, {"content", "I am fine, thank you!"}}
+    };
+    std::vector<nlohmann::json> chats = {json_data1, json_data2};
+    printf("Chats: %s\n", chats[0].dump().c_str());
+    printf("Applying chat template\n");
+    std::vector<std::string> templated_inputs = std::get<std::vector<std::string>>(apply_chat_template(tokenizer_shell, 
+        chats, false, true));
+    for (int i = 0; i < templated_inputs.size(); i++) {
+        printf("%s\n", templated_inputs[i].c_str());
+    }
+    printf("\n");
+
+    custom::Tensor tokenized_inputs = std::get<custom::Tensor>(apply_chat_template(tokenizer_shell, 
+        chats, true, true));
+    test_utils::inspect_tensor(tokenized_inputs, 72);
+    // std::vector<std::string> decoded_inputs = decode_tensor(tokenizer_shell.tokenizer, tokenized_inputs);
+    // for (int i = 0; i < decoded_inputs.size(); i++) {
+    //     printf("%s\n", decoded_inputs[i].c_str());
+    // }
+    printf("\n");
+}
 
 int main(int argc, const char ** argv) {
-    test_embedding();
+    test_tokenizer();
 }

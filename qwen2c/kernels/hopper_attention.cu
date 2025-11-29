@@ -424,7 +424,7 @@ void kernel_attention(TQ *Query, TK *Key, TV *Value, TO *Output, float *lse,
   using TMACopyQ = SM90_TMA_LOAD_MULTICAST;
   using TMACopyK = SM90_TMA_LOAD_MULTICAST;
 
-  const auto cluster_layout = make_shape(Int<2>{}, Int<2>{}, Int<1>{});
+  const auto cluster_layout = make_shape(Int<1>{}, Int<1>{}, Int<1>{});
   TiledCopy tma_q =
       make_tma_copy(TMACopyQ{}, mQ, sMemQ(_, _, 0), make_shape(bM, bK),
                     size<0>(cluster_layout)); // tma axis is along M dimension
@@ -488,8 +488,8 @@ void cutlass_attention_bf16_fp32(custom::Tensor &Query, custom::Tensor &Key,
   if (!(Query.dtype == TensorDType::BF16 && Key.dtype == TensorDType::BF16 &&
         Value.dtype == TensorDType::BF16 && O.dtype == TensorDType::BF16 &&
         lse.dtype == TensorDType::FP32)) {
-    throw std::runtime_error(
-        "cutlass_attention_bf16_fp32 expects BF16 Q/K/V/O and FP32 lse tensors");
+    throw std::runtime_error("cutlass_attention_bf16_fp32 expects BF16 Q/K/V/O "
+                             "and FP32 lse tensors");
   }
 
   kernel_attention(

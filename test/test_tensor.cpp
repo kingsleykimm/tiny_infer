@@ -1,4 +1,5 @@
 #include "../qwen2c/utils/tensor.h"
+#include <ATen/ops/pad_sequence.h>
 #ifndef TORCH_H
 #define TORCH_H
 #include "torch/torch.h"
@@ -112,8 +113,194 @@ void test_repeat_interleave_bf16() {
             printf("%sBF16 tests failed (CUDA: %s, CPU: %s)%s\n", RED, cuda_pass ? "y" : "n", cpu_pass ? "y" : "n", RESET);
         }
     }
+
 }
 
+void test_stack_fp32() {
+    const std::vector<std::vector<size_t>> shapes = {
+        {2, 3, 4}
+    };
+
+    const std::vector<int> devices = {-1, 0};
+    int stack_size = 4;
+
+    for (auto shape : shapes) {
+        for (int device : devices) {
+            std::vector<custom::Tensor*> tensor_list;
+            std::vector<custom::Tensor> temp_tensor_list;
+            std::vector<torch::Tensor> torch_tensor_list;
+            torch::TensorOptions options;
+            std::vector<int64_t> shape_vec(shape.begin(), shape.end());
+            at::IntArrayRef at_shape(shape_vec);
+            if (device < 0) {
+                options = torch::TensorOptions().device(torch::kCPU).dtype(torch::kFloat32);
+            }
+            else {
+                options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kFloat32);
+            }
+            for (int i = 0; i < stack_size; i++) {
+                torch::Tensor t = torch::rand(at_shape, options);
+                custom::Tensor t_custom = custom::from_torch_tensor(t);
+                torch_tensor_list.push_back(t);
+                temp_tensor_list.push_back(custom::deepcopy(t_custom));
+            }
+
+            for (int i = 0; i < temp_tensor_list.size(); i++) {
+                tensor_list.push_back(&temp_tensor_list[i]);
+            }
+            custom::Tensor stacked = custom::stack(tensor_list, 3);
+            torch::Tensor stacked_torch = torch::stack(torch_tensor_list, 3);
+            test_utils::check_tensor_close<float>(stacked_torch, stacked, 1e-04f, 1e-02f);
+        }
+        
+    }
+}
+void test_stack_bf16() {
+    const std::vector<std::vector<size_t>> shapes = {
+        {2, 3, 4}
+    };
+
+    const std::vector<int> devices = {-1, 0};
+    int stack_size = 4;
+
+    for (auto shape : shapes) {
+        for (int device : devices) {
+            std::vector<custom::Tensor*> tensor_list;
+            std::vector<custom::Tensor> temp_tensor_list;
+            std::vector<torch::Tensor> torch_tensor_list;
+            torch::TensorOptions options;
+            std::vector<int64_t> shape_vec(shape.begin(), shape.end());
+            at::IntArrayRef at_shape(shape_vec);
+            if (device < 0) {
+                options = torch::TensorOptions().device(torch::kCPU).dtype(torch::kBFloat16);
+            }
+            else {
+                options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kBFloat16);
+            }
+            for (int i = 0; i < stack_size; i++) {
+                torch::Tensor t = torch::rand(at_shape, options);
+                custom::Tensor t_custom = custom::from_torch_tensor(t);
+                torch_tensor_list.push_back(t);
+                temp_tensor_list.push_back(custom::deepcopy(t_custom));
+            }
+
+            for (int i = 0; i < temp_tensor_list.size(); i++) {
+                tensor_list.push_back(&temp_tensor_list[i]);
+            }
+            custom::Tensor stacked = custom::stack(tensor_list, 3);
+            torch::Tensor stacked_torch = torch::stack(torch_tensor_list, 3);
+            test_utils::check_tensor_close<__nv_bfloat16>(stacked_torch, stacked, 1e-02f, 1e-02f);
+        }
+        
+    }
+}
+
+void test_concat_fp32() {
+    const std::vector<std::vector<size_t>> shapes = {
+        {35, 32, 158},
+        {35, 80, 158},
+        {35, 40, 158},
+    };
+
+    const std::vector<int> devices = {-1, 0};
+
+    for (int device : devices) {
+        std::vector<custom::Tensor*> tensor_list;
+        std::vector<custom::Tensor> temp_tensor_list;
+        std::vector<torch::Tensor> torch_tensor_list;
+        torch::TensorOptions options;
+        if (device < 0) {
+            options = torch::TensorOptions().device(torch::kCPU).dtype(torch::kFloat32);
+        }
+        else {
+            options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kFloat32);
+        }
+        for (auto shape : shapes) {
+            std::vector<int64_t> shape_vec(shape.begin(), shape.end());
+            at::IntArrayRef at_shape(shape_vec);
+            torch::Tensor t = torch::rand(at_shape, options);
+            custom::Tensor t_custom = custom::from_torch_tensor(t);
+            torch_tensor_list.push_back(t);
+            temp_tensor_list.push_back(custom::deepcopy(t_custom));
+        }
+        for (int i = 0; i < temp_tensor_list.size(); i++) {
+            tensor_list.push_back(&temp_tensor_list[i]);
+        }
+
+        custom::Tensor concatenated = custom::concat(tensor_list, 1);
+        torch::Tensor concatenated_torch = torch::cat(torch_tensor_list, 1);
+        test_utils::check_tensor_close<float>(concatenated_torch, concatenated, 1e-04f, 1e-02f);
+    }       
+}
+void test_concat_bf16() {
+    const std::vector<std::vector<size_t>> shapes = {
+        {35, 32, 158},
+        {35, 80, 158},
+        {35, 40, 158},
+    };
+
+    const std::vector<int> devices = {-1, 0};
+
+    for (int device : devices) {
+        std::vector<custom::Tensor*> tensor_list;
+        std::vector<torch::Tensor> torch_tensor_list;
+        std::vector<custom::Tensor> temp_tensor_list;
+        torch::TensorOptions options;
+        if (device < 0) {
+            options = torch::TensorOptions().device(torch::kCPU).dtype(torch::kBFloat16);
+        }
+        else {
+            options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kBFloat16);
+        }
+        for (auto shape : shapes) {
+            std::vector<int64_t> shape_vec(shape.begin(), shape.end());
+            at::IntArrayRef at_shape(shape_vec);
+            torch::Tensor t = torch::rand(at_shape, options);
+            custom::Tensor t_custom = custom::from_torch_tensor(t);
+            torch_tensor_list.push_back(t);
+            temp_tensor_list.push_back(custom::deepcopy(t_custom));
+        }
+        for (int i = 0; i < temp_tensor_list.size(); i++) {
+            tensor_list.push_back(&temp_tensor_list[i]);
+        }
+
+        custom::Tensor concatenated = custom::concat(tensor_list, 1);
+        torch::Tensor concatenated_torch = torch::cat(torch_tensor_list, 1);
+        test_utils::check_tensor_close<__nv_bfloat16>(concatenated_torch, concatenated, 1e-04f, 1e-02f);
+    }       
+}
+
+void test_pad_sequence() {
+
+    std::vector<size_t> shapes = {
+        42, 32, 50, 810, 98
+    };
+    const std::vector<int> devices = {-1, 0};
+    for (int device : devices) {
+        std::vector<custom::Tensor*> tensor_list;
+        std::vector<custom::Tensor> temp_tensor_list;
+        std::vector<torch::Tensor> torch_tensor_list;
+        torch::TensorOptions options;
+        if (device < 0) {
+            options = torch::TensorOptions().device(torch::kCPU).dtype(torch::kInt32);
+        }
+        else {
+            options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kInt32);
+        }
+        for (auto shape : shapes) {
+            torch::Tensor t = torch::arange(shape, options);
+            custom::Tensor t_custom = custom::from_torch_tensor(t);
+            torch_tensor_list.push_back(t);
+            temp_tensor_list.push_back(custom::deepcopy(t_custom));
+        }
+        for (int i = 0; i < temp_tensor_list.size(); i++) {
+            tensor_list.push_back(&temp_tensor_list[i]);
+        }
+        custom::Tensor padded = custom::pad_sequence<int32_t>(tensor_list, true, int32_t(0), "right");
+        torch::Tensor padded_torch = torch::pad_sequence(torch_tensor_list, true, int32_t(0), "right");
+        test_utils::check_tensor_close<int32_t>(padded_torch, padded, 0.0f, 0.0f);
+    }
+}
 void simple_test_add() {
 
     torch::TensorOptions options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kFloat32);
@@ -140,6 +327,7 @@ void simple_test_add() {
 int main() {
     // test_repeat_interleave_fp32();
     // test_repeat_interleave_bf16();
-    simple_test_add();
+
+    test_pad_sequence();
     return 0;
 }

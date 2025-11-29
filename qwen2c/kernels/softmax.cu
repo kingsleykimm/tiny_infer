@@ -1,4 +1,5 @@
 #include "kernel.h"
+#include <climits>
 #include <cuda_runtime.h>
 #include <cuda_runtime_api.h>
 #include <cute/tensor.hpp>
@@ -8,8 +9,37 @@
 using namespace cute;
 using namespace cutlass;
 
+#define MAX_K 32
+
 // this is the for (B, N, C) with larger C - cast this last softmax to float for
 // precision
+
+inline __device__ uint32_t float_radix_key(float x) {
+  // from GPT - this sets up a one to one mapping between uint32_t and float
+  // that we map to in order to carry out a radix select / sort
+  uint32_t as_uint = __float_as_uint(x);
+
+  // to preserve order, if the sign bit is on, we invert all bits, else invert
+  // sign bit when positive number
+  uint32_t mask = (0x80000000 & as_uint) ? 0xffffffff : 0x80000000;
+  return as_uint ^ mask;
+}
+
+inline __device__ float reverse_radix_key(uint32_t x) {
+  // so if the number was negative, then its sign bit is 0, and we need to flip
+  // all bits again if the number was positive, it's sign bit is 1, and we just
+  // need to flip its sign bit
+  uint32_t mask = (0x80000000 & x) ? 0x80000000 : 0xffffffff;
+  uint32_t reversed = x ^ mask;
+  return __uint_as_float(reversed);
+}
+
+__device__ int swap(int x, int mask, int dir) {
+  // get correspondin element to x in butterfly diagram
+  int y = __shfl_xor_sync(0xffffffff, x, mask);
+  // return smaller or larger value based on direction of swap
+  return x < y == dir ? y : x;
+}
 
 template <typename T>
 __global__ void greedy_decode_kernel(T *input, uint32_t *output, int C,
@@ -72,16 +102,38 @@ __global__ void greedy_decode_kernel(T *input, uint32_t *output, int C,
 }
 
 template <typename T>
-__global__ void softmax_argmax_kernel(T *input, float *output, int C,
-                                      int total_batch_size,
-                                      float temperature = 1.0f) {
+inline __device__ T *register_smem_pointer(char *sMem, size_t nelem,
+                                           size_t &offset) {
+  T *new_pointer = reinterpret_cast<T *>(sMem + offset);
+  offset += nelem * sizeof(T);
+  return new_pointer;
+}
+
+template <typename T>
+__global__ void
+softmax_argmax_kernel(T *input, float *output, int C, int total_batch_size,
+                      float temperature = 1.0f, int top_k = 0,
+                      float top_p = 0.0f, bool store_probs = false) {
   using compute_T = compute_t_t<T>;
-  extern __shared__ float sMem[];
-  float *rowSums = sMem;
-  float *rowMaxes = sMem + blockDim.x / 32;
+  extern __shared__ char sharedMemory[];
+  size_t offset = 0;
+  float *rowSums =
+      register_smem_pointer<float>(sharedMemory, blockDim.x / 32, offset);
+  float *rowMaxes =
+      register_smem_pointer<float>(sharedMemory, blockDim.x / 32, offset);
+
+  uint32_t *radix_vals =
+      register_smem_pointer<uint32_t>(sharedMemory, top_k * blockDim.x, offset);
+  int *counts = register_smem_pointer<int>(sharedMemory, 16, offset);
+  float *top_k_threshold =
+      register_smem_pointer<float>(sharedMemory, 1, offset);
+  float *top_p_threshold =
+      register_smem_pointer<float>(sharedMemory, 1, offset);
   if (threadIdx.x < blockDim.x / 32) {
     rowSums[threadIdx.x] = 0;
     rowMaxes[threadIdx.x] = -INFINITY;
+    top_k_threshold[0] = -INFINITY;
+    top_p_threshold[0] = -INFINITY;
   }
   __syncthreads();
   int tid = threadIdx.x;
@@ -93,8 +145,145 @@ __global__ void softmax_argmax_kernel(T *input, float *output, int C,
   if (start < total_batch_size) {
     input += C * start;
     output += (C * start);
+    tid = threadIdx.x;
+    // post warp reductions, every thread now contains the sequence wise max
+    // if top k, we perform heap-wise reductions and
+
+    if (top_k > 0) {
+      // perform heap-wise reductions and keep track of the top k values
+      float vals[MAX_K];
+      float inds[MAX_K];
+#pragma unroll
+      for (int r_ind = 0; r_ind < top_k; r_ind++) {
+        vals[r_ind] = -INFINITY;
+        inds[r_ind] = -1;
+      }
+      tid = threadIdx.x;
+      while (tid < C) {
+        float v = input[tid];
+        int min_pos = 0;
+        float min_val = vals[min_pos];
+#pragma unroll
+        for (int k = 0; k < top_k; k++) {
+          if (vals[k] < min_val) {
+            min_val = vals[k];
+            min_pos = k;
+          }
+        }
+
+        if (v > min_val) {
+          vals[min_pos] = v;
+        }
+        tid += blockDim.x;
+      }
+      int casted_keys[MAX_K];
+#pragma unroll
+      for (int k = 0; k < top_k; k++) {
+        casted_keys[k] = float_radix_key(vals[k]);
+      }
+      int smem_offset = threadIdx.x * top_k;
+#pragma unroll
+      for (int k = 0; k < top_k; k++) {
+        radix_vals[smem_offset + k] = UINT32_MAX - casted_keys[k];
+      }
+
+      // radix select
+      constexpr int R = 4;
+      constexpr int iters = 32 / R;
+      int cur_arr_size =
+          blockDim.x * top_k; // starting array size, will decrease
+      int *radix_state = register_smem_pointer<int>(sharedMemory, 3, offset);
+      offset += sizeof(int) * 3;
+      int cur_k = top_k;
+#pragma unroll
+      for (int iter = 0; iter < iters && cur_arr_size > 0; iter++) {
+        // each thread placed in top_k elements into the shared memory arr, so
+        // we're going to first get the values
+        if (cur_arr_size < 32) {
+          /**
+           * Warp Bitoic Sort
+           *
+           * This uses warp shuffle to sort integers in a warp with bitonic sort
+           *
+           * Author: Andrew Boessen
+           */
+          // perform warp shuffle sort to get the kth smallest
+          // use bitonic sort - the first phase is to build bitonic sequences,
+          // which is a sequence that first monotnically increases then
+          // decreases we first iteratively break down the array to the simplest
+          // two-element bitonic sequence, then iteratively merge bitonic
+          // sequences into sorted sequnces
+          if (warpIdx == 0) {
+
+            int lane_id = threadIdx.x &
+                          0x1f; // cheaper than % 32, since 11111 just extracts
+            uint32_t x = radix_vals[inWarpIdx];
+            for (int i = 0; (1 << i) <= warpSize; i++) {
+              for (int j = 0; j <= i; j++) {
+                // distance between caller and source lanes
+                int mask = 1 << (i - j);
+                // direction to swap caller and source lanes
+                int dir;
+                // only alternate direction when forming bitonic sequence
+                if (1 << i == warpSize) {
+                  dir = (inWarpIdx >> (i - j)) & 1;
+                } else {
+                  dir = (inWarpIdx >> (i + 1)) & 1 ^ (inWarpIdx >> (i - j)) & 1;
+                }
+                x = swap(x, mask, dir);
+              }
+            }
+            // the kth element is inside here at cur_k
+            if (inWarpIdx == 0) {
+              uint32_t kth_int = UINT32_MAX - radix_vals[cur_k];
+              top_k_threshold[0] = reverse_radix_key(kth_int);
+            }
+            cur_arr_size = 0;
+          }
+        } else {
+          uint32_t mask = 0xffff << (iters - iter - 1);
+          for (int idx = threadIdx.x; idx < cur_arr_size; idx += blockDim.x) {
+            int key = (radix_vals[idx] & mask) >> (iters - iter - 1);
+            atomicAdd(&counts[key], 1);
+          }
+          // now we need to find the current counts
+          // sum is radix_state[0], bucket is radix_state[1]
+          radix_state[0] = 0;
+          radix_state[1] = -1;
+          if (threadIdx.x == 0) {
+            for (int count = 0; count < 16; count++) {
+              radix_state[0] += counts[count];
+              if (radix_state[0] >= cur_k) {
+                radix_state[1] = count;
+                radix_state[0] -= counts[count]; // we need this later
+                break;
+              }
+            }
+            radix_state[2] = 0;
+            // then collect all the values inside this bucket
+          }
+          __syncthreads();
+          for (int idx = threadIdx.x; idx < cur_arr_size; idx += blockDim.x) {
+            uint32_t radix_val = radix_vals[idx];
+            int key = (radix_val & mask) >> (iters - iter - 1);
+            if (key == radix_state[1]) {
+              // feed into new arr
+              int new_arr_idx = atomicAdd(&radix_state[2], 1);
+              radix_vals[new_arr_idx] = radix_val;
+            }
+          }
+          int cur_arr_size = counts[radix_state[1]];
+          cur_k -= radix_state[0];
+        }
+        __syncthreads();
+      }
+    }
     while (tid < C) {
-      threadMax = fmaxf(threadMax, to_compute<T>(input[tid]));
+      float logit = input[tid];
+      if (logit >= top_k_threshold[0]) // top-p + top-k
+        threadMax = fmaxf(threadMax, to_compute<T>(input[tid]));
+      else
+        input[tid] = -INFINITY;
       tid += blockDim.x;
     }
     for (int offset = 1; offset < 32; offset *= 2) {
@@ -153,8 +342,18 @@ __global__ void softmax_argmax_kernel(T *input, float *output, int C,
     while (tid < C) {
       output[tid] =
           expf((to_compute<T>(input[tid]) - rowMax) / temperature) / rowSum;
+      if (top_k > 0) {
+        if (output[tid] > 0) {
+        }
+      }
       tid += blockDim.x;
     }
+    // now softmax is done, we need to perform top-p (nucleus sampling) by
+    // sorting nonzero probabilities descending and then writing a CDF scan +
+    // sampling kernel. Luckliy MAX_K is bounded by 32, so we can find perform
+    // sorting + scan reductions inside a single warp. another thing we could do
+    // is set up a second kernel here that performs each top_p + sampling as a
+    // warp reduction.
   }
 }
 
@@ -298,9 +497,10 @@ void softmax(T *A, int dim, int ndim, const size_t *shape,
 
 template <typename T>
 void vocab_softmax(T *input, float *output, int C, int total_batch_size,
-                   float temperature = 1.0f, cudaStream_t stream = nullptr) {
+                   float temperature = 1.0f, int top_k = 0,
+                   cudaStream_t stream = nullptr) {
 
-  dim3 block(1024);
+  dim3 block(512);
   dim3 grid(total_batch_size);
   using compute_T = compute_t_t<T>;
   int sMemSize = sizeof(float) * (1024 / 32) * 2;
@@ -350,7 +550,7 @@ void softmax(custom::Tensor &inp, int dim, cudaStream_t stream) {
 }
 
 void vocab_softmax(custom::Tensor &inp, custom::Tensor &out, float temperature,
-                   bool greedy, cudaStream_t stream) {
+                   bool greedy, int top_k, cudaStream_t stream) {
   if (inp.device <= -1 || out.device <= -1) {
     throw std::runtime_error("vocab_softmax expects tensors on device memory");
   }
@@ -370,7 +570,7 @@ void vocab_softmax(custom::Tensor &inp, custom::Tensor &out, float temperature,
                     total_batch_size, stream);
     } else {
       vocab_softmax<float>(inp.get_data<float>(), out.get_data<float>(), C,
-                           total_batch_size, temperature, stream);
+                           total_batch_size, temperature, top_k, stream);
     }
   } else if (inp.dtype == TensorDType::BF16) {
     if (greedy) {
@@ -383,11 +583,10 @@ void vocab_softmax(custom::Tensor &inp, custom::Tensor &out, float temperature,
     } else {
       vocab_softmax<__nv_bfloat16>(inp.get_data<__nv_bfloat16>(),
                                    out.get_data<float>(), C, total_batch_size,
-                                   temperature, stream);
+                                   temperature, top_k, stream);
     }
   } else {
     throw std::runtime_error(
         "vocab_softmax only supports FP32 or BF16 input tensors");
   }
-  CUDA_CHECK(cudaDeviceSynchronize());
 }

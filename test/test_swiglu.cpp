@@ -35,25 +35,26 @@ TestResult run_swiglu_case(const std::vector<int64_t>& shape, const std::vector<
     torch::Tensor linear_output = torch::linear(s, linear);
     torch::Tensor gate_activation = torch::nn::functional::silu(gate_output);
     torch::Tensor expected = linear_output * gate_activation;
-    if (std::is_same<TorchScalar, c10::BFloat16>::value) {
-        expected = expected.to(torch::kBFloat16);
-    }
+    // if (std::is_same<TorchScalar, c10::BFloat16>::value) {
+    //     expected = expected.to(torch::kBFloat16);
+    // }
+    expected = expected.to(torch::kFloat32);
     // Now strides are (N, 1, M*N) which matches your dC = {1, m, m*n} after accounting for (M,N,B) indexing
 
 
     custom::Tensor s_t = custom::from_torch_tensor(s);
     custom::Tensor g_t = custom::from_torch_tensor(gate);
-    custom::Tensor o_t = custom::empty(out_shape, tensor_dtype, 0);
+    custom::Tensor o_t = custom::empty(out_shape, TensorDType::FP32, 0);
     custom::Tensor weight = custom::from_torch_tensor(linear);
     // std::optional<custom::Tensor> residual = custom::ones(out_shape, TensorDType::FP32, o_t.device);
     std::optional<custom::Tensor> residual = std::nullopt;
     swiglu(s_t, g_t, weight, o_t, residual, NULL);
     const double atol = (torch_dtype == torch::kFloat32) ? 1e-4 : 1e-2;
     const double rtol = (torch_dtype == torch::kFloat32) ? 1e-4 : 1e-2;
-    test_utils::inspect_tensor(expected, 16);
-    test_utils::inspect_tensor(o_t, 16);
+    test_utils::inspect_tensor(expected, 4700, 4710);
+    test_utils::inspect_tensor(o_t, 4700, 4710);
     
-    bool pass = test_utils::check_tensor_close<__nv_bfloat16>(expected, o_t, atol, rtol);
+    bool pass = test_utils::check_tensor_close<float>(expected, o_t, atol, rtol);
     return {pass};
 }
 
@@ -85,11 +86,11 @@ void test_swiglu_fp32() {
 void test_swiglu_bf16() {
     const std::vector<std::vector<int64_t>> shapes = {
         // {8, 64, 1024},  {4, 4, 256}, {2, 2, 32}
-        {1, 20, 896}, {2, 7, 896}, {1, 3, 896}
+        {1, 256, 1536}, {2, 7, 896}, {1, 68, 1536}
     };
     const std::vector<std::vector<int64_t>> weight_shapes = { // from now on, should store all matrices in (N, K ) shape)
         // {512, 1024}, {64, 256}, {3, 32}
-        {4864, 896}, {4864, 896}, {4864, 896}    
+        {8960, 1536}, {4864, 896}, {8960, 1536}    
     };
     bool all_pass = true;
     for (size_t i = 0; i < shapes.size(); ++i) {

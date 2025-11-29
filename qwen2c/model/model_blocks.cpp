@@ -69,7 +69,7 @@ custom::Tensor Linear::forward(custom::Tensor & input,cublasLtContext* handle,
         }
     }
     CUDA_CHECK(cudaGetLastError());   
-    return std::move(output_tensor);
+    return output_tensor;
 }
 
 custom::Tensor Linear::forward(custom::Tensor & input, std::optional<custom::Tensor>& residual, 
@@ -145,6 +145,7 @@ custom::Tensor RMSNorm::forward(custom::Tensor & input, std::optional<custom::Te
     // pass in a deepcopy to RMSNorm because we almost always use a residual as well, and we mutate in-place so we want to make a deepcopy
     // printf("rms norm eps %f\n", eps);
     rmsnorm(casted_input, dim, stream, residual, affines, is_prenorm, eps); 
+    CUDA_CHECK(cudaDeviceSynchronize());
     // if (!casted_input.is_finite()) {
     //     printf("casted input is not finite\n");
     // }
@@ -152,7 +153,7 @@ custom::Tensor RMSNorm::forward(custom::Tensor & input, std::optional<custom::Te
     // casted_input.name = this->name + "_rmsnorm_output";
     casted_input.name = this->name + "_rmsnorm_output";
     // note here - what if we make RMSNorm always return a fp32 tensor and then handle casting separately? could work
-    return std::move(casted_input);
+    return casted_input;
 }
 
 custom::Tensor MLP::forward(custom::Tensor & input, std::optional<custom::Tensor>& residual, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, cudaStream_t stream) {
@@ -214,35 +215,26 @@ custom::Tensor Attention::forward(custom::Tensor & input, size_t head_dim, float
     RoPE(q_permute, rope_theta, stream);
     RoPE(k_permute, rope_theta, stream);
     // attention kernel call
-    // if (!q_permute.is_finite()) {
-    //     printf("q rope is not finite\n");
-    // }
-    // if (!k_permute.is_finite()) {
-    //     printf("k rope is not finite\n");
-    // }
     custom::Tensor q_permute_bf16 = custom::empty_like(q_permute, TensorDType::BF16);
     custom::Tensor k_permute_bf16 = custom::empty_like(k_permute, TensorDType::BF16);
     cast(q_permute, q_permute_bf16, stream);
     cast(k_permute, k_permute_bf16, stream);
     cutlass_attention_bf16_fp32(q_permute_bf16, k_permute_bf16, v_permute, output_permute, lse, stream);
-    // if (!output_permute.is_finite()) {
-    //     printf("attention output is not finite\n");
-    // }
+    if (!output_permute.is_finite()) {
+        printf("attention output is not finite\n");
+    }
     custom::Tensor output = custom::empty({batch_size, seq_len, num_q_heads, head_dim}, output_permute.dtype, q.device);
     output.name = this->name + "_attention_output";
     permute(output_permute, output, 1, 2, stream);
     // return output;
     // // output multiply
     output.reshape({batch_size, seq_len, num_q_heads * head_dim});
-    // if (!output.is_finite()) {
-    //     printf("output is not finite\n");
-    // }
+    if (!output.is_finite()) {
+        printf("output is not finite\n");
+    }
     output = this->o_proj.forward(output, handle, workspace, workspace_size, stream, false);
     // // layer norm apply
-    // if (!output.is_finite()) {
-    //     printf("output proj is not finite\n");
-    // }
-
+    
     // custom::Tensor output = attention_forward(input, this->input_layernorm.weight.storage, 
     //     this->q_proj.weight.storage, this->q_proj.bias->storage, 
     //     this->k_proj.weight.storage, this->k_proj.bias->storage, this->v_proj.weight.storage, this->v_proj.bias->storage, this->o_proj.weight.storage);
@@ -253,18 +245,26 @@ custom::Tensor Attention::forward(custom::Tensor & input, size_t head_dim, float
     std::optional<custom::Tensor> post_mlp_residual = std::make_optional(custom::deepcopy(output));
     // std::optional<custom::Tensor> post_mlp_residual = std::nullopt;
     // custom::Tensor post_mlp_residual = output + residual_casted;
+    
+    if (!output.is_finite()) {
+        printf("output proj is not finite\n");
+    }
     output = this->post_attention_norm.forward(output, null_residual, false, input.ndim - 1, this->post_attention_norm.eps, stream);
-    
+    if (!output.is_finite()) {
+        printf("post attention norm is not finite \n");
+    }
     custom::Tensor output_bf16 = output.to(TensorDType::BF16);
-    
+    // // if (!output_bf16.is_finite()) {
+    // //     printf("output bf16 is not finite\n");
+    // // }
     output = this->mlp_gate.forward(output_bf16, null_residual, handle, workspace, workspace_size, stream);
-    post_mlp_residual = post_mlp_residual->to(output.dtype);
-    output = output + post_mlp_residual.value();
+    // // if (!output.is_finite()) {
+    // //     printf("mlp gate is not finite\n");
+    // // }
+    custom::Tensor post_mlp_residual_casted = post_mlp_residual->to(output.dtype);
+    output = output + post_mlp_residual_casted;
     // output = swiglu_forward(output_bf16, post_mlp_residual, this->mlp_gate.gate_proj.weight.storage, 
     //     this->mlp_gate.up_proj.weight.storage, this->mlp_gate.down_proj.weight.storage);
-    // if (!output.is_finite()) {
-    //     printf("mlp gate is not finite\n");
-    // }
     return std::move(output); // always in bf16, from swiglu
 }
 

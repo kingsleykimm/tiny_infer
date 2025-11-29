@@ -69,6 +69,7 @@ namespace custom {
   struct Tensor {
     TensorDType dtype;
     std::string name;
+    // TODO: should need to be dynamic / custom container that guards against >= ndim indices
     std::array<size_t, 5> shape = {0};
     std::array<size_t, 5> strides = {0};
     std::byte *data = nullptr;
@@ -169,6 +170,40 @@ namespace custom {
     Tensor to(int device);
     Tensor to(TensorDType dtype);
 
+    inline auto item() {
+      if (this->nelem() != 1) {
+          throw std::runtime_error("item() should only be called with 1-element tensors");
+      }
+      std::variant<float, int32_t, int64_t, __half, __nv_bfloat16> item;
+  
+      std::byte* tmp_buf = (std::byte*) malloc(this->nbytes());
+      if (this->device >= 0) {
+          CUDA_CHECK(cudaMemcpy(tmp_buf, this->data, this->nbytes(), cudaMemcpyDeviceToHost));
+      }
+      else {
+          memcpy(tmp_buf, this->data, this->nbytes());
+      }
+      printf("dtype: %s\n", type_to_string(this->dtype).c_str());
+      switch (this->dtype) {
+        
+          case TensorDType::FP32: 
+              item = reinterpret_cast<float *> (tmp_buf)[0];
+          case TensorDType::FP16:
+              item = reinterpret_cast<__half *> (tmp_buf)[0];
+          case TensorDType::BF16:
+              item = reinterpret_cast<__nv_bfloat16 *> (tmp_buf)[0];
+          case TensorDType::INT32:
+              item = reinterpret_cast<int32_t *> (tmp_buf)[0];
+          case TensorDType::INT64:
+              item = reinterpret_cast<int64_t *> (tmp_buf)[0];
+          default:
+              free(tmp_buf);
+              throw std::runtime_error("Invalid data type");
+      }
+      free(tmp_buf);
+      return item;
+  
+  }
     void reshape(const std::vector<size_t> new_shape);
     
     template <typename T> T *get_data() {
@@ -203,19 +238,147 @@ namespace custom {
   
   // some nice tensor util functions
   Tensor empty(const std::vector<size_t> & shape, TensorDType dtype, int device);
+
   Tensor empty_like(const Tensor& self, std::optional<TensorDType> dtype = std::nullopt);
+
   Tensor zeros(const std::vector<size_t> & shape, TensorDType dtype, int device);
+
   Tensor zeros_like(const Tensor& self, std::optional<TensorDType> dtype = std::nullopt);
+
   Tensor ones(const std::vector<size_t> &shape, TensorDType dtype, int device);
+
   Tensor ones_like(const Tensor& self, std::optional<TensorDType> dtype = std::nullopt);
+
   Tensor view(const Tensor& self, const std::vector<size_t> new_shape);
+
   Tensor repeat_interleave (Tensor& self, int dim, size_t num_repeats);
+
   Tensor deepcopy(Tensor& self);
+
   Tensor shallow_copy(Tensor& self);
+
   Tensor from_torch_tensor(torch::Tensor tensor);
+
   Tensor concat(std::vector<custom::Tensor*> tensors, int dim);
+
+  custom::Tensor stack(std::vector<custom::Tensor*> tensors, int dim);
+
   Tensor squeeze(custom::Tensor other);
   void broadcast_to(custom::Tensor& self, const custom::Tensor& reference);
+
+  template<typename T>
+  custom::Tensor full(const std::vector<size_t> & shape, T fill_value, int device) {
+      // dtype should be inferred from T
+      TensorDType dtype;
+      if constexpr(std::is_same_v<T, float>) dtype = TensorDType::FP32;
+      else if constexpr(std::is_same_v<T, __half>) dtype = TensorDType::FP16;
+      else if constexpr(std::is_same_v<T, __nv_bfloat16>) dtype = TensorDType::BF16;
+      else if constexpr (std::is_same_v<T, int32_t>) dtype = TensorDType::INT32;
+      else if constexpr (std::is_same_v<T, int64_t>) dtype = TensorDType::INT64;
+      else {
+          throw std::runtime_error("Unsupported type for full (for now, only float, __half, __nv_bfloat16, int32_t, and int64_t are supported)");
+      }
+      custom::Tensor full(shape, dtype, device);
+      full.owns_memory = true;
+      size_t t_size = get_type_size(dtype);
+      void * tmp  = malloc(t_size * full.nelem());
+      switch (dtype) {
+          case TensorDType::FP32:
+              std::fill_n((float *) tmp, full.nelem(), fill_value);    
+              break;    
+          case TensorDType::FP16:
+              std::fill_n((__half *) tmp, full.nelem(), fill_value);
+              break;
+          case TensorDType::BF16:
+                  std::fill_n((__nv_bfloat16 *) tmp, full.nelem(), fill_value);
+              break;
+          case TensorDType::INT32:
+              std::fill_n((int32_t *) tmp, full.nelem(), fill_value);
+              break;
+          case TensorDType::INT64:
+              std::fill_n((int64_t *) tmp, full.nelem(), fill_value);
+              break;
+          default:
+              throw std::runtime_error("Unsupported type for full (for now, only float, __half, __nv_bfloat16, int32_t, and int64_t are supported)");
+      }
+      if (device < 0) {
+          full.data = (std::byte *) tmp;
+      }
+      else {
+          CUDA_CHECK(cudaMalloc(&full.data, full.nbytes()));
+          CUDA_CHECK(cudaMemcpy(full.data, tmp, full.nbytes(), cudaMemcpyHostToDevice));
+          free(tmp);
+      }
+      return std::move(full);
+  }
+  
+  template<typename T>
+  custom::Tensor full_like(const Tensor& self, T fill_value) {
+      return std::move(custom::full<T>({self.shape.begin(), self.shape.begin() + self.ndim}, fill_value, self.device));
+  }
+  /**
+   * @brief Custom implementation of torch.nn.utils.rnn.pad_sequence
+   * 
+   * Pads a list of variable length tensors with the specified padding value.
+   * Each tensor in sequences is expected to have size L x *, where L is the 
+   * length of the sequence and * represents any number of trailing dimensions.
+   * 
+   * @param sequences Vector of tensors to be padded
+   * @param batch_first If true, output will be in (batch, seq_len, *) format,
+   *                    otherwise (seq_len, batch, *) format (default: false)
+   * @param padding_value Scalar value used for padding (default: 0.0)
+   * @param padding_side Side to add padding: "right" or "left" (default: "right")
+   * @return Tensor Padded tensor containing all sequences
+   * c
+   * @see https://pytorch.org/docs/stable/generated/torch.nn.utils.rnn.pad_sequence.html
+   */
+   template <typename T>
+Tensor pad_sequence(std::vector<custom::Tensor*> sequences, bool batch_first, T padding_value, std::string padding_side) {
+    size_t max_length = 0;
+    TensorDType dtype = sequences[0]->dtype;
+    int common_device = sequences[0]->device;
+    for (int i = 0; i < sequences.size(); i++) {
+      max_length = std::max(max_length, sequences[i]->shape[0]);
+      if (sequences[i]->ndim > 1) {
+        throw std::runtime_error("pad_sequence only supports 1D tensors for now");
+      }
+      if (sequences[i]->dtype != dtype) {
+          printf("Tensor %d dtype %d and dtype %d are not the same \n", i, sequences[i]->dtype, dtype);
+            throw std::runtime_error("All tensors must have the same dtype");
+        }
+        if (sequences[i]->device != common_device) {
+          throw std::runtime_error("All tensors must have the same device");
+        }
+    }
+    for (int i = 0; i < sequences.size(); i++) {
+        size_t remaining_length = max_length - sequences[i]->shape[0];
+        if (remaining_length > 0) {
+            custom::Tensor padding = custom::full<T>({remaining_length}, padding_value, common_device);
+            std::vector<custom::Tensor*> concat_list = {sequences[i], &padding};  
+            if (padding_side == "right") {
+                *sequences[i] = custom::concat(concat_list, 0);
+            }
+            else if (padding_side == "left") {
+                *sequences[i] = custom::concat(concat_list, 0);
+            }
+            else {
+                throw std::runtime_error("Invalid padding side");
+            }
+        }
+        else {
+            continue;
+        }
+    }
+
+    if (batch_first) {
+        return custom::stack(sequences, 0);
+    }
+    else {
+        return custom::stack(sequences, -1);
+    }
+
+
+}
 
 
   // design a tensor container with mappings from weight to

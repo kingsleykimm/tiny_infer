@@ -66,8 +66,26 @@ endif()
 # set(CMAKE_CXX_FLAGS_RELEASE "-Ofast -march=native")
 # set(CMAKE_CXX_FLAGS_DEBUG "-g -O0")
 
+# Reduce template error verbosity (GCC/Clang)
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ftemplate-backtrace-limit=5 -fexceptions")
+
+# Use the correct GCC runtime library path (needed for __cxa_call_terminate symbol)
+# Get the GCC installation directory from the compiler
+execute_process(
+    COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=libstdc++.so
+    OUTPUT_VARIABLE GCC_LIBSTDCXX_PATH
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+)
+get_filename_component(GCC_LIB_DIR ${GCC_LIBSTDCXX_PATH} DIRECTORY)
+message(STATUS "GCC library directory: ${GCC_LIB_DIR}")
+
+# Add rpath and link directory for GCC's libstdc++
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -L${GCC_LIB_DIR} -Wl,-rpath,${GCC_LIB_DIR}")
+link_directories(${GCC_LIB_DIR})
+
 # CUDA flags
-set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} --threads=0 --use_fast_math -Xcompiler -fPIC")
+set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} --threads=0 --use_fast_math -Xcompiler -fPIC -Xcompiler -fexceptions")
+set(CMAKE_CUDA_HOST_LINK_LAUNCHER "${CMAKE_CXX_COMPILER}")
 set(TORCH_CUDA_ARCH_LIST "9.0a")
 # set(CMAKE_CUDA_FLAGS_RELEASE "-O3")
 set(CMAKE_CUDA_FLAGS_DEBUG "-g -O3")
@@ -300,14 +318,20 @@ file(GLOB_RECURSE QWEN2C_SOURCES qwen2c/*.cu qwen2c/*.cpp)
 # Qwen2c library sources
 set(QWEN2C_SOURCES ${QWEN2C_SOURCES})
 
-find_package(nlohmann_json CONFIG QUIET)
-if(NOT nlohmann_json_FOUND)
-    FetchContent_Declare(
-        nlohmann_json
-        GIT_REPOSITORY https://github.com/nlohmann/json.git
-        GIT_TAG v3.11.3
-    )
-    FetchContent_MakeAvailable(nlohmann_json)
+# minja - lightweight Jinja2 template engine for HuggingFace chat templates
+# (minja brings nlohmann_json as a dependency)
+# Disable minja tests and examples to avoid __cxa_call_terminate linker errors
+set(MINJA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(MINJA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    minja
+    GIT_REPOSITORY https://github.com/google/minja.git
+    GIT_TAG main
+)
+FetchContent_GetProperties(minja)
+if(NOT minja_POPULATED)
+    FetchContent_Populate(minja)
+    add_subdirectory(${minja_SOURCE_DIR} ${minja_BINARY_DIR} EXCLUDE_FROM_ALL)
 endif()
 
 # Create object library for qwen2c sources
@@ -315,7 +339,9 @@ add_library(qwen2c STATIC ${QWEN2C_SOURCES})
 target_include_directories(qwen2c PUBLIC ${CMAKE_SOURCE_DIR}/qwen2c ${TORCH_INCLUDE_DIRS})
 target_compile_definitions(qwen2c PUBLIC ${TORCH_DEFINITIONS})
 # target_compile_features(qwen2c PUBLIC cxx_std_17)
-target_link_libraries(qwen2c PUBLIC ${TORCH_LIBRARIES} CUDA::cudart CUDA::cudadevrt tokenizers_cpp nlohmann_json::nlohmann_json)
+target_include_directories(qwen2c PUBLIC ${TOKENZIER_CPP_PATH}/include)
+target_link_libraries(qwen2c PUBLIC ${TORCH_LIBRARIES} 
+CUDA::cudart CUDA::cudadevrt tokenizers_cpp minja stdc++ gcc_s)
 set_target_properties(qwen2c PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     CUDA_SEPARABLE_COMPILATION ON
@@ -361,11 +387,12 @@ foreach(TEST_SOURCE ${TEST_SOURCES})
         CUDA::cublas
         CUDA::cublasLt
         CUDA::nvml
-        stdc++
         ${NCCL_LIBRARIES}
         ${MPI_LIBRARIES}
         ${CUDNN_LIBRARIES}
         ${TORCH_LIBRARIES}
+        stdc++
+        gcc_s
         m
     )
     
@@ -387,6 +414,7 @@ endforeach()
 # Add run_qwen2 executable if it exists
 if(EXISTS ${CMAKE_SOURCE_DIR}/run_qwen2.cpp)
     add_executable(run_qwen2 run_qwen2.cpp)
+    target_include_directories(run_qwen2 PRIVATE ${TOKENZIER_CPP_PATH}/include)
     target_link_libraries(run_qwen2 PRIVATE
         qwen2c
         CUDA::cudart
@@ -397,8 +425,9 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/run_qwen2.cpp)
         ${MPI_LIBRARIES}
         ${CUDNN_LIBRARIES}
         ${TORCH_LIBRARIES}
-        tokenizers_cpp 
-        nlohmann_json::nlohmann_json
+        tokenizers_cpp
+        stdc++
+        gcc_s
         m
     )
  

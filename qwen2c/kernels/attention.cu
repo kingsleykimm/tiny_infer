@@ -184,8 +184,6 @@ void attention(T *Q, T *K, T *V, T *O, float *lse, std::string type, size_t B,
     BD = std::min(D, (size_t)128);
     dim3 block(128); // 4 warps
     dim3 grid((D + BD - 1) / BD, (N + BN - 1) / BN, B * H);
-    size_t sMemSize =
-        (2 * BN + 4 * BN * BD + 2 * BN * BN) * sizeof(compute_t_t<T>);
     if ((sizeof(compute_t_t<T>) * BD) % 16 != 0) {
       throw std::runtime_error(
           "WMMA attention requires 16-byte aligned row strides");
@@ -204,8 +202,9 @@ void attention(T *Q, T *K, T *V, T *O, float *lse, std::string type, size_t B,
   Q, K, V are going to be 4D tensors with shape (batch_size, num_heads,
   seq_len, head_dim)
 */
-void attention(custom::Tensor &Q, custom::Tensor &K, custom::Tensor &V, custom::Tensor &O, custom::Tensor &lse,
-               std::string type, cudaStream_t stream, bool use_wmma) {
+void attention(custom::Tensor &Q, custom::Tensor &K, custom::Tensor &V,
+               custom::Tensor &O, custom::Tensor &lse, std::string type,
+               cudaStream_t stream, bool use_wmma) {
   // couple of asserts
   if (Q.device < 0 || K.device < 0 || V.device < 0 || O.device < 0) {
     throw std::runtime_error("attention expects tensors resident on device");
@@ -218,7 +217,8 @@ void attention(custom::Tensor &Q, custom::Tensor &K, custom::Tensor &V, custom::
     throw std::runtime_error("attention expects 4D tensors");
   }
   if (!(Q.shape == K.shape && K.shape == V.shape && V.shape == O.shape)) {
-    throw std::runtime_error("attention expects Q/K/V/O to share the same shape");
+    throw std::runtime_error(
+        "attention expects Q/K/V/O to share the same shape");
   }
   size_t B = Q.shape[0];
   size_t H = Q.shape[1];

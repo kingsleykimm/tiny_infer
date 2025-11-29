@@ -205,7 +205,6 @@ __global__ inline __launch_bounds__(
   // cute::Tensor gC_mnl = local_tile(mC, make_tile(bM, bN, bK),
   //                                  make_coord(_, _, _), Step<_1, _1, X>{});
   // cute::Tensor gC = gC_mnl(_, _, blockIdx.x, blockIdx.y, blockIdx.z);
-
   extern __shared__ char shared_memory[];
   using SharedStorage =
       SharedStorage<TA, TB1, TB2, SmemLayoutA, SmemLayoutB1, SmemLayoutB2>;
@@ -344,8 +343,7 @@ __global__ inline __launch_bounds__(
   // Gate which CTAs issue multicast copies:
   //  - A across N: only CTAs with block_id.y == 0 issue A copies
   //  - B across M: only CTAs with block_id.x == 0 issue B copies
-  // bool issue_A = (block_id.y == 0);
-  // bool issue_B = (block_id.x == 0);
+
   using ProducerBarrier = cutlass::arch::ClusterTransactionBarrier;
   using ConsumerBarrier = cutlass::arch::ClusterBarrier;
   // Compute arrival counts per CTA, based on which operand(s) this CTA will
@@ -378,27 +376,29 @@ __global__ inline __launch_bounds__(
       ConsumerBarrier::init(&mma_barrier[pipe], consumer_parts);
     }
   }
-  cute::cluster_sync();
-  // if (size(cluster_layout) > 1) {
-  //   cluster_sync();
-  // } else {
-  //   __syncthreads();
-  // }
+  // cute::cluster_sync();
+  if (size(cluster_layout) > 1) {
+    cluster_sync();
+  } else {
+    __syncthreads();
+  }
   // we already partitioned the global/shared tensors across either the M or N
   // dimensions, using the cluster layout and coord now we need to create the
   // masks to indicate which CTAs on the same M or N dimension are participating
 
   // w
-  uint16_t mcast_mask_a = 0;
-  uint16_t mcast_mask_b = 0;
-  for (int n = 0; n < size<1>(cluster_layout); ++n) {
-    mcast_mask_a |= (uint16_t(1))
-                    << cluster_layout(cluster_coord_2D.x, n, Int<0>{});
-  }
+  uint16_t mcast_mask_a = 1;
+  uint16_t mcast_mask_b = 1;
+  if (size(cluster_layout) > 1) {
+    for (int n = 0; n < size<1>(cluster_layout); ++n) {
+      mcast_mask_a |= (uint16_t(1))
+                      << cluster_layout(cluster_coord_2D.x, n, Int<0>{});
+    }
 
-  for (int m = 0; m < size<0>(cluster_layout); ++m) {
-    mcast_mask_b |= (uint16_t(1))
-                    << cluster_layout(m, cluster_coord_2D.y, Int<0>{});
+    for (int m = 0; m < size<0>(cluster_layout); ++m) {
+      mcast_mask_b |= (uint16_t(1))
+                      << cluster_layout(m, cluster_coord_2D.y, Int<0>{});
+    }
   }
 
   CUTE_UNROLL
@@ -410,6 +410,7 @@ __global__ inline __launch_bounds__(
         // glitches.
         ProducerBarrier::arrive_and_expect_tx(&tma_barrier[pipe],
                                               kTmaTransactionBytes);
+
         // ProducerBarrier::expect_transaction(&tma_barrier[pipe], tx_bytes_B1);
         // ProducerBarrier::expect_transaction(&tma_barrier[pipe], tx_bytes_B2);
         copy(tma_a.with(tma_barrier[pipe], mcast_mask_a), tAgA(_, _, _, pipe),
@@ -446,8 +447,12 @@ __global__ inline __launch_bounds__(
     // Only a single thread per CTA should signal completion, and it must
     // remote-arrive into the producer CTA barrier(s) so producers can safely
     // overwrite.
-    ConsumerBarrier::arrive(&mma_barrier[read_index], dst_block_id,
-                            signaling_thread);
+    if (size(cluster_layout) > 1) {
+      ConsumerBarrier::arrive(&mma_barrier[read_index], dst_block_id,
+                              signaling_thread);
+    } else {
+      ConsumerBarrier::arrive(&mma_barrier[read_index]);
+    }
     ++tiles_processed;
     ++readState;
     if (warp_idx == 0 && lane_predicate) {
@@ -458,11 +463,13 @@ __global__ inline __launch_bounds__(
         ConsumerBarrier::wait(&mma_barrier[write_index], writeState.phase());
 
         // consumer is finished consuming using the
-        // mma_barrier at this point, check with phase
+        // mma_barrier at this point, check
+        //  with phase
         // Begin next producer phase and register the first expected chunk,
         // then add remaining chunks.
         ProducerBarrier::arrive_and_expect_tx(&tma_barrier[write_index],
                                               kTmaTransactionBytes);
+
         // ProducerBarrier::expect_transaction(&tma_barrier[write_index],
         //                                     tx_bytes_B1);
         // ProducerBarrier::expect_transaction(&tma_barrier[write_index],
@@ -480,6 +487,10 @@ __global__ inline __launch_bounds__(
       ++writeState;
     }
   }
+  // if (threadIdx.x == 0 && blockIdx.z == 0 && blockIdx.x == 1 &&
+  //     blockIdx.y == 7) {
+  //   print_tensor(sA(_, _, 0));
+  // }
   // predication for r -> g store: derive per-element global coords directly
   // from the same tiling by partitioning an identity tensor over mC
   auto mn_id = make_identity_tensor(make_shape(M, N)); // (M,N) -> (2)
@@ -494,9 +505,9 @@ __global__ inline __launch_bounds__(
   cutlass::NumericConverter<TC, FragTypeAcc> converter;
 
   if (residual != nullptr) {
-    if (cute::thread0()) {
-      printf("Residual path\n");
-    }
+    // if (cute::thread0()) {
+    //   printf("Residual path\n");
+    // }
     cute::Tensor mRes = make_tensor(make_gmem_ptr(residual), mC.layout());
     cute::Tensor gRes =
         local_tile(mRes, make_tile(bM, bN, _1{}),
@@ -516,6 +527,7 @@ __global__ inline __launch_bounds__(
     CUTE_UNROLL
     for (int i = 0; i < size(tCrC); ++i) {
       bool pred = get<0>(tCc_mn(i)) < M && get<1>(tCc_mn(i)) < N;
+      // FragTypeAcc val = tCrC1(i);
       FragTypeAcc val = mul(silu(tCrC1(i)), tCrC2(i));
       cutlass::arch::global_store<TC, sizeof(TC)>(converter.convert(val),
                                                   &tCgC(i), pred);
@@ -532,6 +544,14 @@ void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
   auto bN = Int<64>{};
   auto bK = Int<32>{};
 
+  if (n % 64 != 0) {
+    throw std::runtime_error("swiglu n must be divisible by 64");
+  }
+  if (k % 32 != 0) {
+    throw std::runtime_error("swiglu k must be divisible by 32");
+  }
+  // m - which is always sequence length will never necessarily be divisibly by
+  // 64
   auto dA = make_stride(k, Int<1>{}, m * k);
   auto dB1 = make_stride(k, Int<1>{});
   auto dB2 = make_stride(k, Int<1>{});
@@ -564,8 +584,6 @@ void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
   cute::Tensor mB1 = make_tensor(make_gmem_ptr(B1), make_shape(n, k), dB1);
   cute::Tensor mB2 = make_tensor(make_gmem_ptr(B2), make_shape(n, k), dB2);
 
-  auto cluster_layout =
-      make_layout(make_shape(Int<2>{}, Int<2>{}, Int<1>{})); // M, N, 1
   // Copy_Atom tma_a =
   //     make_tma_atom(SM90_TMA_LOAD{}, mA, sMemA(_, _, 0), make_shape(bM,
   //     bK));
@@ -577,31 +595,31 @@ void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
   //     bK));
   // Create TMA atom from full 3D tensor but with 2D tile shape
   // This allows batch-aware base pointer while keeping descriptor 2D
-  TiledCopy tma_a = make_tma_copy(SM90_TMA_LOAD_MULTICAST{}, mA, sMemA(_, _, 0),
-                                  make_shape(bM, bK), size<0>(cluster_layout));
-  TiledCopy tma_b1 =
-      make_tma_copy(SM90_TMA_LOAD_MULTICAST{}, mB1, sMemB1(_, _, 0),
-                    make_shape(bN, bK), size<1>(cluster_layout));
-  TiledCopy tma_b2 =
-      make_tma_copy(SM90_TMA_LOAD_MULTICAST{}, mB2, sMemB2(_, _, 0),
-                    make_shape(bN, bK), size<1>(cluster_layout));
-
   TiledMMA tiled_mma = make_tiled_mma(
       SM90_64x64x16_F32BF16BF16_SS<GMMA::Major::K, GMMA::Major::K>{});
   using SharedStorage = SharedStorage<TA, TB, TB, decltype(sMemA),
                                       decltype(sMemB1), decltype(sMemB2)>;
+  int smem_size = int(sizeof(SharedStorage));
   dim3 blockDims(size(tiled_mma));
-  dim3 clusterDims(size<0>(cluster_layout), size<1>(cluster_layout),
-                   size<2>(cluster_layout));
 
+  dim3 clusterDims(1, 1, 1);
+  // if (m > 64) {
+  //   clusterDims = dim3(2, 2, 1);
+  // }
+  cute::Layout cluster_layout = make_layout(clusterDims);
+  TiledCopy tma_a = make_tma_copy(SM90_TMA_LOAD_MULTICAST{}, mA, sMemA(_, _, 0),
+                                  make_shape(bM, bK), clusterDims.y);
+  TiledCopy tma_b1 =
+      make_tma_copy(SM90_TMA_LOAD_MULTICAST{}, mB1, sMemB1(_, _, 0),
+                    make_shape(bN, bK), clusterDims.x);
+  TiledCopy tma_b2 =
+      make_tma_copy(SM90_TMA_LOAD_MULTICAST{}, mB2, sMemB2(_, _, 0),
+                    make_shape(bN, bK), clusterDims.x);
   dim3 gridDims(round_up(cute::ceil_div(m, bM), clusterDims.x),
                 round_up(cute::ceil_div(n, bN), clusterDims.y),
                 round_up(b, clusterDims.z));
-  // printf("gridDims: %d, %d, %d\n", gridDims.x, gridDims.y, gridDims.z);
-  int smem_size = int(sizeof(SharedStorage));
   cutlass::ClusterLaunchParams params = {gridDims, blockDims, clusterDims,
                                          smem_size, stream};
-
   void const *kernel_ptr = reinterpret_cast<void const *>(
       &kernel_swiglu<decltype(p_shape), decltype(ctaA), decltype(ctaB),
                      decltype(ctaC), TA, decltype(sMemA), decltype(tma_a), TB,
@@ -610,16 +628,9 @@ void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
                      Alpha, Beta>);
   CUTE_CHECK_ERROR(cudaFuncSetAttribute(
       kernel_ptr, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_size));
-  int cluster_size = clusterDims.x * clusterDims.y * clusterDims.z;
 
   CUTE_CHECK_ERROR(cudaFuncSetAttribute(
       kernel_ptr, cudaFuncAttributeNonPortableClusterSizeAllowed, 1));
-
-  CUTE_CHECK_ERROR(cudaFuncSetAttribute(
-      kernel_ptr, cudaFuncAttributeRequiredClusterWidth, 2));
-  CUTE_CHECK_ERROR(cudaFuncSetAttribute(
-      kernel_ptr, cudaFuncAttributeRequiredClusterHeight, 2));
-
   cutlass::Status status = cutlass::launch_kernel_on_cluster(
       params, kernel_ptr, p_shape, ctaA, ctaB, ctaC, A, sMemA, tma_a, B1,
       sMemB1, tma_b1, B2, sMemB2, tma_b2, C, dC, tiled_mma, alpha, beta,
@@ -628,6 +639,8 @@ void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
   if (status != cutlass::Status::kSuccess) {
     printf("Error while executing kernel in %s, %d", __FILE__, __LINE__);
   }
+
+  // printf("gridDims: %d, %d, %d\n", gridDims.x, gridDims.y, gridDims.z);
 }
 
 void swiglu(custom::Tensor &input, custom::Tensor &gate_weight,
@@ -659,6 +672,7 @@ void swiglu(custom::Tensor &input, custom::Tensor &gate_weight,
   int S = input.shape[1];
   int D_IN = input.shape[2];
   int D_OUT = gate_weight.shape[0];
+
   float alpha = 1.0f;
   float beta = 0.0f;
   void *residual_ptr = nullptr;
@@ -690,4 +704,5 @@ void swiglu(custom::Tensor &input, custom::Tensor &gate_weight,
     throw std::runtime_error("swiglu output tensor must be FP32 or BF16 dtype");
   }
   CUDA_CHECK(cudaGetLastError());
+  CUDA_CHECK(cudaDeviceSynchronize());
 }

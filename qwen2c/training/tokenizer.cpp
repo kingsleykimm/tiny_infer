@@ -1,7 +1,11 @@
 #include "tokenizer.h"
+#include "minja/chat-template.hpp"
+#include "utils/tensor.h"
 #include <iostream>
 #include <fstream>
 #include <memory>
+
+using json = nlohmann::ordered_json;
 std::string load_bytes_from_file(const std::string& model_path) {
     std::ifstream fs(model_path, std::ios::in | std::ios::binary);
 
@@ -18,20 +22,81 @@ std::string load_bytes_from_file(const std::string& model_path) {
     return data;
 }
 
-std::unique_ptr<Tokenizer> init_tokenizer( const std::string& model_path)  {
+TokenizerShell init_tokenizer(const std::string& model_path) {
     auto blob = load_bytes_from_file(model_path);
     auto tok = Tokenizer::FromBlobJSON(blob);
-    return tok;
-}   
+    TokenizerShell tokenizer_shell = {
+        .tokenizer = std::move(tok),
+        .chat_template_str = "",
+        .chat_template = minja::chat_template("{{messages}}", "", ""),
+        .model_max_length = 0,
+        .pad_token_id = 0,
+        .bos_token = "",
+        .eos_token = "",
+    };
+    return tokenizer_shell;
+}
 
-std::vector<int32_t> encode (std::unique_ptr<Tokenizer>& tokenizer, const std::string& text) {
+void add_tokenizer_config(TokenizerShell& tokenizer_shell, const std::string& config_path) {
+    auto blob = load_bytes_from_file(config_path);
+    nlohmann::json config = nlohmann::json::parse(blob);
+    if (config.contains("bos_token")) {
+        if (!config["bos_token"].is_null()) {
+            tokenizer_shell.bos_token = config["bos_token"].get<std::string>();
+        }
+    }
+    if (config.contains("eos_token")) {
+        if (!config["eos_token"].is_null()) {
+            tokenizer_shell.eos_token = config["eos_token"].get<std::string>();
+        }
+    }
+    if (config.contains("chat_template")) {
+        if (!config["chat_template"].is_null()) {
+            tokenizer_shell.chat_template_str = config["chat_template"].get<std::string>();
+        }
+        // Parse the template with minja
+        tokenizer_shell.chat_template = minja::chat_template(tokenizer_shell.chat_template_str, tokenizer_shell.bos_token, tokenizer_shell.eos_token);
+    }
+    
+    if (config.contains("pad_token")) {
+        if (!config["pad_token"].is_null()) {
+            std::string pad_token = config["pad_token"].get<std::string>();
+            tokenizer_shell.pad_token_id = tokenizer_shell.tokenizer->TokenToId(pad_token);
+        }
+    }
+
+    if (config.contains("model_max_length")) {
+        if (!config["model_max_length"].is_null()) {
+            tokenizer_shell.model_max_length = config["model_max_length"].get<int>();
+        }
+    }
+    
+    if (tokenizer_shell.pad_token_id == -1) {
+        throw std::runtime_error("Pad token not found in tokenizer");
+    }
+}
+
+std::vector<int32_t> encode(std::unique_ptr<Tokenizer>& tokenizer, const std::string& text) {
     return tokenizer->Encode(text);
+}
+
+custom::Tensor encode_batch_tensor(TokenizerShell& tokenizer_shell, const std::vector<std::string> texts, std::string padding_side) {
+    std::vector<custom::Tensor> tokens_list;
+    std::vector<custom::Tensor*> tokens_list_ptr;
+    for (size_t i = 0; i < texts.size(); i++) {
+        tokens_list.push_back(std::move(custom::Tensor(encode_tensor(tokenizer_shell.tokenizer, texts[i]))));
+    }
+    for (size_t i = 0; i < tokens_list.size(); i++) {
+        tokens_list_ptr.push_back(&tokens_list[i]);
+    }
+    return custom::pad_sequence(tokens_list_ptr, true, 
+        tokenizer_shell.pad_token_id, padding_side);
 }
 
 // this always assume on CPU, since we are taking in std::string
 custom::Tensor encode_tensor(std::unique_ptr<Tokenizer>& tokenizer, const std::string& text) {
     std::vector<int32_t> tokens = encode(tokenizer, text);
-    return custom::Tensor({1, tokens.size()}, tokens.data(), true, TensorDType::INT32);
+    return custom::Tensor({tokens.size()}, tokens.data(), true, TensorDType::INT32);
 }
 
 std::string decode(std::unique_ptr<Tokenizer>& tokenizer, const std::vector<int32_t>& tokens) {
@@ -42,7 +107,7 @@ std::vector<std::string> decode_tensor(std::unique_ptr<Tokenizer>& tokenizer, cu
     std::array<size_t, 5> tokens_shape = tokens.shape;
     int batch_size = tokens.shape[0];
     size_t batch_stride = tokens.strides[0];
-    std::vector<int32_t> tokens_data = std::vector<int32_t>(tokens.get_data<int32_t>() ,
+    std::vector<int32_t> tokens_data = std::vector<int32_t>(tokens.get_data<int32_t>(),
         tokens.get_data<int32_t>() + tokens.nelem());
     std::vector<std::string> out_tokens;
     for (int batch_ind = 0; batch_ind < batch_size; batch_ind++) {        
@@ -55,5 +120,31 @@ std::vector<std::string> decode_tensor(std::unique_ptr<Tokenizer>& tokenizer, cu
     return out_tokens;
 }
 
+std::variant<std::vector<std::string>, custom::Tensor> apply_chat_template(
+    TokenizerShell& tokenizer_shell,
+    std::vector<nlohmann::json> chat, 
+    bool tokenize, 
+    bool add_generation_prompt, 
+    bool padding
+) {
+    
+    
+    std::vector<std::string> templated_inputs;
+    
+    for (size_t i = 0; i < chat.size(); i++) {
+        // Build the context for minja
+        nlohmann::json context_data;
+        context_data["messages"] = chat[i];
+        templated_inputs.push_back(tokenizer_shell.chat_template.apply(
+            chat[i], {}, add_generation_prompt
+        ));
+    }
 
-
+    if (tokenize) {
+        custom::Tensor tokens = encode_batch_tensor(tokenizer_shell, templated_inputs, "right");
+        return tokens;
+    }
+    else {
+        return templated_inputs;
+    }
+}

@@ -66,6 +66,8 @@ Tensor custom::Tensor::to(TensorDType dtype) {
     return std::move(new_tensor);
 };
 
+
+
 void custom::Tensor::reshape(const std::vector<size_t> new_shape) {
     if (new_shape.size() > 5) {
         throw std::runtime_error("reshape supports up to 5 dimensions");
@@ -203,6 +205,7 @@ custom::Tensor empty(const std::vector<size_t> & shape, TensorDType dtype, int d
     custom::Tensor empty(shape, dtype);
     empty.device = device;
     empty.owns_memory = true;
+    empty.data = nullptr;
     size_t type_size = get_type_size(dtype);
     if (device < 0) {
         empty.data = (std::byte *) malloc(type_size * empty.nelem());
@@ -259,10 +262,11 @@ custom::Tensor ones(const std::vector<size_t>& shape, TensorDType dtype, int dev
     return std::move(ones);
 }
 
+
+
 custom::Tensor empty_like(const custom::Tensor& self, std::optional<TensorDType> dtype) {
     TensorDType dtype_to_use = dtype.value_or(self.dtype);
-    custom::Tensor empty_tensor = custom::empty({self.shape.begin(), self.shape.begin() + self.ndim}, dtype_to_use, self.device);
-    return empty_tensor;
+    return std::move(custom::empty({self.shape.begin(), self.shape.begin() + self.ndim}, dtype_to_use, self.device));
 }
 
 custom::Tensor zeros_like(const custom::Tensor& self, std::optional<TensorDType> dtype) {
@@ -274,6 +278,9 @@ custom::Tensor ones_like(const custom::Tensor& self, std::optional<TensorDType> 
     TensorDType dtype_to_use = dtype.value_or(self.dtype);
     return std::move(custom::ones({self.shape.begin(), self.shape.begin() + self.ndim}, self.dtype, self.device));
 }
+
+
+
 
 custom::Tensor from_torch_tensor(torch::Tensor tensor) {
     c10::ScalarType tensor_type = tensor.dtype().toScalarType();
@@ -293,7 +300,8 @@ custom::Tensor from_torch_tensor(torch::Tensor tensor) {
     else if (torch_device.is_cpu()) {
         device = -1;
     }
-    custom::Tensor new_tensor = custom::Tensor(conv_shape, dtype_cast_ptr(from_torch_type(tensor_type), tensor.data_ptr()), false, device, from_torch_type(tensor_type));
+    custom::Tensor new_tensor = custom::Tensor(conv_shape, dtype_cast_ptr(from_torch_type(tensor_type), tensor.data_ptr()), 
+        false, device, from_torch_type(tensor_type));
     // printf("torch device: %d\n", device);
     // printf("new_tensor device: %d\n", new_tensor.device);
     return std::move(new_tensor);
@@ -317,6 +325,8 @@ custom::Tensor concat(std::vector<custom::Tensor*> tensors, int dim) {
     for (int i = 0; i < tensors.size(); ++i) {
         new_dim_size += tensors[i]->shape[dim];
         if (common_device != tensors[i]->device || common_dtype != tensors[i]->dtype) {
+            printf("Tensor %d device %d and device %d are not the same \n", i, tensors[i]->device, common_device);
+            printf("Tensor %d dtype %d and dtype %d are not the same \n", i, tensors[i]->dtype, common_dtype);
             throw std::runtime_error("All tensors must have the same device and dtype");
         }
         std::array<size_t, 5> tmp_shape = tensors[i]->shape;
@@ -334,6 +344,10 @@ custom::Tensor concat(std::vector<custom::Tensor*> tensors, int dim) {
     custom::Tensor new_tens = custom::empty(new_shape, tensors[0]->dtype, tensors[0]->device);
     // for concat, we need to write out iterate through all the outer dimensions first to get to the dimension that is strided
     std::byte * current_offset = new_tens.data;
+    cudaStream_t streams[tensors.size()];
+    for (int i = 0; i < tensors.size(); i++) {
+        CUDA_CHECK(cudaStreamCreate(&streams[i]));
+    }
     if (dim == 0) {
         for (int i = 0; i < tensors.size(); i++) {
             size_t amt_to_copy = tensors[i]->nelem();
@@ -345,8 +359,8 @@ custom::Tensor concat(std::vector<custom::Tensor*> tensors, int dim) {
                 }
             }
             else {
-                CUDA_CHECK(cudaMemcpy(current_offset, tensors[i]->data, 
-                    get_type_size(common_dtype) * amt_to_copy, cudaMemcpyDeviceToDevice));
+                CUDA_CHECK(cudaMemcpyAsync(current_offset, tensors[i]->data, 
+                    get_type_size(common_dtype) * amt_to_copy, cudaMemcpyDeviceToDevice, streams[i]));
             }
             current_offset += amt_to_copy * get_type_size(common_dtype);
         }
@@ -354,7 +368,7 @@ custom::Tensor concat(std::vector<custom::Tensor*> tensors, int dim) {
     else {
         size_t acc = 1;
         for (int i = 0; i < dim; ++i) {
-            acc *= tensors[0]->shape[i];
+                acc *= tensors[0]->shape[i];
         }
         for (int outer = 0; outer < acc; ++outer) { // this describes the number of outer dimensions we are indexing
             for (int i = 0; i < tensors.size(); i++) { // per tensor
@@ -367,12 +381,17 @@ custom::Tensor concat(std::vector<custom::Tensor*> tensors, int dim) {
                     }
                 }
                 else {
-                    CUDA_CHECK(cudaMemcpy(current_offset, tensors[i]->data + (amt_to_copy * get_type_size(common_dtype) * outer), 
-                    get_type_size(common_dtype) * amt_to_copy, cudaMemcpyDeviceToDevice));
+                    CUDA_CHECK(cudaMemcpyAsync(current_offset, tensors[i]->data + (amt_to_copy * get_type_size(common_dtype) * outer), 
+                    get_type_size(common_dtype) * amt_to_copy, cudaMemcpyDeviceToDevice, streams[i]));
                 }
                 current_offset += amt_to_copy * get_type_size(common_dtype);
             }
         }
+    }
+
+    for (int i = 0; i < tensors.size(); i++) {
+        CUDA_CHECK(cudaStreamSynchronize(streams[i]));
+        CUDA_CHECK(cudaStreamDestroy(streams[i]));
     }
 
     return std::move(new_tens);
@@ -380,8 +399,76 @@ custom::Tensor concat(std::vector<custom::Tensor*> tensors, int dim) {
 
 
 
-custom::Tensor stack(std::vector<custom::Tensor> tensors, int dim) {
+custom::Tensor stack(std::vector<custom::Tensor*> tensors, int dim) {
+    std::array<size_t, 5> common_shape = tensors[0]->shape;
+    int common_device = tensors[0]->device;
+    TensorDType common_dtype = tensors[0]->dtype;
+    for (int i = 1; i < tensors.size(); i++) {
+        if (tensors[i]->shape != common_shape) {
+            throw std::runtime_error("All tensors must have the same shape for stack");
+        }
+        if (tensors[i]->dtype != common_dtype) {
+            throw std::runtime_error("All tensors must be the same dtype");
+        }
+        if (tensors[i]->device != common_device) {
+            throw std::runtime_error("All tensors must be on the same device");
+        }
+    }
+    size_t common_ndim = tensors[0]->ndim;
+    if (!(dim >= 0 && dim <= common_ndim)) {
+        throw std::runtime_error("dim is out of range for stack");
+    }
+    std::vector<size_t> new_shape = std::vector<size_t>(common_shape.begin(), common_shape.begin() + common_ndim);
+    new_shape.insert(new_shape.begin() + dim, tensors.size());
+    custom::Tensor new_tens = custom::empty(new_shape, common_dtype, common_device);
+    size_t stride = new_tens.strides[dim];
+    std::byte* current_offset = new_tens.data;
 
+    cudaStream_t streams[tensors.size()];
+    for (int i = 0; i < tensors.size(); i++) {
+        CUDA_CHECK(cudaStreamCreate(&streams[i]));
+    }
+
+    if (dim == 0) {
+        for (int i = 0; i < tensors.size(); i++) {
+            size_t amt_to_copy = tensors[i]->nbytes();
+            if (common_device >= 0) {
+                CUDA_CHECK(cudaMemcpyAsync(current_offset, tensors[i]->data, amt_to_copy, cudaMemcpyDeviceToDevice, streams[i]));
+            }
+            else {
+                memcpy(current_offset, tensors[i]->data, amt_to_copy);
+            }
+            current_offset += amt_to_copy;
+        }
+    }
+    else {
+        // collect outer dimensions first
+        size_t outer_acc = 1;
+        for (int i = 0; i < dim; i++) {
+            outer_acc *= new_tens.shape[i];
+        }
+
+        for (int outer = 0; outer < outer_acc; ++outer) {
+
+            for (int i = 0; i < tensors.size(); i++) {
+                size_t amt_to_copy = tensors[i]->strides[dim - 1] * get_type_size(common_dtype);
+                if (common_device >= 0) {
+                    CUDA_CHECK(cudaMemcpy(current_offset, tensors[i]->data + outer * amt_to_copy, 
+                        amt_to_copy, cudaMemcpyDeviceToDevice));
+                }
+                else {
+                    memcpy(current_offset, tensors[i]->data + outer * amt_to_copy, amt_to_copy);
+                }
+                current_offset += amt_to_copy;
+            }
+        }
+    }
+
+    for (int i = 0; i < tensors.size(); i++) {
+        CUDA_CHECK(cudaStreamSynchronize(streams[i]));
+        CUDA_CHECK(cudaStreamDestroy(streams[i]));
+    }
+    return new_tens;
 }
 
 custom::Tensor unsqueeze(custom::Tensor& other, int dim) {
@@ -606,11 +693,7 @@ custom::Tensor &custom::Tensor::operator=(custom::Tensor &&other) {
         if (this->device < 0)
             free(this->data);
         else {
-            // printf("Current tensor name: %s \n", this->name.c_str());
-            // printf("Other tensor name: %s \n", other.name.c_str());
             CUDA_CHECK(cudaFree(this->data));
-            // CUDA_CHECK(cudaDeviceSynchronize());
-        
         }
     }
     this->data = other.data;
@@ -629,6 +712,8 @@ custom::Tensor &custom::Tensor::operator=(custom::Tensor &&other) {
 
     return *this;
 }
+
+
 
 // should only be used for debugging
 bool custom::Tensor::is_finite() const {
@@ -669,13 +754,27 @@ bool custom::Tensor::is_finite() const {
 
 custom::Tensor::~Tensor() {
     
-    if (owns_memory) {
-        if (device < 0)
+    if (this->owns_memory && this->data) {
+        if (device < 0) {
             free(this->data);
-        else
-            CUDA_CHECK(cudaFree(this->data));
+            this->data = nullptr;
+        }
+        else {
+            cudaPointerAttributes attributes;
+            cudaPointerGetAttributes(&attributes, this->data);
+            // printf(
+            // "ptr=%p type=%d device=%d\n",
+            //     this->data,
+            //     int(attributes.type),        // cudaMemoryTypeHost/Device/Managed/Unregistered
+            //     attributes.device);           // which GPU allocated it
+            if (attributes.type == cudaMemoryTypeDevice && attributes.device == this->device) {
+                // printf("owns memory, %d, device, %d, name: %s\n", this->owns_memory, this->device, this->name.c_str());
+                CUDA_CHECK(cudaFree(this->data));
+                CUDA_CHECK(cudaDeviceSynchronize());
+                this->data = nullptr;
+            }
+        }
     }
-    
 }
 
 

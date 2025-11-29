@@ -77,27 +77,11 @@ AttentionResult run_attention_case(const std::vector<int64_t> &shape,
     torch::Tensor expected_lse = std::get<1>(torch_result);
 
     const std::vector<size_t> dims = to_size_t_dims(shape);
-    auto *q_ptr =
-        reinterpret_cast<TensorScalar *>(Q.data_ptr<TorchScalar>());
-    auto *k_ptr =
-        reinterpret_cast<TensorScalar *>(K.data_ptr<TorchScalar>());
-    auto *v_ptr =
-        reinterpret_cast<TensorScalar *>(V.data_ptr<TorchScalar>());
-    auto *o_ptr =
-        reinterpret_cast<TensorScalar *>(O.data_ptr<TorchScalar>());
 
-    custom::Tensor tensQ(dims, static_cast<int>(dims.size()),
-                 reinterpret_cast<std::byte *>(q_ptr), /*owns_memory=*/false,
-                 /*device=*/0, /*rank=*/0, tensor_dtype);
-    custom::Tensor tensK(dims, static_cast<int>(dims.size()),
-                 reinterpret_cast<std::byte *>(k_ptr), false, 0, 0,
-                 tensor_dtype);
-    custom::Tensor tensV(dims, static_cast<int>(dims.size()),
-                 reinterpret_cast<std::byte *>(v_ptr), false, 0, 0,
-                 tensor_dtype);
-    custom::Tensor tensO(dims, static_cast<int>(dims.size()),
-                 reinterpret_cast<std::byte *>(o_ptr), false, 0, 0,
-                 tensor_dtype);
+    custom::Tensor tensQ = custom::from_torch_tensor(Q);
+    custom::Tensor tensK = custom::from_torch_tensor(K);
+    custom::Tensor tensV = custom::from_torch_tensor(V);
+    custom::Tensor tensO = custom::from_torch_tensor(O);
     const std::vector<size_t> lse_dims = to_size_t_dims(lse_shape);
     custom::Tensor tens_lse(lse_dims, static_cast<int>(lse_dims.size()),
                     reinterpret_cast<std::byte *>(lse.data_ptr<float>()), false,
@@ -185,9 +169,9 @@ float rope_theta) {
     auto gate_result = torch::nn::functional::linear(O, gate_proj);
     auto up_result = torch::nn::functional::linear(O, up_proj);
     O = up_result * torch::silu(gate_result);
+    test_utils::inspect_tensor(O, 0, 15);
     O = torch::nn::functional::linear(O, down_proj);
     O = O + residual;
-    test_utils::inspect_tensor(O, 0, 10);
     return std::make_tuple(O);
 }
 
@@ -278,7 +262,7 @@ void test_attention_forward_bf16() {
 
 void test_flash_attention_fp32() {
     const std::vector<std::vector<int64_t>> shapes = {
-        {1, 8, 32, 128},
+        {1, 12, 32, 128},
         {2, 8, 64, 128},
         {1, 4, 16, 64},
         {2, 2, 32, 256},
@@ -313,10 +297,10 @@ void test_flash_attention_fp32() {
 
 void test_flash_attention_bf16() {
     const std::vector<std::vector<int64_t>> shapes = {
-        {1, 8, 64, 128},
+        {1, 12, 301, 128},
         {2, 8, 64, 128},
-        {1, 14, 8, 64},
-        {2, 2, 32, 256},
+        {1, 14, 90, 64},
+        {2, 2, 232, 256},
     };
 
     bool all_output_pass = true;
