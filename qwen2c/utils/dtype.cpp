@@ -81,3 +81,24 @@ TensorDType from_torch_type(c10::ScalarType type) {
             return TensorDType::FP32;
     }
 }
+
+c10::ScalarType to_torch_type(TensorDType type) {
+    switch(type) {
+        case TensorDType::FP32:
+            return c10::ScalarType::Float;
+        case TensorDType::FP16:
+            return c10::ScalarType::Half;
+        case TensorDType::BF16:
+            return c10::ScalarType::BFloat16;
+        case TensorDType::INT64:
+            return c10::ScalarType::Long;
+        case TensorDType::INT32:
+            return c10::ScalarType::Int;
+        case TensorDType::INT16:
+            return c10::ScalarType::Short;
+        case TensorDType::INT8:
+            return c10::ScalarType::Char;
+        default:
+            throw std::runtime_error("dtype.cpp: to_torch_type: Invalid TensorDType");
+    }
+}

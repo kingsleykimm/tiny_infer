@@ -60,7 +60,7 @@ void embed_tokens(custom::Tensor &tokens, custom::Tensor &output,
                   custom::Tensor &weights, cudaStream_t stream) {
 
   if (tokens.device != weights.device) {
-    throw std::runtime_error("embed_tokens expects tokens and weights on same device");
+    throw std::runtime_error("embedding.cu: embed_tokens expects tokens and weights on same device");
   }
   size_t problem_size = tokens.nelem();
   int block_size = 256;
@@ -76,13 +76,13 @@ void embed_tokens(custom::Tensor &tokens, custom::Tensor &output,
   CUDA_CHECK(cudaPointerGetAttributes(&output_attr, output.data));
 
   if (tokens_attr.type != cudaMemoryTypeDevice) {
-    throw std::runtime_error("embed_tokens expects tokens to reside on device memory");
+    throw std::runtime_error("embedding.cu: embed_tokens expects tokens to reside on device memory");
   }
   if (weights_attr.type != cudaMemoryTypeDevice) {
-    throw std::runtime_error("embed_tokens expects weights to reside on device memory");
+    throw std::runtime_error("embedding.cu: embed_tokens expects weights to reside on device memory");
   }
   if (output_attr.type != cudaMemoryTypeDevice) {
-    throw std::runtime_error("embed_tokens expects output to reside on device memory");
+    throw std::runtime_error("embedding.cu: embed_tokens expects output to reside on device memory");
   }
 
   if (weights.dtype == TensorDType::FP32) {

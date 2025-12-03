@@ -21,7 +21,7 @@ enum class TensorDType : int {
 size_t get_type_size(TensorDType type);
 std::string type_to_string(TensorDType type);
 TensorDType from_torch_type(c10::ScalarType type);
-
+c10::ScalarType to_torch_type(TensorDType type);
 // Table of finfo attributes for FP32 and BF16
 // These are the same as torch.finfo(torch.float32) and torch.finfo(torch.bfloat16)
 struct DTypeFInfo {

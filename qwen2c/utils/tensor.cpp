@@ -70,7 +70,7 @@ Tensor custom::Tensor::to(TensorDType dtype) {
 
 void custom::Tensor::reshape(const std::vector<size_t> new_shape) {
     if (new_shape.size() > 5) {
-        throw std::runtime_error("reshape supports up to 5 dimensions");
+        throw std::runtime_error("tensor.cpp: reshape supports up to 5 dimensions");
     }
     int new_ndim = new_shape.size();
     size_t total_elem = 1;
@@ -79,7 +79,7 @@ void custom::Tensor::reshape(const std::vector<size_t> new_shape) {
     }
     if (total_elem != this->nelem()) {
         printf("total_elem: %zu, nelem: %zu\n", total_elem, this->nelem());
-        throw std::runtime_error("reshape requires the same number of elements");
+        throw std::runtime_error("tensor.cpp: reshape requires the same number of elements");
     }
     for (int i = 0; i < new_ndim; ++i) {
         this->shape[i] = new_shape[i];
@@ -106,7 +106,7 @@ void broadcast_to(custom::Tensor& self, const custom::Tensor& reference) {
 
     std::vector<size_t> new_shape = std::vector<size_t>(reference.shape.begin(), reference.shape.begin() + reference.ndim);
     if (self.ndim > new_shape.size()) {
-        throw std::runtime_error("Invalid shape for broadcast_to");
+        throw std::runtime_error("tensor.cpp: Invalid shape for broadcast_to");
     }
 
     size_t cur_ndim = self.ndim;
@@ -138,7 +138,7 @@ custom::Tensor repeat_interleave (custom::Tensor& self, int dim, size_t num_repe
         dim += self.ndim;
     }
     if (dim < 0 || dim > self.ndim - 1) {
-        throw std::runtime_error("repeat_interleave dimension out of range");
+        throw std::runtime_error("tensor.cpp: repeat_interleave dimension out of range");
     }
     std::vector<size_t> new_shape(self.ndim);
     std::copy(self.shape.begin(), self.shape.begin() + self.ndim, new_shape.begin());
@@ -311,7 +311,7 @@ custom::Tensor from_torch_tensor(torch::Tensor tensor) {
 
 custom::Tensor concat(std::vector<custom::Tensor*> tensors, int dim) {
     if (tensors.size() <= 1) {
-        throw std::runtime_error("concat requires at least two tensors");
+        throw std::runtime_error("tensor.cpp: concat requires at least two tensors");
     }
     if (dim < 0) {
         dim += tensors[0]->ndim;
@@ -327,15 +327,15 @@ custom::Tensor concat(std::vector<custom::Tensor*> tensors, int dim) {
         if (common_device != tensors[i]->device || common_dtype != tensors[i]->dtype) {
             printf("Tensor %d device %d and device %d are not the same \n", i, tensors[i]->device, common_device);
             printf("Tensor %d dtype %d and dtype %d are not the same \n", i, tensors[i]->dtype, common_dtype);
-            throw std::runtime_error("All tensors must have the same device and dtype");
+            throw std::runtime_error("tensor.cpp: All tensors must have the same device and dtype");
         }
         std::array<size_t, 5> tmp_shape = tensors[i]->shape;
         tmp_shape[dim] = 0;
         if (tmp_shape != common_shape) {
-            throw std::runtime_error("concat requires tensors to share the same shape for non-concat dimensions");
+            throw std::runtime_error("tensor.cpp: concat requires tensors to share the same shape for non-concat dimensions");
         }
         if (tensors[i]->ndim != tensors[0]->ndim) {
-            throw std::runtime_error("concat requires tensors to share the same rank");
+            throw std::runtime_error("tensor.cpp: concat requires tensors to share the same rank");
         }
 
     }
@@ -355,7 +355,7 @@ custom::Tensor concat(std::vector<custom::Tensor*> tensors, int dim) {
                 void * pointer = memcpy(current_offset, tensors[i]->data, 
                      get_type_size(common_dtype) * amt_to_copy);
                 if (pointer == nullptr) {
-                    throw std::runtime_error("Memory allocation failed");
+                    throw std::runtime_error("tensor.cpp: Memory allocation failed");
                 }
             }
             else {
@@ -405,18 +405,18 @@ custom::Tensor stack(std::vector<custom::Tensor*> tensors, int dim) {
     TensorDType common_dtype = tensors[0]->dtype;
     for (int i = 1; i < tensors.size(); i++) {
         if (tensors[i]->shape != common_shape) {
-            throw std::runtime_error("All tensors must have the same shape for stack");
+            throw std::runtime_error("tensor.cpp: All tensors must have the same shape for stack");
         }
         if (tensors[i]->dtype != common_dtype) {
-            throw std::runtime_error("All tensors must be the same dtype");
+            throw std::runtime_error("tensor.cpp: All tensors must be the same dtype");
         }
         if (tensors[i]->device != common_device) {
-            throw std::runtime_error("All tensors must be on the same device");
+            throw std::runtime_error("tensor.cpp: All tensors must be on the same device");
         }
     }
     size_t common_ndim = tensors[0]->ndim;
     if (!(dim >= 0 && dim <= common_ndim)) {
-        throw std::runtime_error("dim is out of range for stack");
+        throw std::runtime_error("tensor.cpp: dim is out of range for stack");
     }
     std::vector<size_t> new_shape = std::vector<size_t>(common_shape.begin(), common_shape.begin() + common_ndim);
     new_shape.insert(new_shape.begin() + dim, tensors.size());
@@ -490,6 +490,21 @@ custom::Tensor squeeze(custom::Tensor& other) {
     return std::move(new_tens);
 }
 
+
+torch::Tensor custom::Tensor::to_torch_tensor() const {
+    std::vector<int64_t> torch_shape(this->shape.begin(), this->shape.begin() + this->ndim);
+    c10::IntArrayRef torch_shape_ref(torch_shape);
+    torch::TensorOptions options = torch::TensorOptions().dtype(to_torch_type(this->dtype));
+    if (device < 0) {
+        options = options.device(torch::kCPU);
+    }
+    else {
+        options = options.device(torch::kCUDA, device);
+    }
+    torch::Tensor torch_tensor = torch::from_blob(this->data, torch_shape_ref, options);
+    return std::move(torch_tensor);
+}
+
 // Tensor constructors and operators
 custom::Tensor::Tensor() {
     // default constructor
@@ -501,7 +516,7 @@ custom::Tensor::Tensor() {
 custom::Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype) {
     size_t ndim = shape.size();
     if (ndim > 5) {
-        throw std::runtime_error("Tensor supports at most 5 dimensions");
+        throw std::runtime_error("tensor.cpp: Tensor supports at most 5 dimensions");
     }
     size_t acc = 1;
     for (int i = ndim - 1; i >= 0; --i) {
@@ -519,7 +534,7 @@ custom::Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype, int 
     // if owns_memory is not provided, we will allocate memory on the device
     size_t ndim = shape.size();
     if (ndim > 5) {
-        throw std::runtime_error("Tensor supports at most 5 dimensions");
+        throw std::runtime_error("tensor.cpp: Tensor supports at most 5 dimensions");
     }
     size_t acc = 1;
     for (int i = ndim - 1; i >= 0; --i) {
@@ -542,7 +557,7 @@ custom::Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype, int 
 custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory,TensorDType dtype) {
     size_t ndim = shape.size();
     if (ndim > 5) {
-        throw std::runtime_error("Tensor supports at most 5 dimensions");
+        throw std::runtime_error("tensor.cpp: Tensor supports at most 5 dimensions");
     }
     size_t acc = 1;
     for (int i = ndim - 1; i >= 0; --i) {
@@ -568,7 +583,7 @@ custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_
                 cudaPointerAttributes attributes;
                 cudaPointerGetAttributes(&attributes, data);
                 if (attributes.type != cudaMemoryTypeDevice) {
-                    throw std::runtime_error("Expected device memory for GPU tensor data");
+                    throw std::runtime_error("tensor.cpp: Expected device memory for GPU tensor data");
                 }
                 CUDA_CHECK(cudaMemcpy(this->data, data, this->nbytes(), cudaMemcpyDeviceToDevice));
             }
@@ -582,7 +597,7 @@ custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_
 custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, int device, TensorDType dtype) {
     size_t ndim = shape.size();
     if (ndim > 5) {
-        throw std::runtime_error("Tensor supports at most 5 dimensions");
+        throw std::runtime_error("tensor.cpp: Tensor supports at most 5 dimensions");
     }
     size_t acc = 1;
     for (int i = ndim - 1; i >= 0; --i) {
@@ -619,7 +634,7 @@ custom::Tensor::Tensor(const std::vector<size_t> &shape, int ndim, std::byte *da
                bool owns_memory, int device, int rank,
                TensorDType dtype) {
     if (ndim > 5) {
-        throw std::runtime_error("Tensor supports at most 5 dimensions");
+        throw std::runtime_error("tensor.cpp: Tensor supports at most 5 dimensions");
     }
     size_t acc = 1;
     for (int i = ndim - 1; i >= 0; --i) {
@@ -654,35 +669,80 @@ custom::Tensor::Tensor(custom::Tensor &&other) {
 // operator [] should always return a new Tensor
 custom::Tensor custom::Tensor::operator[](Index index) const {
     if (index.ndim > ndim) {
-        throw std::runtime_error("Index dimensionality exceeds tensor rank");
+        throw std::runtime_error("tensor.cpp: Index dimensionality exceeds tensor rank");
     }
-    std::byte * data_ptr = this->data;
-    size_t total_offset = 0;
-    
-    for (int i = 0; i < index.ndim; ++i) {
 
-        if (index.index[i] < 0) {
-            index.index[i] += shape[i];
+    torch::Tensor torch_copy = this->to_torch_tensor();
+    std::vector<at::indexing::TensorIndex> torch_indices;
+    for (int i = 0; i < index.ndim; i++) {
+        IndexType index_type = index.index[i];
+        if (std::holds_alternative<int>(index_type)) {
+            torch_indices.push_back(std::get<int>(index_type));
         }
-        data_ptr += index.index[i] * strides[i] * get_type_size(dtype);
-        total_offset += index.index[i] * strides[i] * get_type_size(dtype);
+        else if (std::holds_alternative<Slice>(index_type)) {
+            Slice custom_slice = std::get<Slice>(index_type);
+            at::indexing::Slice slice(custom_slice.start,
+                 custom_slice.end, custom_slice.step);
+            torch_indices.push_back(slice);
+        }
+        else if (std::holds_alternative<std::string>(index_type)) {
+            std::string custom_string = std::get<std::string>(index_type);
+            if (custom_string == "...") {
+                torch_indices.push_back(at::indexing::Ellipsis);
+                break;
+            }
+            else if (custom_string == ":") {
+                torch_indices.push_back(at::indexing::Slice(0, this->shape[i], 1));
+            }
+            else {
+                throw std::runtime_error("tensor.cpp: Invalid index string");   
+            }
+    }
 
     }
-    if (index.ndim == ndim) {
-        std::vector<size_t> new_shape(1);
-        new_shape[0] = 1;
-        custom::Tensor slice (new_shape, data_ptr, true, device, dtype);
-        return slice;
-    }
-    else {
-        std::vector<size_t> new_shape(ndim - index.ndim);
-        for (int i = index.ndim; i < ndim; i++) {
-            new_shape[i - index.ndim] = shape[i];
-        }
-        custom::Tensor slice (new_shape, data_ptr, true, device, dtype);
-        return slice;
-    }
+    torch::Tensor torch_slice = torch_copy.index(torch_indices);
+    custom::Tensor new_tensor_view = custom::from_torch_tensor(torch_slice);
+    custom::Tensor indexed_tensor = custom::deepcopy(new_tensor_view);
+    return std::move(indexed_tensor);
 };
+
+Tensor custom::Tensor::operator[](std::initializer_list<IndexType> indices) const {
+    size_t index_ndim = indices.size();
+    if (index_ndim > ndim) {
+        throw std::runtime_error("tensor.cpp: Index dimensionality exceeds tensor rank");
+    }
+    torch::Tensor torch_copy = this->to_torch_tensor();
+    std::vector<at::indexing::TensorIndex> torch_indices;
+    int cur_ind = 0;
+    for (IndexType index: indices) {
+        if (std::holds_alternative<int>(index)) {
+            torch_indices.push_back(std::get<int>(index));
+        }
+        else if (std::holds_alternative<Slice>(index)) {
+            Slice custom_slice = std::get<Slice>(index);
+            at::indexing::Slice slice(custom_slice.start, custom_slice.end, custom_slice.step);
+            torch_indices.push_back(slice);
+        }
+        else if (std::holds_alternative<std::string>(index)) {
+            std::string custom_string = std::get<std::string>(index);
+            if (custom_string == "...") {
+                torch_indices.push_back(at::indexing::Ellipsis);
+                break;
+            }
+            else if (custom_string == ":") {
+                torch_indices.push_back(at::indexing::Slice(0, this->shape[cur_ind], 1));
+            }
+            else {
+                throw std::runtime_error("tensor.cpp: Invalid index string");   
+            }
+        }
+        cur_ind++;
+    }
+    torch::Tensor torch_slice = torch_copy.index(torch_indices);
+    custom::Tensor new_tensor_view = custom::from_torch_tensor(torch_slice);
+    custom::Tensor indexed_tensor = custom::deepcopy(new_tensor_view);
+    return std::move(indexed_tensor);
+}
 
 
 custom::Tensor &custom::Tensor::operator=(custom::Tensor &&other) {
@@ -780,13 +840,13 @@ custom::Tensor::~Tensor() {
 
 custom::Tensor custom::Tensor::operator+(custom::Tensor &other) {
     if (this->device != other.device) {
-        throw std::runtime_error("Cannot add tensors on different devices");
+        throw std::runtime_error("tensor.cpp: Cannot add tensors on different devices");
     }
     if (this->dtype != other.dtype) {
-        throw std::runtime_error("Cannot add tensors with different data types");
+        throw std::runtime_error("tensor.cpp: Cannot add tensors with different data types");
     }
     if (this->shape != other.shape) {
-        throw std::runtime_error("Cannot add tensors with different shapes");
+        throw std::runtime_error("tensor.cpp: Cannot add tensors with different shapes");
     }
     custom::Tensor result = custom::empty_like(*this);
     add(*this, other, result, nullptr);

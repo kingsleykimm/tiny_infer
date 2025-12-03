@@ -93,9 +93,10 @@ class Qwen2Model : public Model {
         Qwen2ModelConfig config;
         std::vector<custom::Weight> weights;
         int device;
-        custom::Tensor forward(custom::Tensor& batch, 
+        custom::Tensor forward(custom::Tensor& batch, std::vector<std::vector<bool>> seen_tokens,
             cublasLtContext *handle, std::byte *workspace, size_t workspace_size,
             cudaStream_t stream);
+        
         bool organized = false;
         void organize_model();
         void weights_print() {
@@ -107,7 +108,7 @@ class Qwen2Model : public Model {
         }
         void print() {
             if (!organized) {
-                throw std::runtime_error("Model must be organized before printing");
+                throw std::runtime_error("model.h: Model must be organized before printing");
             }
             // must be done after organize_model();
             printf("Model info for: %s, type: %s \n", model_type.c_str(), type_to_string(dtype).c_str());

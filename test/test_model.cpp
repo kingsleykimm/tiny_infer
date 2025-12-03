@@ -65,14 +65,14 @@ void test_tokenizer() {
     TokenizerShell tokenizer_shell = init_tokenizer("/u/bjb3az/qwen2.c/models/Qwen2.5-1.5B-Instruct/tokenizer.json");
     add_tokenizer_config(tokenizer_shell, "/u/bjb3az/qwen2.c/models/Qwen2.5-1.5B-Instruct/tokenizer_config.json");
     std::string text = "Hello, how are you? What is the capital of Belarus, the Eastern European country?";
-    nlohmann::json json_data1 = {
+    nlohmann::ordered_json json_data1 = {
     {    {"role", "user"}, {"content", text}}
     };
 
-    nlohmann::json json_data2 = {
+    nlohmann::ordered_json json_data2 = {
         {{"role", "assistant"}, {"content", "I am fine, thank you!"}}
     };
-    std::vector<nlohmann::json> chats = {json_data1, json_data2};
+    std::vector<nlohmann::ordered_json> chats = {json_data2, json_data1};
     printf("Chats: %s\n", chats[0].dump().c_str());
     printf("Applying chat template\n");
     std::vector<std::string> templated_inputs = std::get<std::vector<std::string>>(apply_chat_template(tokenizer_shell, 

@@ -2,6 +2,7 @@
 #define QWEN2C_TENSOR_H
 
 #include "dtype.h"
+#include "utils.h"
 #include <array>
 #include <cstddef>
 #include <cuda_runtime_api.h>
@@ -20,34 +21,57 @@ Tensor class is a data type that represents contiguous memory store, will be the
 main building block of the entire backbone Going to base this mostly off Pytorch
 */
 namespace custom {
+  // include this stuff later
+  const std::string Ellipsis = "...";
+  const std::string Newaxis = "newaxis";
+  struct Slice{
+    int start = 0;
+    int end = -1;
+    int step = 1;
+    Slice(int start, int end, int step) {
+      this->start = start;
+      this->end = end;
+      this->step = step;
+    }
+    Slice (int start, int end) {
+      this->start = start;
+      this->end = end;
+    }
+    Slice (int start) {
+      this->start = start;
+    }
+  };
 
+  using Colon = Slice;
+
+  using IndexType = std::variant<int, Slice, std::string>;
 
   struct Index {
-    std::array<int, 5> index;
+    std::array<IndexType, 5> index;
     size_t ndim = 0;
-    Index(size_t i0) {
+    Index(IndexType i0) {
       index[0] = i0;
       ndim = 1;
     }
-    Index(int i0, int i1) {
+    Index(IndexType i0, IndexType i1) {
       index[0] = i0;
       index[1] = i1;
       ndim = 2;
     }
-    Index(int i0, int i1, int i2) {
+    Index(IndexType i0, IndexType i1, IndexType i2) {
       index[0] = i0;
       index[1] = i1;
       index[2] = i2;
       ndim = 3;
     }
-    Index(int i0, int i1, int i2, int i3) {
+    Index(IndexType i0, IndexType i1, IndexType i2, IndexType i3) {
       index[0] = i0;
       index[1] = i1;
       index[2] = i2;
       index[3] = i3;
       ndim = 4;
     }
-    Index(int i0, int i1, int i2, int i3, int i4) {
+    Index(IndexType i0, IndexType i1, IndexType i2, IndexType i3, IndexType i4) {
       index[0] = i0;
       index[1] = i1;
       index[2] = i2;
@@ -56,12 +80,12 @@ namespace custom {
       ndim = 5;
     }
 
-    int operator[](int i) const {
+    IndexType operator[](int i) const {
       if (i < 0) {
         i += ndim;
       }
       if (i < 0 || i >= ndim) {
-        throw std::runtime_error("Index out of bounds");
+        throw std::runtime_error("tensor.h: Index out of bounds");
       }
       return index[i];
     }
@@ -107,7 +131,7 @@ namespace custom {
       std::byte * tmp_buffer = (std::byte *) malloc(get_type_size(dtype) * n);
       n = std::min((size_t)n, this->nelem());
       if (tmp_buffer == nullptr) {
-        throw std::runtime_error("Failed to allocate temporary buffer");
+        throw std::runtime_error("tensor.h: Failed to allocate temporary buffer");
       }
       if (this->device >= 0) {
         CUDA_CHECK(cudaMemcpy(tmp_buffer, data + s * get_type_size(dtype), get_type_size(dtype) * n, cudaMemcpyDeviceToHost));
@@ -172,7 +196,7 @@ namespace custom {
 
     inline auto item() {
       if (this->nelem() != 1) {
-          throw std::runtime_error("item() should only be called with 1-element tensors");
+          throw std::runtime_error("tensor.h: item() should only be called with 1-element tensors");
       }
       std::variant<float, int32_t, int64_t, __half, __nv_bfloat16> item;
   
@@ -188,31 +212,87 @@ namespace custom {
         
           case TensorDType::FP32: 
               item = reinterpret_cast<float *> (tmp_buf)[0];
+              break;
           case TensorDType::FP16:
               item = reinterpret_cast<__half *> (tmp_buf)[0];
+              break;
           case TensorDType::BF16:
               item = reinterpret_cast<__nv_bfloat16 *> (tmp_buf)[0];
+              break;
           case TensorDType::INT32:
               item = reinterpret_cast<int32_t *> (tmp_buf)[0];
+              break;
           case TensorDType::INT64:
               item = reinterpret_cast<int64_t *> (tmp_buf)[0];
+              break;
           default:
               free(tmp_buf);
-              throw std::runtime_error("Invalid data type");
+              throw std::runtime_error("tensor.h: Invalid data type");
       }
       free(tmp_buf);
       return item;
-  
   }
-    void reshape(const std::vector<size_t> new_shape);
+  template<typename T>
+  inline std::vector<T> tolist() { // for now only supports 1D tensors
+    if (this->ndim > 1) {
+      throw std::runtime_error("tensor.h: tolist only supports 1D tensors");
+    }
+    if (!tensordtype_match<T>(this->dtype)) {
+      throw std::runtime_error("tensor.h: tolist: TensorDType and T do not match");
+    }
+    std::vector<T> list;
+    void * tmp_buf = (std::byte*) malloc(this->nbytes());
+    if (this->device >= 0) {
+        CUDA_CHECK(cudaMemcpy(tmp_buf, this->data, this->nbytes(), cudaMemcpyDeviceToHost));
+    }
+    else {
+        memcpy(tmp_buf, this->data, this->nbytes());
+    }
     
-    template <typename T> T *get_data() {
-      return reinterpret_cast<T *>(this->data);
+    switch (this->dtype) {
+      case TensorDType::FP32:
+      for (int i = 0; i < this->nelem(); i++) {
+        list.push_back(reinterpret_cast<T *>(tmp_buf)[i]);
+      }
+        break;
+      case TensorDType::FP16:
+        for (int i = 0; i < this->nelem(); i++) {
+          list.push_back(reinterpret_cast<T *>(tmp_buf)[i]);
+        }
+        break;
+      case TensorDType::BF16:
+        for (int i = 0; i < this->nelem(); i++) {
+          list.push_back(reinterpret_cast<T *>(tmp_buf)[i]);
+        }
+        break;
+      case TensorDType::INT32:
+        for (int i = 0; i < this->nelem(); i++) {
+          list.push_back(reinterpret_cast<T *>(tmp_buf)[i]);
+        }
+        break;
+      case TensorDType::INT64:
+        for (int i = 0; i < this->nelem(); i++) {
+          list.push_back(reinterpret_cast<T *>(tmp_buf)[i]);
+        }
+        break;
+      default:
+        free(tmp_buf);
+        throw std::runtime_error("tensor.h: Invalid data type");
     }
 
     
-  
-  
+    free(tmp_buf);
+
+
+    return std::move(list);
+  }
+  void reshape(const std::vector<size_t> new_shape);
+    
+  template <typename T> T *get_data() {
+    return reinterpret_cast<T *>(this->data);
+  } 
+
+  torch::Tensor to_torch_tensor() const;
     // remove copy operators and make copying an explicit function
     explicit Tensor();
     explicit Tensor(const std::vector<size_t> &shape, TensorDType dtype);
@@ -233,6 +313,9 @@ namespace custom {
   
     Tensor operator+(Tensor &other);
     Tensor operator[](Index index) const;
+    Tensor operator[](std::initializer_list<IndexType> indices) const;
+
+    
     
   };
   
@@ -276,7 +359,7 @@ namespace custom {
       else if constexpr (std::is_same_v<T, int32_t>) dtype = TensorDType::INT32;
       else if constexpr (std::is_same_v<T, int64_t>) dtype = TensorDType::INT64;
       else {
-          throw std::runtime_error("Unsupported type for full (for now, only float, __half, __nv_bfloat16, int32_t, and int64_t are supported)");
+          throw std::runtime_error("tensor.h: Unsupported type for full (for now, only float, __half, __nv_bfloat16, int32_t, and int64_t are supported)");
       }
       custom::Tensor full(shape, dtype, device);
       full.owns_memory = true;
@@ -299,7 +382,7 @@ namespace custom {
               std::fill_n((int64_t *) tmp, full.nelem(), fill_value);
               break;
           default:
-              throw std::runtime_error("Unsupported type for full (for now, only float, __half, __nv_bfloat16, int32_t, and int64_t are supported)");
+              throw std::runtime_error("tensor.h: Unsupported type for full (for now, only float, __half, __nv_bfloat16, int32_t, and int64_t are supported)");
       }
       if (device < 0) {
           full.data = (std::byte *) tmp;
@@ -340,14 +423,14 @@ Tensor pad_sequence(std::vector<custom::Tensor*> sequences, bool batch_first, T 
     for (int i = 0; i < sequences.size(); i++) {
       max_length = std::max(max_length, sequences[i]->shape[0]);
       if (sequences[i]->ndim > 1) {
-        throw std::runtime_error("pad_sequence only supports 1D tensors for now");
+        throw std::runtime_error("tensor.h: pad_sequence only supports 1D tensors for now");
       }
       if (sequences[i]->dtype != dtype) {
           printf("Tensor %d dtype %d and dtype %d are not the same \n", i, sequences[i]->dtype, dtype);
-            throw std::runtime_error("All tensors must have the same dtype");
+            throw std::runtime_error("tensor.h: All tensors must have the same dtype");
         }
         if (sequences[i]->device != common_device) {
-          throw std::runtime_error("All tensors must have the same device");
+          throw std::runtime_error("tensor.h: All tensors must have the same device");
         }
     }
     for (int i = 0; i < sequences.size(); i++) {
@@ -362,7 +445,7 @@ Tensor pad_sequence(std::vector<custom::Tensor*> sequences, bool batch_first, T 
                 *sequences[i] = custom::concat(concat_list, 0);
             }
             else {
-                throw std::runtime_error("Invalid padding side");
+                throw std::runtime_error("tensor.h: Invalid padding side");
             }
         }
         else {

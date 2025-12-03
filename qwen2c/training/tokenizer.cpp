@@ -72,7 +72,7 @@ void add_tokenizer_config(TokenizerShell& tokenizer_shell, const std::string& co
     }
     
     if (tokenizer_shell.pad_token_id == -1) {
-        throw std::runtime_error("Pad token not found in tokenizer");
+        throw std::runtime_error("tokenizer.cpp: Pad token not found in tokenizer");
     }
 }
 
@@ -122,24 +122,23 @@ std::vector<std::string> decode_tensor(std::unique_ptr<Tokenizer>& tokenizer, cu
 
 std::variant<std::vector<std::string>, custom::Tensor> apply_chat_template(
     TokenizerShell& tokenizer_shell,
-    std::vector<nlohmann::json> chat, 
+    std::vector<nlohmann::ordered_json> chat, 
     bool tokenize, 
     bool add_generation_prompt, 
     bool padding
 ) {
-    
-    
     std::vector<std::string> templated_inputs;
-    
     for (size_t i = 0; i < chat.size(); i++) {
         // Build the context for minja
-        nlohmann::json context_data;
-        context_data["messages"] = chat[i];
+
+        minja::chat_template_inputs inputs = {
+            .messages = chat[i],
+            .add_generation_prompt = add_generation_prompt,
+        };
         templated_inputs.push_back(tokenizer_shell.chat_template.apply(
-            chat[i], {}, add_generation_prompt
+            inputs
         ));
     }
-
     if (tokenize) {
         custom::Tensor tokens = encode_batch_tensor(tokenizer_shell, templated_inputs, "right");
         return tokens;

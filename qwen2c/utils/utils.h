@@ -2,7 +2,6 @@
 #define QWEN2C_UTILS_H
 
 #include "dtype.h"
-#include "tensor.h"
 #include "cuda_common.h"
 #include <cudaTypedefs.h>
 
@@ -82,6 +81,22 @@ template<> struct tDType_t<TensorDType::FP32> {using type = float; };
 template<> struct tDType_t<TensorDType::BF16> {using type = __nv_bfloat16; };
 template<> struct tDType_t<TensorDType::FP16> {using type = __half; };
 
+template<typename T>
+inline bool tensordtype_match(TensorDType dtype) {
+    if (dtype == TensorDType::FP32) {
+        return std::is_same<T, float>::value;
+    }
+    else if (dtype == TensorDType::BF16) {
+        return std::is_same<T, __nv_bfloat16>::value;
+    }
+    else if (dtype == TensorDType::FP16) {
+        return std::is_same<T, __half>::value;
+    }
+    else {
+        return false;
+    }
+}
+
 template<TensorDType T>
 inline typename tDType_t<T>::type from_tensordtype() {
     if (T == TensorDType::FP32) {
@@ -105,8 +120,7 @@ class NvtxRange {
 };
 
 
-template <typename T>
-void pad_1d_tensor_right(custom::Tensor tensor, T pad_value, int length);
+
 // PFN_cuTensorMapEncodeTiled_v12000 get_cuTensorMapEncodeTiled_v12000();
 
 #endif  // QWEN2C_UTILS_H

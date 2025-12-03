@@ -260,7 +260,7 @@ void rmsnorm(custom::Tensor &inp, int dim, cudaStream_t stream,
              std::optional<custom::Tensor> &affines, bool is_prenorm,
              float eps) {
   if (!(inp.device > -1 && inp.ndim < 5)) {
-    throw std::runtime_error("rmsnorm expects a GPU tensor with ndim < 5");
+    throw std::runtime_error("rmsnorm.cu: rmsnorm expects a GPU tensor with ndim < 5");
   }
   bool has_affines = affines.has_value();
   bool has_residual = residual.has_value();
@@ -268,7 +268,7 @@ void rmsnorm(custom::Tensor &inp, int dim, cudaStream_t stream,
     dim += inp.ndim;
   }
   if (dim < 0 || dim > inp.ndim - 1) {
-    throw std::runtime_error("rmsnorm dimension out of range");
+    throw std::runtime_error("rmsnorm.cu: rmsnorm dimension out of range");
   }
   if (inp.dtype == TensorDType::FP32) {
     RMSNorm<float>(inp.get_data<float>(),
@@ -277,7 +277,7 @@ void rmsnorm(custom::Tensor &inp, int dim, cudaStream_t stream,
                    is_prenorm, has_affines, has_residual, dim, inp.ndim,
                    &(inp.shape[0]), &(inp.strides[0]), eps, stream);
   } else {
-    throw std::runtime_error("Unsupported dtype for rmsnorm");
+    throw std::runtime_error("rmsnorm.cu: Unsupported dtype for rmsnorm");
   }
   CUDA_CHECK(cudaGetLastError());
 }

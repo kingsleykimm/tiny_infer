@@ -91,7 +91,7 @@ void permute(T *inp, T *out, int dim1, int dim2, size_t *strides,
              cudaStream_t stream) {
   if (shape[ndim - 1] > 1024) {
     throw std::runtime_error(
-        "permute requires the last dimension to be <= 1024");
+        "transpose.cu: permute requires the last dimension to be <= 1024");
   }
   // temporary allocation of strides
   size_t *d_strides = nullptr;
@@ -124,7 +124,7 @@ void permute(custom::Tensor &inp, custom::Tensor &out, int dim1, int dim2,
              cudaStream_t stream) {
   if (inp.dtype != out.dtype) {
     throw std::runtime_error(
-        "permute requires the input and output to have the same dtype");
+        "transpose.cu: permute requires the input and output to have the same dtype");
   }
   size_t *strides = &(inp.strides[0]);
   size_t *shape = &(inp.shape[0]);

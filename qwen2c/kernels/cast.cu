@@ -21,12 +21,12 @@ void cast(custom::Tensor &inp, custom::Tensor &out, cudaStream_t stream) {
 
   if (inp.ndim != out.ndim) {
     throw std::runtime_error(
-        "cast input and output must have matching dimensions");
+        "cast.cu: cast input and output must have matching dimensions");
   }
   for (int i = 0; i < inp.ndim; ++i) {
     if (inp.shape[i] != out.shape[i]) {
       throw std::runtime_error(
-          "cast input and output must have matching sizes");
+          "cast.cu: cast input and output must have matching sizes");
     }
   }
 
@@ -41,7 +41,7 @@ void cast(custom::Tensor &inp, custom::Tensor &out, cudaStream_t stream) {
         inp.get_data<float>(), out.get_data<__nv_bfloat16>(), inp.nelem());
   } else {
     printf("inp dtype: %s, out dtype: %s\n", inp.dtype, out.dtype);
-    throw std::runtime_error("Unsupported cast operation");
+    throw std::runtime_error("cast.cu: Unsupported cast operation");
   }
   // printf("inp name: %s, out name: %s\n", inp.name.c_str(), out.name.c_str());
   CUDA_CHECK(cudaGetLastError());

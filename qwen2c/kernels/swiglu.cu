@@ -545,10 +545,10 @@ void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
   auto bK = Int<32>{};
 
   if (n % 64 != 0) {
-    throw std::runtime_error("swiglu n must be divisible by 64");
+    throw std::runtime_error("swiglu.cu: swiglu n must be divisible by 64");
   }
   if (k % 32 != 0) {
-    throw std::runtime_error("swiglu k must be divisible by 32");
+    throw std::runtime_error("swiglu.cu: swiglu k must be divisible by 32");
   }
   // m - which is always sequence length will never necessarily be divisibly by
   // 64
@@ -652,21 +652,21 @@ void swiglu(custom::Tensor &input, custom::Tensor &gate_weight,
   if (!(input.dtype == TensorDType::BF16 &&
         gate_weight.dtype == TensorDType::BF16 &&
         linear_weight.dtype == TensorDType::BF16)) {
-    throw std::runtime_error("swiglu expects input and weights use BF16 dtype");
+    throw std::runtime_error("swiglu.cu: swiglu expects input and weights use BF16 dtype");
   }
   if (!aligned_128_check(input.get_data<cute::bfloat16_t>())) {
-    throw std::runtime_error("swiglu input tensor must be 16-byte aligned");
+    throw std::runtime_error("swiglu.cu: swiglu input tensor must be 16-byte aligned");
   }
   if (!aligned_128_check(gate_weight.get_data<cute::bfloat16_t>())) {
     throw std::runtime_error(
-        "swiglu gate_weight tensor must be 16-byte aligned");
+        "swiglu.cu: swiglu gate_weight tensor must be 16-byte aligned");
   }
   if (!aligned_128_check(linear_weight.get_data<cute::bfloat16_t>())) {
     throw std::runtime_error(
-        "swiglu linear_weight tensor must be 16-byte aligned");
+        "swiglu.cu: swiglu linear_weight tensor must be 16-byte aligned");
   }
   if (!aligned_128_check(output.get_data<cute::bfloat16_t>())) {
-    throw std::runtime_error("swiglu output tensor must be 16-byte aligned");
+    throw std::runtime_error("swiglu.cu: swiglu output tensor must be 16-byte aligned");
   }
   int B = input.shape[0];
   int S = input.shape[1];
@@ -683,7 +683,7 @@ void swiglu(custom::Tensor &input, custom::Tensor &gate_weight,
       residual_ptr = residual->get_data<cute::bfloat16_t>();
     } else {
       throw std::runtime_error(
-          "swiglu residual tensor must be FP32 or BF16 dtype");
+          "swiglu.cu: swiglu residual tensor must be FP32 or BF16 dtype");
     }
   }
   if (output.dtype == TensorDType::FP32) {
@@ -701,7 +701,7 @@ void swiglu(custom::Tensor &input, custom::Tensor &gate_weight,
                           stream,
                           reinterpret_cast<cute::bfloat16_t *>(residual_ptr));
   } else {
-    throw std::runtime_error("swiglu output tensor must be FP32 or BF16 dtype");
+    throw std::runtime_error("swiglu.cu: swiglu output tensor must be FP32 or BF16 dtype");
   }
   CUDA_CHECK(cudaGetLastError());
   CUDA_CHECK(cudaDeviceSynchronize());

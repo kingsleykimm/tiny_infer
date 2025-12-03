@@ -13,9 +13,8 @@
     
     void softmax(custom::Tensor& inp, int dim, cudaStream_t stream);
 
-    void vocab_softmax(custom::Tensor &inp, custom::Tensor &out,
-        float temperature = 1.0f, bool greedy = false, int top_k = 0,
-        cudaStream_t stream = nullptr);
+    void vocab_softmax(custom::Tensor &inp, custom::Tensor &out, std::optional<custom::Tensor> logprobs = std::nullopt,
+        float temperature = 1.0f, bool greedy = false, int top_k = 0, float top_p = 0.0f, float repetition_penalty = 1.0f, cudaStream_t stream = nullptr);
     
     void rmsnorm(custom::Tensor &inp, int dim, cudaStream_t stream, std::optional<custom::Tensor>& residual, std::optional<custom::Tensor>& affines, bool is_prenorm, float eps);
     

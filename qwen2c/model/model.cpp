@@ -386,7 +386,7 @@ void add_generation_config(Qwen2ModelConfig& config, const std::string& generati
 /*
 Input batch is of shape (batch_size, seq_len), assume padding is done, possibly, and then we look at the 
 */
-custom::Tensor Qwen2Model::forward(custom::Tensor& batch, 
+custom::Tensor Qwen2Model::forward(custom::Tensor& batch, std::vector<std::vector<bool>> seen_tokens,
     cublasLtContext *handle, std::byte *workspace, size_t workspace_size,
     cudaStream_t stream) {
 
@@ -407,19 +407,19 @@ custom::Tensor Qwen2Model::forward(custom::Tensor& batch,
     custom::Tensor logits = this->lm_head.forward(act_bf16, handle, workspace, workspace_size, stream, false);
     logits.name = "logits";
     if (logits.ndim != 3 || logits.shape[2] != this->config.vocab_size) {
-        throw std::runtime_error("logits should be of shape (batch_size, seq_len, vocab_size)");
+        throw std::runtime_error("model.cpp: logits should be of shape (batch_size, seq_len, vocab_size)");
     }
     // need to perform softmax here
+    custom::Tensor token_inds = custom::empty({logits.shape[0], logits.shape[1]}, TensorDType::INT32, logits.device);
     if (this->config.generation_config.do_sample) {
-        throw std::runtime_error("do sample is not implemented for now");
-        custom::Tensor vocab_probs = custom::empty_like(logits, TensorDType::FP32);
-        vocab_softmax(logits, vocab_probs, this->config.generation_config.temperature, false, stream);
-        // need to perform a sampling here? a kernel 
+        // custom::Tensor vocab_probs = custom::empty_like(logits, TensorDType::FP32);
+        vocab_softmax(logits, token_inds, std::nullopt, this->config.generation_config.temperature,
+             false, this->config.generation_config.top_k, this->config.generation_config.top_p, 
+             this->config.generation_config.repetition_penalty, stream);
     }
     else {
-        custom::Tensor token_inds = custom::empty({logits.shape[0], logits.shape[1]}, TensorDType::INT32, logits.device);
         token_inds.name = "token_inds";
-        vocab_softmax(logits, token_inds, 1.0f, true, stream);
-        return token_inds;   
+        vocab_softmax(logits, token_inds, std::nullopt, 1.0f, true, 0, 0.0f, 1.0f, stream);
     }
+    return token_inds;
 }

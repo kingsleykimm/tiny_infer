@@ -34,7 +34,7 @@ std::vector<std::string> decode_tensor(std::unique_ptr<Tokenizer>& tokenizer, cu
 // chat is a vector of conversations, each conversation is a JSON array of {"role": ..., "content": ...}
 std::variant<std::vector<std::string>, custom::Tensor> apply_chat_template(
     TokenizerShell& tokenizer_shell,
-    std::vector<nlohmann::json> chat, 
+    std::vector<nlohmann::ordered_json> chat, 
     bool tokenize = false, 
     bool add_generation_prompt = false, 
     bool padding = false);

@@ -49,11 +49,11 @@ void cutlass_matmul(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C,
 
   if (!(A.dtype == B.dtype && C.dtype == D.dtype)) {
     throw std::runtime_error(
-        "cutlass_matmul expects matching input/output dtypes");
+        "matmul.cu: cutlass_matmul expects matching input/output dtypes");
   }
   if (!(A.device == B.device && B.device == C.device && C.device == D.device)) {
     throw std::runtime_error(
-        "cutlass_matmul tensors must live on the same device");
+        "matmul.cu: cutlass_matmul tensors must live on the same device");
   }
 
   int m = A.shape[A.ndim - 2];
@@ -98,7 +98,7 @@ void cutlass_matmul(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C,
   } else {
     printf("Error: Unsupported dtype combination for cutlass_matmul\n");
     throw std::runtime_error(
-        "Unsupported dtype combination for cutlass_matmul");
+        "matmul.cu: Unsupported dtype combination for cutlass_matmul");
   }
 }
 
@@ -255,7 +255,7 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
     }
   } else if (batch_size_B > 1) {
     if (batch_size_A > 1 && batch_size_B != batch_size_A) {
-      throw std::runtime_error("matmul_cublaslt requires matching batch sizes "
+      throw std::runtime_error("matmul.cu: matmul_cublaslt requires matching batch sizes "
                                "when both A and B are batched");
     }
     int64_t B_stride = static_cast<int64_t>(k) * n;

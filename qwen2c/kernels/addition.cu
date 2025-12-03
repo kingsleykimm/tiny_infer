@@ -65,11 +65,11 @@ void add(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C,
          cudaStream_t stream) {
 
   if (A.nelem() != B.nelem() || A.nelem() != C.nelem()) {
-    throw std::runtime_error("A, B, C must have the same number of elements");
+    throw std::runtime_error("addition.cu: A, B, C must have the same number of elements");
   }
 
   if (A.nelem() % 2 != 0) {
-    throw std::runtime_error("A.nelem() must be divisible by 2");
+    throw std::runtime_error("addition.cu: A.nelem() must be divisible by 2");
   }
 
   dim3 block(1024);
@@ -111,6 +111,6 @@ void add(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C,
         A.get_data<__nv_bfloat16>(), B.get_data<__nv_bfloat16>(),
         C.get_data<__nv_bfloat16>(), A.nelem());
   } else {
-    throw std::runtime_error("Unsupported data type");
+    throw std::runtime_error("addition.cu: Unsupported data type");
   }
 }

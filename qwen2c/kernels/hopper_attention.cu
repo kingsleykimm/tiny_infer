@@ -388,8 +388,8 @@ void kernel_attention(TQ *Query, TK *Key, TV *Value, TO *Output, float *lse,
                       int N, cudaStream_t stream) {
 
   if (num_q_heads < num_k_heads || num_q_heads % num_k_heads != 0) {
-    throw std::runtime_error(
-        "kernel_attention expects num_q_heads >= num_k_heads and divisible");
+    throw std::runtime_error("hopper_attention.cu: kernel_attention expects "
+                             "num_q_heads >= num_k_heads and divisible");
   }
   auto bM = Int<64>{};
   auto bN = Int<32>{};
@@ -470,6 +470,7 @@ void kernel_attention(TQ *Query, TK *Key, TV *Value, TO *Output, float *lse,
   // CUDA_CHECK(cudaDeviceSynchronize());
 }
 
+// should taken in padding mask
 void cutlass_attention_bf16_fp32(custom::Tensor &Query, custom::Tensor &Key,
                                  custom::Tensor &Value, custom::Tensor &O,
                                  custom::Tensor &lse, cudaStream_t stream) {
@@ -488,8 +489,9 @@ void cutlass_attention_bf16_fp32(custom::Tensor &Query, custom::Tensor &Key,
   if (!(Query.dtype == TensorDType::BF16 && Key.dtype == TensorDType::BF16 &&
         Value.dtype == TensorDType::BF16 && O.dtype == TensorDType::BF16 &&
         lse.dtype == TensorDType::FP32)) {
-    throw std::runtime_error("cutlass_attention_bf16_fp32 expects BF16 Q/K/V/O "
-                             "and FP32 lse tensors");
+    throw std::runtime_error(
+        "hopper_attention.cu: cutlass_attention_bf16_fp32 expects BF16 Q/K/V/O "
+        "and FP32 lse tensors");
   }
 
   kernel_attention(

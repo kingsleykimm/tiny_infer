@@ -41,7 +41,7 @@ template <typename T>
 void RoPE(T *A, float rope_theta, size_t batch_size, size_t num_heads,
           size_t seq_len, size_t head_dim, cudaStream_t stream) {
   if (head_dim % 2 != 0) {
-    throw std::runtime_error("RoPE head_dim must be even");
+    throw std::runtime_error("rope.cu: RoPE head_dim must be even");
   }
 
   const int num_threads = 128;
@@ -82,7 +82,7 @@ void RoPE(custom::Tensor &A, float rope_theta, cudaStream_t stream) {
     RoPE<__nv_bfloat16>(A.get_data<__nv_bfloat16>(), rope_theta, batch_size,
                         num_heads, seq_len, head_dim, stream);
   } else {
-    throw std::runtime_error("RoPE only supports FP32 or BF16 tensors");
+    throw std::runtime_error("rope.cu: RoPE only supports FP32 or BF16 tensors");
   }
   CUDA_CHECK(cudaGetLastError());
 }
