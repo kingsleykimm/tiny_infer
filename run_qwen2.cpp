@@ -30,38 +30,36 @@ void single_batch_inference_testing(
     };
     std::vector<nlohmann::ordered_json> batch = {conversation};
     size_t batch_size = batch.size();
-    std::vector<std::vector<bool>> seen_tokens;
-    for (int i = 0; i < batch_size; i++) {
-        seen_tokens.push_back(std::vector<bool>(model->config.vocab_size, false));
-    }
+    custom::Tensor seen_tokens = custom::full({batch_size, static_cast<size_t>(model->config.vocab_size)}, false, -1);
     // tokenize=true, add_generation_prompt=true
     std::vector<std::string> templated_string = std::get<std::vector<std::string>>(apply_chat_template(tokenizer_shell, batch, false, true));
 
     custom::Tensor tokens_tensor = std::get<custom::Tensor>(apply_chat_template(tokenizer_shell, batch, true, true));
     // const std::string test_string = "Hello, how are you?";
     tokens_tensor.name = "tokens_tensor";
-    tokens_tensor = tokens_tensor.to(model->device);
+
+    // custom::Tensor logits = model->forward(
+    //     tokens_tensor, handle, (std::byte *) cublaslt_workspace,
+    //     cublaslt_workspace_size, nullptr);
+    // printf("top k logits shape: %s\n", logits.shape_to_string().c_str());
     
-    for (int i = 0; i < model->config.max_model_length; i++) {
-        custom::Tensor output = model->forward(tokens_tensor, seen_tokens, handle, (std::byte *) cublaslt_workspace,
-             cublaslt_workspace_size, nullptr); // output is on model device
-        // test_utils::inspect_tensor(output, 20);
-        custom::Tensor next_token = output[{":", -1}];
-        broadcast_to(next_token, tokens_tensor);
-        std::vector<custom::Tensor*> tokens_tensor_list = {&tokens_tensor, &next_token};
-        tokens_tensor = custom::concat(tokens_tensor_list, -1);
-        std::vector<int32_t> next_token_batch = next_token.tolist<int32_t>();
-        for (int b = 0; b < batch_size; b++) {
-            int32_t token = next_token_batch[b];
-            seen_tokens[b][token] = true;
-            if (next_token_batch[b] == model->config.eos_token_id) {
-            }
-        }
+    // custom::Tensor last_token_logits = logits[{0, ":", 3 }]; // shape (num_heads, head_dim)
+    // test_utils::inspect_tensor(last_token_logits, 20);
 
-    }
+    // torch::Tensor torch_logits = logits.to_torch_tensor();
+    // std::tuple<torch::Tensor, torch::Tensor> top_k_logits = torch_logits.flatten().topk(20);
+    // torch::Tensor values = std::get<0>(top_k_logits);
+    // torch::Tensor indices = std::get<1>(top_k_logits);
 
-    tokens_tensor = tokens_tensor.to(-1);
-    std::vector<std::string> out_token = decode_tensor(tokenizer_shell.tokenizer, tokens_tensor);
+    // for (int i = 0; i < 20; i++) {
+    //     printf("token[%d]: %d, logit[%d]: %f\n", i, indices[i].item<int>(), i, values[i].item<float>());
+    // }
+    
+    custom::Tensor output = model->generate(tokens_tensor, handle, (std::byte *) cublaslt_workspace,
+        cublaslt_workspace_size, model->config.max_model_length, nullptr);
+    printf("output shape: %s\n", output.shape_to_string().c_str());
+    custom::Tensor output_tensor = output.to(-1);
+    std::vector<std::string> out_token = decode_tensor(tokenizer_shell.tokenizer, output_tensor);
     printf("out : %s \n", out_token[0].c_str());
 }
 

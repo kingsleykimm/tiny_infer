@@ -18,7 +18,12 @@ __global__ void cast_kernel(float *inp, __nv_bfloat16 *out, int n) {
 }
 
 void cast(custom::Tensor &inp, custom::Tensor &out, cudaStream_t stream) {
-
+  NvtxRange range("cast");
+  if (inp.dtype == out.dtype) {
+    printf("inp and out are the same dtype\n");
+    out = std::move(inp);
+    return;
+  }
   if (inp.ndim != out.ndim) {
     throw std::runtime_error(
         "cast.cu: cast input and output must have matching dimensions");
@@ -36,9 +41,11 @@ void cast(custom::Tensor &inp, custom::Tensor &out, cudaStream_t stream) {
   if (inp.dtype == TensorDType::BF16 && out.dtype == TensorDType::FP32) {
     cast_kernel<<<grid, block, 0, stream>>>(inp.get_data<__nv_bfloat16>(),
                                             out.get_data<float>(), inp.nelem());
+    CUDA_SYNC_DEBUG();
   } else if (inp.dtype == TensorDType::FP32 && out.dtype == TensorDType::BF16) {
     cast_kernel<<<grid, block, 0, stream>>>(
         inp.get_data<float>(), out.get_data<__nv_bfloat16>(), inp.nelem());
+    CUDA_SYNC_DEBUG();
   } else {
     printf("inp dtype: %s, out dtype: %s\n", inp.dtype, out.dtype);
     throw std::runtime_error("cast.cu: Unsupported cast operation");

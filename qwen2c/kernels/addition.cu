@@ -63,7 +63,7 @@ template <typename T> __global__ void add_kernel(T *A, T *B, T *C, int N) {
 }
 void add(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C,
          cudaStream_t stream) {
-
+  NvtxRange range("add");
   if (A.nelem() != B.nelem() || A.nelem() != C.nelem()) {
     throw std::runtime_error("addition.cu: A, B, C must have the same number of elements");
   }
@@ -86,6 +86,7 @@ void add(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C,
     add_kernel<<<grid, block, 0, stream>>>(A.get_data<float>(),
                                            B.get_data<float>(),
                                            C.get_data<float>(), A.nelem());
+    CUDA_SYNC_DEBUG();
   } else if (A.dtype == TensorDType::FP16) {
     if (A.nelem() % 8 == 0) {
       grid = dim3(((A.nelem() / 8) + 1024 - 1) / 1024);
@@ -97,6 +98,7 @@ void add(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C,
     add_kernel<__half>
         <<<grid, block, 0, stream>>>(A.get_data<__half>(), B.get_data<__half>(),
                                      C.get_data<__half>(), A.nelem());
+    CUDA_SYNC_DEBUG();
   } else if (A.dtype == TensorDType::BF16) {
 
     if (A.nelem() % 8 == 0) {
@@ -110,6 +112,7 @@ void add(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C,
     add_kernel<__nv_bfloat16><<<grid, block, 0, stream>>>(
         A.get_data<__nv_bfloat16>(), B.get_data<__nv_bfloat16>(),
         C.get_data<__nv_bfloat16>(), A.nelem());
+    CUDA_SYNC_DEBUG();
   } else {
     throw std::runtime_error("addition.cu: Unsupported data type");
   }

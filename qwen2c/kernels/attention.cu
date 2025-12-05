@@ -164,7 +164,7 @@ template <typename T>
 void attention(T *Q, T *K, T *V, T *O, float *lse, std::string type, size_t B,
                size_t H, size_t N, size_t D, cudaStream_t stream,
                bool use_wmma) {
-
+  NvtxRange range("flash_attention");
   // notes: to make sure memory is coalesced
   // to ensure correct warp shuffles, BN % 32 == 0, BN >= 32
   // assume square thread blocks (32, 32) = 1024 num_threads, with BN, BD =
@@ -194,6 +194,7 @@ void attention(T *Q, T *K, T *V, T *O, float *lse, std::string type, size_t B,
   } else {
     masked_flash_attention<T><<<grid, block, sMemSize, stream>>>(
         Q, K, V, O, lse, BN, BD, N, D, scale_factor);
+    CUDA_SYNC_DEBUG();
   }
 }
 

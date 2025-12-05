@@ -183,13 +183,13 @@ custom::Tensor shallow_copy(custom::Tensor& self) {
     return copy;
 }
 
-custom::Tensor deepcopy(custom::Tensor& self) {
+custom::Tensor deepcopy(custom::Tensor& self, cudaStream_t stream) {
     std::byte * data = nullptr;
     if (self.device >= 0) {
         // GPU to GPU
         CUDA_CHECK(cudaSetDevice(self.device));
         CUDA_CHECK(cudaMalloc(&data, self.nbytes()));
-        CUDA_CHECK(cudaMemcpy(data, self.data, self.nbytes(), cudaMemcpyDeviceToDevice));
+        CUDA_CHECK(cudaMemcpyAsync(data, self.data, self.nbytes(), cudaMemcpyDeviceToDevice, stream));
     }
     else {
         // CPU to CPU
@@ -321,7 +321,12 @@ custom::Tensor concat(std::vector<custom::Tensor*> tensors, int dim) {
     TensorDType common_dtype = tensors[0]->dtype;
     std::array<size_t, 5> common_shape = tensors[0]->shape;
     common_shape[dim] = 0;
-
+    int largest_tensor_ind = 0;
+    for (int i = 0; i < tensors.size(); i++) {
+        if (tensors[i]->ndim > tensors[largest_tensor_ind]->ndim) {
+            largest_tensor_ind = i;
+        }
+    }
     for (int i = 0; i < tensors.size(); ++i) {
         new_dim_size += tensors[i]->shape[dim];
         if (common_device != tensors[i]->device || common_dtype != tensors[i]->dtype) {
@@ -334,7 +339,7 @@ custom::Tensor concat(std::vector<custom::Tensor*> tensors, int dim) {
         if (tmp_shape != common_shape) {
             throw std::runtime_error("tensor.cpp: concat requires tensors to share the same shape for non-concat dimensions");
         }
-        if (tensors[i]->ndim != tensors[0]->ndim) {
+        if (tensors[i]->ndim != tensors[largest_tensor_ind]->ndim) {
             throw std::runtime_error("tensor.cpp: concat requires tensors to share the same rank");
         }
 
@@ -486,6 +491,7 @@ custom::Tensor squeeze(custom::Tensor& other) {
             new_shape.push_back(other.shape[i]);
         }
     }
+    // in the case of shape (1,) we return an empty tensor
     custom::Tensor new_tens = custom::Tensor(new_shape, other.data, false, other.device, other.dtype);
     return std::move(new_tens);
 }
@@ -697,7 +703,11 @@ custom::Tensor custom::Tensor::operator[](Index index) const {
             else {
                 throw std::runtime_error("tensor.cpp: Invalid index string");   
             }
-    }
+        }
+        else if (std::holds_alternative<std::reference_wrapper<Tensor>>(index_type)) {
+            Tensor& custom_tensor = std::get<std::reference_wrapper<Tensor>>(index_type);
+            torch_indices.push_back(custom_tensor.to_torch_tensor());
+        }
 
     }
     torch::Tensor torch_slice = torch_copy.index(torch_indices);
@@ -736,12 +746,99 @@ Tensor custom::Tensor::operator[](std::initializer_list<IndexType> indices) cons
                 throw std::runtime_error("tensor.cpp: Invalid index string");   
             }
         }
+        else if (std::holds_alternative<std::reference_wrapper<Tensor>>(index)) {
+            Tensor& custom_tensor = std::get<std::reference_wrapper<Tensor>>(index);
+            torch_indices.push_back(custom_tensor.to_torch_tensor());
+        }
         cur_ind++;
     }
     torch::Tensor torch_slice = torch_copy.index(torch_indices);
     custom::Tensor new_tensor_view = custom::from_torch_tensor(torch_slice);
     custom::Tensor indexed_tensor = custom::deepcopy(new_tensor_view);
     return std::move(indexed_tensor);
+}
+
+template <typename T>
+void custom::Tensor::index_put(Index index, T value) {
+    if (this->device >= 0) {
+        printf("Warning - performing index_put on a GPU is implemented, but is not recommended because it is slow\n");
+    }
+    if (!tensordtype_match<T>(this->dtype)) {
+        throw std::runtime_error("tensor.cpp: Index put value type does not match tensor dtype");
+    }
+    torch::Tensor torch_copy = this->to_torch_tensor();
+    std::vector<at::indexing::TensorIndex> torch_indices;
+    for (int i = 0; i < index.ndim; i++) {
+        IndexType index_type = index.index[i];
+        if (std::holds_alternative<int>(index_type)) {
+            torch_indices.push_back(std::get<int>(index_type));
+        }
+        else if (std::holds_alternative<Slice>(index_type)) {
+            Slice custom_slice = std::get<Slice>(index_type);
+            at::indexing::Slice slice(custom_slice.start, custom_slice.end, custom_slice.step);
+            torch_indices.push_back(slice);
+        }
+        else if (std::holds_alternative<std::string>(index_type)) {
+            std::string custom_string = std::get<std::string>(index_type);
+            if (custom_string == "...") {
+                torch_indices.push_back(at::indexing::Ellipsis);
+                break;
+            }
+            else if (custom_string == ":") {
+                torch_indices.push_back(at::indexing::Slice(0, this->shape[i], 1));
+            }
+            else {
+                throw std::runtime_error("tensor.cpp: Invalid index string");   
+            }
+        }
+        else if (std::holds_alternative<std::reference_wrapper<Tensor>>(index_type)) {
+            Tensor& custom_tensor = std::get<std::reference_wrapper<Tensor>>(index_type);
+            torch_indices.push_back(custom_tensor.to_torch_tensor());
+        }
+    }
+    torch_copy.index_put_(torch_indices, value);
+
+}
+template <typename T>
+void custom::Tensor::index_put(std::initializer_list<IndexType> indices, T value) {
+    if (this->device >= 0) {
+        printf("Warning - performing index_put on a GPU is implemented, but is not recommended because it is slow\n");
+    }
+    if (!tensordtype_match<T>(this->dtype)) {
+        throw std::runtime_error("tensor.cpp: Index put value type does not match tensor dtype");
+    }
+    torch::Tensor torch_copy = this->to_torch_tensor();
+    std::vector<at::indexing::TensorIndex> torch_indices;
+    int cur_ind = 0;
+    for (IndexType index: indices) {
+        if (std::holds_alternative<int>(index)) {
+            torch_indices.push_back(std::get<int>(index));
+        }
+        else if (std::holds_alternative<Slice>(index)) {
+            Slice custom_slice = std::get<Slice>(index);
+            at::indexing::Slice slice(custom_slice.start, custom_slice.end, custom_slice.step);
+            torch_indices.push_back(slice);
+        }
+        else if (std::holds_alternative<std::string>(index)) {
+            std::string custom_string = std::get<std::string>(index);
+            if (custom_string == "...") {
+                torch_indices.push_back(at::indexing::Ellipsis);
+                break;
+            }
+            else if (custom_string == ":") {
+                torch_indices.push_back(at::indexing::Slice(0, this->shape[cur_ind], 1));
+            }
+            else {
+                throw std::runtime_error("tensor.cpp: Invalid index string");   
+            }
+        }
+        else if (std::holds_alternative<std::reference_wrapper<Tensor>>(index)) {
+            Tensor& custom_tensor = std::get<std::reference_wrapper<Tensor>>(index);
+            torch_indices.push_back(custom_tensor.to_torch_tensor());
+        }
+        cur_ind++;
+    }
+    torch_copy.index_put_(torch_indices, value);
 }
 
 
@@ -852,5 +949,16 @@ custom::Tensor custom::Tensor::operator+(custom::Tensor &other) {
     add(*this, other, result, nullptr);
     return result;
 }
+
+// Explicit template instantiations for index_put
+template void custom::Tensor::index_put<float>(Index index, float value);
+template void custom::Tensor::index_put<bool>(Index index, bool value);
+template void custom::Tensor::index_put<int32_t>(Index index, int32_t value);
+template void custom::Tensor::index_put<int64_t>(Index index, int64_t value);
+
+template void custom::Tensor::index_put<float>(std::initializer_list<IndexType> indices, float value);
+template void custom::Tensor::index_put<bool>(std::initializer_list<IndexType> indices, bool value);
+template void custom::Tensor::index_put<int32_t>(std::initializer_list<IndexType> indices, int32_t value);
+template void custom::Tensor::index_put<int64_t>(std::initializer_list<IndexType> indices, int64_t value);
 
 }

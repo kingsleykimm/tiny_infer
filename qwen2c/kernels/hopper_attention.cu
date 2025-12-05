@@ -386,7 +386,7 @@ template <class TQ, class TK, class TV, class TO>
 void kernel_attention(TQ *Query, TK *Key, TV *Value, TO *Output, float *lse,
                       int B, int num_q_heads, int num_k_heads, int M, int K,
                       int N, cudaStream_t stream) {
-
+  NvtxRange range("hopper_attention");
   if (num_q_heads < num_k_heads || num_q_heads % num_k_heads != 0) {
     throw std::runtime_error("hopper_attention.cu: kernel_attention expects "
                              "num_q_heads >= num_k_heads and divisible");
@@ -466,6 +466,7 @@ void kernel_attention(TQ *Query, TK *Key, TV *Value, TO *Output, float *lse,
                                     cta_tiler, Query, sMemQ, tma_q, Key, sMemK,
                                     tma_k, Value, sMemV, tma_v, Output, sMemP,
                                     tiled_mma_qk, tiled_mma_pv, dO, lse, scale);
+  CUDA_SYNC_DEBUG();
   CUTE_CHECK_LAST();
   // CUDA_CHECK(cudaDeviceSynchronize());
 }

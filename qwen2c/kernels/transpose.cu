@@ -89,6 +89,7 @@ template <typename T>
 void permute(T *inp, T *out, int dim1, int dim2, size_t *strides,
              size_t *new_strides, size_t *shape, int ndim, size_t nelem,
              cudaStream_t stream) {
+  NvtxRange range("permute");
   if (shape[ndim - 1] > 1024) {
     throw std::runtime_error(
         "transpose.cu: permute requires the last dimension to be <= 1024");
@@ -113,6 +114,7 @@ void permute(T *inp, T *out, int dim1, int dim2, size_t *strides,
   size_t sMemsize = sizeof(T) * block.x;
   permute_kernel<T><<<grid, block, sMemsize, stream>>>(
       inp, out, dim1, dim2, d_strides, d_new_strides, d_shape, nelem, B1, B2);
+  CUDA_SYNC_DEBUG();
   CUDA_CHECK(cudaGetLastError());
   // CUDA_CHECK(cudaDeviceSynchronize());
   CUDA_CHECK(cudaFree(d_strides));

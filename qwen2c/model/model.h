@@ -93,11 +93,13 @@ class Qwen2Model : public Model {
         Qwen2ModelConfig config;
         std::vector<custom::Weight> weights;
         int device;
-        custom::Tensor forward(custom::Tensor& batch, std::vector<std::vector<bool>> seen_tokens,
+        custom::Tensor forward(custom::Tensor& batch,
             cublasLtContext *handle, std::byte *workspace, size_t workspace_size,
             cudaStream_t stream);
-        
+        custom::Tensor generate(custom::Tensor& batch, cublasLtContext *handle, 
+            std::byte *workspace, size_t workspace_size, int max_tokens = -1, cudaStream_t stream = nullptr);
         bool organized = false;
+        bool interleaved = false;
         void organize_model();
         void weights_print() {
             printf("Model info for: %s, type: %s \n", model_type.c_str(), type_to_string(dtype).c_str());

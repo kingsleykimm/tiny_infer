@@ -21,6 +21,9 @@ Tensor class is a data type that represents contiguous memory store, will be the
 main building block of the entire backbone Going to base this mostly off Pytorch
 */
 namespace custom {
+
+
+  struct Tensor;
   // include this stuff later
   const std::string Ellipsis = "...";
   const std::string Newaxis = "newaxis";
@@ -44,7 +47,7 @@ namespace custom {
 
   using Colon = Slice;
 
-  using IndexType = std::variant<int, Slice, std::string>;
+  using IndexType = std::variant<int, Slice, std::string, std::reference_wrapper<Tensor>>;
 
   struct Index {
     std::array<IndexType, 5> index;
@@ -234,9 +237,7 @@ namespace custom {
   }
   template<typename T>
   inline std::vector<T> tolist() { // for now only supports 1D tensors
-    if (this->ndim > 1) {
-      throw std::runtime_error("tensor.h: tolist only supports 1D tensors");
-    }
+    // this method is equivalent to flatten, use with caution
     if (!tensordtype_match<T>(this->dtype)) {
       throw std::runtime_error("tensor.h: tolist: TensorDType and T do not match");
     }
@@ -315,6 +316,12 @@ namespace custom {
     Tensor operator[](Index index) const;
     Tensor operator[](std::initializer_list<IndexType> indices) const;
 
+    // Template declarations (explicitly instantiated in tensor.cpp for common types)
+    template <typename T>
+    void index_put(Index index, T value);
+    
+    template <typename T>
+    void index_put(std::initializer_list<IndexType> indices, T value);
     
     
   };
@@ -336,7 +343,7 @@ namespace custom {
 
   Tensor repeat_interleave (Tensor& self, int dim, size_t num_repeats);
 
-  Tensor deepcopy(Tensor& self);
+  Tensor deepcopy(Tensor& self, cudaStream_t stream = nullptr);
 
   Tensor shallow_copy(Tensor& self);
 
@@ -358,6 +365,7 @@ namespace custom {
       else if constexpr(std::is_same_v<T, __nv_bfloat16>) dtype = TensorDType::BF16;
       else if constexpr (std::is_same_v<T, int32_t>) dtype = TensorDType::INT32;
       else if constexpr (std::is_same_v<T, int64_t>) dtype = TensorDType::INT64;
+      else if constexpr (std::is_same_v<T, bool>) dtype = TensorDType::BOOL;
       else {
           throw std::runtime_error("tensor.h: Unsupported type for full (for now, only float, __half, __nv_bfloat16, int32_t, and int64_t are supported)");
       }
@@ -381,8 +389,11 @@ namespace custom {
           case TensorDType::INT64:
               std::fill_n((int64_t *) tmp, full.nelem(), fill_value);
               break;
+          case TensorDType::BOOL:
+              std::fill_n((bool *) tmp, full.nelem(), fill_value);
+              break;
           default:
-              throw std::runtime_error("tensor.h: Unsupported type for full (for now, only float, __half, __nv_bfloat16, int32_t, and int64_t are supported)");
+              throw std::runtime_error("tensor.h: Unsupported type for full (for now, only float, __half, __nv_bfloat16, int32_t, bool, and int64_t are supported)");
       }
       if (device < 0) {
           full.data = (std::byte *) tmp;

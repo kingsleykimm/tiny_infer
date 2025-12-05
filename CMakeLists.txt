@@ -13,6 +13,12 @@ set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 set(ENV{CUDACXX} /sw/ubuntu2204/ebu082025/software/common/core/cuda/12.8.1/bin/nvcc)
 
+# Debug options
+option(CUDA_DEBUG_SYNC "Add cudaDeviceSynchronize after kernel launches for debugging" OFF)
+if(CUDA_DEBUG_SYNC)
+  add_compile_definitions(CUDA_DEBUG_SYNC=1)
+endif()
+
 # Output directories
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
@@ -387,6 +393,7 @@ foreach(TEST_SOURCE ${TEST_SOURCES})
         CUDA::cublas
         CUDA::cublasLt
         CUDA::nvml
+        CUDA::nvtx3
         ${NCCL_LIBRARIES}
         ${MPI_LIBRARIES}
         ${CUDNN_LIBRARIES}

@@ -7,6 +7,7 @@
 #include <cassert>
 #include <regex>
 #include <nlohmann/json.hpp>
+#include <chrono>
 
 #include "model.h"
 #include "../utils/cuda_common.h"
@@ -185,6 +186,7 @@ void Qwen2Model::organize_model() {
                 int layer_num = std::stoi(layer_num_matches[1]);
                 if (layer_num >= this->attention_layers.size()) {
                     this->attention_layers.push_back(Attention());
+                    this->attention_layers[layer_num].interleaved = this->interleaved;
                 }
                 if (name.find("self_attn") != std::string::npos) {
                     std::regex pattern(R"(model\.layers\.(\d+)\.self_attn\.(\w+)\.(\w+))");
@@ -386,13 +388,14 @@ void add_generation_config(Qwen2ModelConfig& config, const std::string& generati
 /*
 Input batch is of shape (batch_size, seq_len), assume padding is done, possibly, and then we look at the 
 */
-custom::Tensor Qwen2Model::forward(custom::Tensor& batch, std::vector<std::vector<bool>> seen_tokens,
+custom::Tensor Qwen2Model::forward(custom::Tensor& batch,
     cublasLtContext *handle, std::byte *workspace, size_t workspace_size,
     cudaStream_t stream) {
 
     custom::Tensor act = this->embed_tokens.forward(batch, stream);
     for (int i = 0; i < this->attention_layers.size(); ++i) {
-        act = this->attention_layers[i].forward(act, this->config.head_dim, this->config.rope_theta, handle, workspace, workspace_size, stream);
+        act = this->attention_layers[i].forward(act, this->config.head_dim, this->config.rope_theta, 
+            handle, workspace, workspace_size, stream);
         // if (i == 0) {
         //     custom::Index index = {0, static_cast<int>(act.shape[1] - 1)};
         //     printf("seq ind  %d: %s\n", index[1], act[index].to_string(15).c_str());
@@ -409,17 +412,54 @@ custom::Tensor Qwen2Model::forward(custom::Tensor& batch, std::vector<std::vecto
     if (logits.ndim != 3 || logits.shape[2] != this->config.vocab_size) {
         throw std::runtime_error("model.cpp: logits should be of shape (batch_size, seq_len, vocab_size)");
     }
+    return logits;
+
+}
+
+custom::Tensor Qwen2Model::generate(custom::Tensor& batch, cublasLtContext *handle, 
+    std::byte *workspace, size_t workspace_size, int max_tokens, cudaStream_t stream) {
     // need to perform softmax here
-    custom::Tensor token_inds = custom::empty({logits.shape[0], logits.shape[1]}, TensorDType::INT32, logits.device);
-    if (this->config.generation_config.do_sample) {
-        // custom::Tensor vocab_probs = custom::empty_like(logits, TensorDType::FP32);
-        vocab_softmax(logits, token_inds, std::nullopt, this->config.generation_config.temperature,
-             false, this->config.generation_config.top_k, this->config.generation_config.top_p, 
-             this->config.generation_config.repetition_penalty, stream);
+    // size (batch_size, 1) 
+    
+    size_t batch_size = batch.shape[0];
+    custom::Tensor seen_tokens = custom::empty({batch_size, static_cast<size_t>(this->config.vocab_size)}, TensorDType::BOOL, -1);
+    seen_tokens.name = "seen_tokens";
+    printf("batch device: %d \n", batch.device);
+    for (size_t i = 0; i < batch_size; i++ ) {
+        custom::Tensor token_tensor = batch[{i}];
+        seen_tokens.index_put({i, std::ref(token_tensor)}, true);
     }
-    else {
-        token_inds.name = "token_inds";
-        vocab_softmax(logits, token_inds, std::nullopt, 1.0f, true, 0, 0.0f, 1.0f, stream);
+    if (max_tokens == -1) {
+        max_tokens = this->config.max_model_length;
     }
-    return token_inds;
+    batch = batch.to(this->device);
+    std::vector<size_t> model_forward_times;
+    for (int i = 0; i < max_tokens; i++) {
+        auto start = std::chrono::high_resolution_clock::now();
+        custom::Tensor logits = this->forward(batch, handle, workspace, workspace_size, stream);
+        auto end = std::chrono::high_resolution_clock::now();
+        auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
+        model_forward_times.push_back(duration.count());
+        custom::Tensor token_inds = custom::empty({logits.shape[0]}, TensorDType::INT32, logits.device); // size (batch_size)
+        if (this->config.generation_config.do_sample) {
+            vocab_softmax(logits, token_inds, seen_tokens, std::nullopt, this->config.generation_config.temperature,
+                 false, this->config.generation_config.top_k, this->config.generation_config.top_p, 
+                 this->config.generation_config.repetition_penalty, stream);
+        }
+        else {
+            token_inds.name = "token_inds";
+            vocab_softmax(logits, token_inds, seen_tokens, std::nullopt, 1.0f, true, 0, 0.0f, 1.0f, stream);
+        }
+        // current batch tensor is size (batch_size, seq_len), and we concat size (batch_size, 1)
+        broadcast_to(token_inds, batch);
+        std::vector<custom::Tensor*> tokens_tensor_list = {&batch, &token_inds};
+        batch = custom::concat(tokens_tensor_list, -1);
+        seen_tokens.index_put({":", std::ref(token_inds)}, true);
+        if (batch_size == 1 && std::get<int32_t>(token_inds.item()) == this->config.eos_token_id) {
+            break;
+        }
+    }
+    size_t average_duration = std::accumulate(model_forward_times.begin(), model_forward_times.end(), 0) / model_forward_times.size();
+    printf("average model forward time: %zu ms\n", average_duration);
+    return std::move(batch);
 }

@@ -112,6 +112,7 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
                      bool rowMajorB, bool transA, bool transB, int m, int n,
                      int k, int batch_size_A, int batch_size_B,
                      std::byte *workspace, size_t workspace_size) {
+  NvtxRange range("matmul_cublaslt");
   // all matrices are tensors that are assumed to be stored in tensor mode, so I
   // am going to rewire them access tensor.data in order to perform operations
   // check alignment

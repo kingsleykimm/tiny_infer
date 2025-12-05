@@ -539,6 +539,7 @@ template <class TA, class TB, class TC, class Alpha, class Beta>
 void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
                     Alpha alpha, Beta beta, cudaStream_t stream,
                     TC *residual = nullptr) {
+  NvtxRange range("swiglu");
   auto p_shape = make_shape(b, m, n, k);
   auto bM = Int<64>{};
   auto bN = Int<64>{};
@@ -635,6 +636,7 @@ void cutlass_swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C,
       params, kernel_ptr, p_shape, ctaA, ctaB, ctaC, A, sMemA, tma_a, B1,
       sMemB1, tma_b1, B2, sMemB2, tma_b2, C, dC, tiled_mma, alpha, beta,
       residual);
+  CUDA_SYNC_DEBUG();
   CUDA_CHECK(cudaGetLastError());
   if (status != cutlass::Status::kSuccess) {
     printf("Error while executing kernel in %s, %d", __FILE__, __LINE__);

@@ -114,6 +114,7 @@ struct MLP : Block {
 
 
 struct Attention : Block {
+    bool interleaved = false;
     int layer_ind;
     size_t num_heads;
     size_t num_kv_heads;

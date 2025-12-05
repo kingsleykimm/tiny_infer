@@ -58,7 +58,8 @@ void test_vocab_softmax_bf16() {
     torch::Tensor expected = torch::softmax(inp, -1).clone().to(torch::kFloat32);
     custom::Tensor test = custom::from_torch_tensor(inp);
     custom::Tensor out = custom::empty({test.shape[0], test.shape[1]}, TensorDType::INT32, test.device);
-    vocab_softmax(test, out, std::nullopt, 1.0f, false, 20, 0.0f, nullptr);
+    custom::Tensor seen_tokens = custom::full({test.shape[0], test.shape[1]}, false, -1);
+    vocab_softmax(test, out, seen_tokens, std::nullopt, 1.0f, false, 20, 0.0f, 1.0f, nullptr);
     test_utils::inspect_tensor(out, 10);
 }
 
@@ -72,7 +73,8 @@ void test_vocab_softmax_fp32() {
     custom::Tensor test = custom::from_torch_tensor(inp);
     torch::Tensor argmax_expected = torch::argmax(expected, -1).clone().to(torch::kInt32);
     custom::Tensor out = custom::empty({test.shape[0], test.shape[1]}, TensorDType::INT32, test.device);
-    vocab_softmax(test, out, std::nullopt, 1.0f, false, 20, 0.8f, nullptr);
+    custom::Tensor seen_tokens = custom::full({test.shape[0], test.shape[1]}, false, -1);
+    vocab_softmax(test, out, seen_tokens, std::nullopt, 1.0f, false, 20, 0.8f, 1.0f, nullptr);
     test_utils::inspect_tensor(out, 10);
 }
 

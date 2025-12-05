@@ -81,21 +81,7 @@ template<> struct tDType_t<TensorDType::FP32> {using type = float; };
 template<> struct tDType_t<TensorDType::BF16> {using type = __nv_bfloat16; };
 template<> struct tDType_t<TensorDType::FP16> {using type = __half; };
 
-template<typename T>
-inline bool tensordtype_match(TensorDType dtype) {
-    if (dtype == TensorDType::FP32) {
-        return std::is_same<T, float>::value;
-    }
-    else if (dtype == TensorDType::BF16) {
-        return std::is_same<T, __nv_bfloat16>::value;
-    }
-    else if (dtype == TensorDType::FP16) {
-        return std::is_same<T, __half>::value;
-    }
-    else {
-        return false;
-    }
-}
+
 
 template<TensorDType T>
 inline typename tDType_t<T>::type from_tensordtype() {

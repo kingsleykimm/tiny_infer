@@ -56,10 +56,10 @@ template <typename T> __device__ T reverse_swap(T x, int mask, int dir) {
 
 // this function selects the k-th smallest value in the input array
 template <typename T>
-inline __device__ void radix_select(T *input, int top_k, uint32_t *radix_vals,
-                                    uint32_t *radix_vals_copy, int *counts,
-                                    int *radix_state, float *top_k_threshold,
-                                    int C) {
+inline __device__ void
+radix_select(T *input, int top_k, uint32_t *radix_vals, bool *seen_tokens,
+             uint32_t *radix_vals_copy, int *counts, int *radix_state,
+             float *top_k_threshold, int C, float repetition_penalty) {
   int tid = threadIdx.x;
   int inWarpIdx = threadIdx.x % 32;
   int warpIdx = threadIdx.x / 32;
@@ -71,6 +71,9 @@ inline __device__ void radix_select(T *input, int top_k, uint32_t *radix_vals,
   tid = threadIdx.x;
   while (tid < C) { // find the top-k greatest values
     float v = to_compute<T>(input[tid]);
+    if (seen_tokens[tid]) {
+      v = (v > 0) ? v * repetition_penalty : v / repetition_penalty;
+    }
     int min_pos = 0;
     float min_val = vals[min_pos];
 #pragma unroll
@@ -205,8 +208,9 @@ inline __device__ void radix_select(T *input, int top_k, uint32_t *radix_vals,
 }
 
 template <typename T>
-__global__ void greedy_decode_kernel(T *input, uint32_t *output, int C,
-                                     int total_batch_size) {
+__global__ void
+greedy_decode_kernel(T *input, uint32_t *output, bool *seen_tokens, int C,
+                     int total_batch_size, float repetition_penalty) {
   using compute_T = compute_t_t<T>;
   int tid = threadIdx.x;
   extern __shared__ char sharedMem[];
@@ -227,6 +231,9 @@ __global__ void greedy_decode_kernel(T *input, uint32_t *output, int C,
     int threadInd = -1;
     while (tid < C) {
       float val = to_compute(input[tid]);
+      if (seen_tokens[tid]) {
+        val = (val > 0) ? val * repetition_penalty : val / repetition_penalty;
+      }
       if (val > threadMax) {
         threadMax = val;
         threadInd = tid;
@@ -274,8 +281,8 @@ inline __device__ T *register_smem_pointer(char *sMem, size_t nelem,
 
 template <typename T>
 __global__ void
-softmax_argmax_kernel(T *input, uint32_t *output, float *rng, int C,
-                      int total_batch_size, float *logprobs = nullptr,
+softmax_argmax_kernel(T *input, uint32_t *output, bool *seen_tokens, float *rng,
+                      int C, int total_batch_size, float *logprobs = nullptr,
                       float temperature = 1.0f, int top_k = 0,
                       float top_p = 0.0f, float repetition_penalty = 1.0f,
                       bool store_probs = false) {
@@ -318,6 +325,7 @@ softmax_argmax_kernel(T *input, uint32_t *output, float *rng, int C,
   if (start < total_batch_size) {
     input += C * start;
     output += start;
+    seen_tokens += start * C;
     if (logprobs != nullptr) {
       logprobs += C * start;
     }
@@ -329,14 +337,18 @@ softmax_argmax_kernel(T *input, uint32_t *output, float *rng, int C,
 
     if (top_k > 0) {
       // perform heap-wise reductions and keep track of the top k values
-      radix_select(input, top_k, radix_vals, radix_vals_copy, counts,
-                   radix_state, top_k_threshold, C);
+      radix_select(input, top_k, radix_vals, seen_tokens, radix_vals_copy,
+                   counts, radix_state, top_k_threshold, C, repetition_penalty);
       __syncthreads();
     }
     while (tid < C) {
       float logit = to_compute<T>(input[tid]);
+      if (seen_tokens[tid]) {
+        logit *= repetition_penalty;
+      }
       if (logit >= top_k_threshold[0]) { // the issue here is that if the
         threadMax = fmaxf(threadMax, logit);
+        input[tid] = from_compute<T>(logit);
       } else {
         input[tid] = from_compute<T>(-INFINITY);
       }
@@ -354,8 +366,6 @@ softmax_argmax_kernel(T *input, uint32_t *output, float *rng, int C,
     /// let one warp perform the reduction and then sync so that all other warp
     if (warpIdx == 0) {
       float maxVal = rowMaxes[inWarpIdx];
-      if (blockIdx.x == 0 && inWarpIdx == 0) {
-      }
       for (int offset = 1; offset < blockDim.x / 32; offset *= 2) {
         maxVal = fmaxf(maxVal, __shfl_xor_sync(uint32_t(-1), maxVal, offset));
       }
@@ -446,22 +456,23 @@ softmax_argmax_kernel(T *input, uint32_t *output, float *rng, int C,
             top_k_probs[inWarpIdx] = x;
             top_k_indices[inWarpIdx] = index;
           }
+
           if (threadIdx.x == 0) {
 
-            if (blockIdx.x == gridDim.x - 1) {
-              printf("top_k_ind %d\n", top_k_ind[0]);
+            // if (blockIdx.x == gridDim.x - 1) {
+            //   printf("top_k_ind %d\n", top_k_ind[0]);
 
-              printf("top k probs: ");
-              for (int i = 0; i < top_k; i++) {
-                printf("%f ", top_k_probs[i]);
-              }
-              printf("\n");
-              printf("top k indices: ");
-              for (int i = 0; i < top_k; i++) {
-                printf("%d ", top_k_indices[i]);
-              }
-              printf("\n");
-            }
+            //   printf("top k probs: ");
+            //   for (int i = 0; i < top_k; i++) {
+            //     printf("%f ", top_k_probs[i]);
+            //   }
+            //   printf("\n");
+            //   printf("top k indices: ");
+            //   for (int i = 0; i < top_k; i++) {
+            //     printf("%d ", top_k_indices[i]);
+            //   }
+            //   printf("\n");
+            // }
             float top_p_threshold = rowSum * top_p;
             // bitonic sort impl sorts in ascending order, so we just walk down
             // from largest values
@@ -482,6 +493,7 @@ softmax_argmax_kernel(T *input, uint32_t *output, float *rng, int C,
             acc = 0.0f;
             int selected =
                 top_k_indices[threshold_ind]; // Fallback to highest prob
+
             for (int i = 0; i < threshold_ind + 1; i++) {
               acc += top_k_probs[i];
               if (acc >= threshold) {
@@ -489,6 +501,7 @@ softmax_argmax_kernel(T *input, uint32_t *output, float *rng, int C,
                 break;
               }
             }
+
             output[0] = selected;
           }
         }
@@ -497,10 +510,11 @@ softmax_argmax_kernel(T *input, uint32_t *output, float *rng, int C,
         if (warpIdx == 0) {
           // Kogge-Stone parallel prefix sum to build CDF
           for (int offset = 1; offset < warpSize; offset <<= 1) {
-            if (threadIdx.x >= offset && threadIdx.x < top_k) {
-              top_k_probs[threadIdx.x] += top_k_probs[threadIdx.x - offset];
-            }
-            __syncwarp();
+            uint32_t mask = __ballot_sync(
+                uint32_t(-1), threadIdx.x >= offset && threadIdx.x < top_k);
+            float lower_val =
+                __shfl_down_sync(mask, top_k_probs[threadIdx.x], offset);
+            top_k_probs[threadIdx.x] += lower_val;
           }
 
           if (threadIdx.x == 0) {
@@ -519,11 +533,11 @@ softmax_argmax_kernel(T *input, uint32_t *output, float *rng, int C,
                 break;
               }
             }
-            if (blockIdx.x == gridDim.x - 1) {
-              if (!found) {
-                printf("no token found for threshold %f\n", threshold);
-              }
-            }
+            // if (blockIdx.x == gridDim.x - 1) {
+            //   if (!found) {
+            //     printf("no token found for threshold %f\n", threshold);
+            //   }
+            // }
 
             output[0] = selected;
           }
@@ -670,6 +684,7 @@ void softmax(T *A, int dim, int ndim, const size_t *shape,
     // printf("sMemSize: %zu \n", sMemSize);
     // printf("Kernel launched \n");
     softmax_last_dim_2d<T><<<grid, block, sMemSize, stream>>>(A, B, D, BB, BD);
+    CUDA_SYNC_DEBUG();
     // printf("Kernel finished");
   } else if (ndim > 2) {
     if (dim == ndim - 1) {
@@ -681,12 +696,12 @@ void softmax(T *A, int dim, int ndim, const size_t *shape,
 }
 
 template <typename T>
-void vocab_softmax(T *input, uint32_t *output, int C, int total_batch_size,
-                   float *logprobs = nullptr, float temperature = 1.0f,
-                   int top_k = 0, float top_p = 0.0f,
+void vocab_softmax(T *input, uint32_t *output, bool *seen_tokens, int C,
+                   int total_batch_size, float *logprobs = nullptr,
+                   float temperature = 1.0f, int top_k = 0, float top_p = 0.0f,
                    float repetition_penalty = 1.0f,
                    cudaStream_t stream = nullptr) {
-
+  NvtxRange range("vocab_softmax");
   if (top_k > MAX_K) {
     throw std::runtime_error("softmax.cu: top_k is greater than MAX_K");
   }
@@ -703,18 +718,19 @@ void vocab_softmax(T *input, uint32_t *output, int C, int total_batch_size,
   }
   dim3 block(1024);
   dim3 grid(total_batch_size);
+  float recip_repetition_penalty = 1.0f / repetition_penalty;
   using compute_T = compute_t_t<T>;
   int sMemSize = sizeof(float) * (block.x / 32) * 2 +
                  sizeof(uint32_t) * (block.x * top_k) * 2 + sizeof(int) * 16 +
                  sizeof(int) * 3 + sizeof(float) * top_k + sizeof(int) * top_k +
                  sizeof(int) * 1 + sizeof(float) * 1;
-  printf("Softmax launch config === \n");
-  printf(
-      "C: %d, total_batch_size: %d, temperature: %f, top_k: %d, top_p: %f \n",
-      C, total_batch_size, temperature, top_k, top_p);
-  printf("Kernel launched \n");
+  // printf("Softmax launch config === \n");
+  // printf(
+  //     "C: %d, total_batch_size: %d, temperature: %f, top_k: %d, top_p: %f
+  //     \n", C, total_batch_size, temperature, top_k, top_p);
+  // printf("Kernel launched \n");
 
-  int seed = 42;
+  auto seed = std::chrono::system_clock::now().time_since_epoch().count();
   std::mt19937 gen(seed); // should change this to a configurable variable later
   std::uniform_real_distribution<float> dis(0.0f, 1.0f);
   std::vector<float> rng_sequences(total_batch_size);
@@ -722,29 +738,44 @@ void vocab_softmax(T *input, uint32_t *output, int C, int total_batch_size,
     r = dis(gen);
   }
   float *rng_sequences_d;
+  bool *seen_tokens_d;
   CUDA_CHECK(cudaMalloc(&rng_sequences_d, total_batch_size * sizeof(float)));
+  CUDA_CHECK(cudaMalloc(&seen_tokens_d, total_batch_size * C * sizeof(bool)));
   CUDA_CHECK(cudaMemcpy(rng_sequences_d, rng_sequences.data(),
                         total_batch_size * sizeof(float),
+                        cudaMemcpyHostToDevice));
+  CUDA_CHECK(cudaMemcpy(seen_tokens_d, seen_tokens,
+                        total_batch_size * C * sizeof(bool),
                         cudaMemcpyHostToDevice));
   CUDA_CHECK(cudaFuncSetAttribute(softmax_argmax_kernel<T>,
                                   cudaFuncAttributeMaxDynamicSharedMemorySize,
                                   sMemSize));
   softmax_argmax_kernel<T><<<grid, block, sMemSize, stream>>>(
-      input, output, rng_sequences_d, C, total_batch_size, logprobs,
-      temperature, top_k, top_p, repetition_penalty);
+      input, output, seen_tokens_d, rng_sequences_d, C, total_batch_size,
+      logprobs, temperature, top_k, top_p, recip_repetition_penalty);
+  CUDA_SYNC_DEBUG();
   CUDA_CHECK(cudaPeekAtLastError());
   CUDA_CHECK(cudaFree(rng_sequences_d));
 }
 
 template <typename T>
-void greedy_decode(T *input, uint32_t *output, int C, int total_batch_size,
+void greedy_decode(T *input, uint32_t *output, bool *seen_tokens, int C,
+                   int total_batch_size, float repetition_penalty,
                    cudaStream_t stream = nullptr) {
-
+  NvtxRange range("greedy_decode");
   dim3 block(1024);
   dim3 grid(total_batch_size);
   int sMemSize = sizeof(float) * 1024 / 32 + sizeof(int) * 1024 / 32;
-  greedy_decode_kernel<T>
-      <<<grid, block, sMemSize, stream>>>(input, output, C, total_batch_size);
+  bool *seen_tokens_d;
+  CUDA_CHECK(cudaMalloc(&seen_tokens_d, total_batch_size * C * sizeof(bool)));
+  CUDA_CHECK(cudaMemcpy(seen_tokens_d, seen_tokens,
+                        total_batch_size * C * sizeof(bool),
+                        cudaMemcpyHostToDevice));
+  float recip_repetition_penalty = 1.0f / repetition_penalty;
+  greedy_decode_kernel<T><<<grid, block, sMemSize, stream>>>(
+      input, output, seen_tokens_d, C, total_batch_size,
+      recip_repetition_penalty);
+  CUDA_SYNC_DEBUG();
   CUDA_CHECK(cudaPeekAtLastError());
 }
 
@@ -773,7 +804,12 @@ void softmax(custom::Tensor &inp, int dim, cudaStream_t stream) {
   }
 }
 
+// only performs on the last token slice, even though inp is size (batch_size,
+// seq_len, vocab_size) eventually seq_len = 1 with kv_caching, but to allow
+// both cases, we just always slice last_token, since this doesn't affect
+// seq_len = 1 cases
 void vocab_softmax(custom::Tensor &inp, custom::Tensor &out,
+                   custom::Tensor &seen_tokens,
                    std::optional<custom::Tensor> logprobs, float temperature,
                    bool greedy, int top_k, float top_p,
                    float repetition_penalty, cudaStream_t stream) {
@@ -782,10 +818,8 @@ void vocab_softmax(custom::Tensor &inp, custom::Tensor &out,
         "softmax.cu: vocab_softmax expects tensors on device memory");
   }
   int C = inp.shape[inp.ndim - 1];
-  int total_batch_size = 1;
-  for (int i = 0; i < inp.ndim - 1; ++i) {
-    total_batch_size *= inp.shape[i];
-  }
+  int total_batch_size = inp.shape[0];
+  custom::Tensor last_token_slice = inp[{":", -1, ":"}];
 
   if (inp.dtype == TensorDType::FP32) {
     if (out.dtype != TensorDType::INT32) {
@@ -793,18 +827,21 @@ void vocab_softmax(custom::Tensor &inp, custom::Tensor &out,
           "softmax.cu: greedy vocab_softmax expects INT32 output tensors");
     }
     if (greedy) {
-      greedy_decode(inp.get_data<float>(), out.get_data<uint32_t>(), C,
-                    total_batch_size, stream);
+      greedy_decode(last_token_slice.get_data<float>(),
+                    out.get_data<uint32_t>(), seen_tokens.get_data<bool>(), C,
+                    total_batch_size, repetition_penalty, stream);
     } else {
       if (logprobs.has_value()) {
-        vocab_softmax<float>(inp.get_data<float>(), out.get_data<uint32_t>(), C,
-                             total_batch_size, logprobs->get_data<float>(),
-                             temperature, top_k, top_p, repetition_penalty,
-                             stream);
-      } else {
-        vocab_softmax<float>(inp.get_data<float>(), out.get_data<uint32_t>(), C,
-                             total_batch_size, nullptr, temperature, top_k,
+        vocab_softmax<float>(last_token_slice.get_data<float>(),
+                             out.get_data<uint32_t>(),
+                             seen_tokens.get_data<bool>(), C, total_batch_size,
+                             logprobs->get_data<float>(), temperature, top_k,
                              top_p, repetition_penalty, stream);
+      } else {
+        vocab_softmax<float>(
+            last_token_slice.get_data<float>(), out.get_data<uint32_t>(),
+            seen_tokens.get_data<bool>(), C, total_batch_size, nullptr,
+            temperature, top_k, top_p, repetition_penalty, stream);
       }
     }
   } else if (inp.dtype == TensorDType::BF16) {
@@ -813,17 +850,20 @@ void vocab_softmax(custom::Tensor &inp, custom::Tensor &out,
           "softmax.cu: greedy vocab_softmax expects INT32 output tensors");
     }
     if (greedy) {
-      greedy_decode(inp.get_data<__nv_bfloat16>(), out.get_data<uint32_t>(), C,
-                    total_batch_size, stream);
+      greedy_decode(last_token_slice.get_data<__nv_bfloat16>(),
+                    out.get_data<uint32_t>(), seen_tokens.get_data<bool>(), C,
+                    total_batch_size, repetition_penalty, stream);
     } else {
       if (logprobs.has_value()) {
         vocab_softmax<__nv_bfloat16>(
-            inp.get_data<__nv_bfloat16>(), out.get_data<uint32_t>(), C,
+            last_token_slice.get_data<__nv_bfloat16>(),
+            out.get_data<uint32_t>(), seen_tokens.get_data<bool>(), C,
             total_batch_size, logprobs->get_data<float>(), temperature, top_k,
             top_p, repetition_penalty, stream);
       } else {
-        vocab_softmax<__nv_bfloat16>(inp.get_data<__nv_bfloat16>(),
-                                     out.get_data<uint32_t>(), C,
+        vocab_softmax<__nv_bfloat16>(last_token_slice.get_data<__nv_bfloat16>(),
+                                     out.get_data<uint32_t>(),
+                                     seen_tokens.get_data<bool>(), C,
                                      total_batch_size, nullptr, temperature,
                                      top_k, top_p, repetition_penalty, stream);
       }

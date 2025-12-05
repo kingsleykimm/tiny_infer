@@ -13,7 +13,7 @@
     
     void softmax(custom::Tensor& inp, int dim, cudaStream_t stream);
 
-    void vocab_softmax(custom::Tensor &inp, custom::Tensor &out, std::optional<custom::Tensor> logprobs = std::nullopt,
+    void vocab_softmax(custom::Tensor &inp, custom::Tensor &out, custom::Tensor &seen_tokens, std::optional<custom::Tensor> logprobs = std::nullopt,
         float temperature = 1.0f, bool greedy = false, int top_k = 0, float top_p = 0.0f, float repetition_penalty = 1.0f, cudaStream_t stream = nullptr);
     
     void rmsnorm(custom::Tensor &inp, int dim, cudaStream_t stream, std::optional<custom::Tensor>& residual, std::optional<custom::Tensor>& affines, bool is_prenorm, float eps);
@@ -21,7 +21,7 @@
     void attention(custom::Tensor &Q, custom::Tensor &K, custom::Tensor &V, custom::Tensor &O, custom::Tensor &lse,
         std::string type, cudaStream_t stream, bool use_wmma);
     
-    void RoPE(custom::Tensor &A, float rope_theta, cudaStream_t stream);
+    void RoPE(custom::Tensor &A, float rope_theta, bool interleaved, cudaStream_t stream);
     
     void swiglu(custom::Tensor &input, custom::Tensor &gate_weight,
         custom::Tensor &linear_weight, custom::Tensor &output, std::optional<custom::Tensor>& residual,

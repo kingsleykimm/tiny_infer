@@ -14,6 +14,8 @@ size_t get_type_size(TensorDType type) {
             return 2;
         case TensorDType::INT8:
             return 1;
+        case TensorDType::BOOL:
+            return 1;
     }
     return 0;
 }
@@ -34,6 +36,8 @@ std::string type_to_string(TensorDType type) {
             return "INT16";
         case TensorDType::INT8:
             return "INT8";
+        case TensorDType::BOOL:
+            return "BOOL";
     }
     return "";
 }
@@ -56,6 +60,8 @@ void * dtype_cast_ptr(TensorDType dtype, void * data) {
             return reinterpret_cast<int16_t *>(data);
         case TensorDType::INT8:
             return reinterpret_cast<int8_t *>(data);
+        case TensorDType::BOOL:
+            return reinterpret_cast<bool *>(data);
         default:
             return reinterpret_cast<float *>(data);
     }
@@ -77,6 +83,8 @@ TensorDType from_torch_type(c10::ScalarType type) {
             return TensorDType::INT16;
         case c10::ScalarType::Char:
             return TensorDType::INT8;
+        case c10::ScalarType::Bool:
+            return TensorDType::BOOL;
         default:
             return TensorDType::FP32;
     }
@@ -98,6 +106,8 @@ c10::ScalarType to_torch_type(TensorDType type) {
             return c10::ScalarType::Short;
         case TensorDType::INT8:
             return c10::ScalarType::Char;
+        case TensorDType::BOOL:
+            return c10::ScalarType::Bool;
         default:
             throw std::runtime_error("dtype.cpp: to_torch_type: Invalid TensorDType");
     }

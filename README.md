@@ -10,15 +10,13 @@ I started this project after learning how to write CUDA kernels - I wanted to ge
 ---
 
 ## 📝 Roadmap
-- [ ] Write sampling kernel for vocab softmax
-    - [ ] Currently writing rep_penalty - set up a boolean tensor type in tensor.cpp to use
-- [ ] Batch inference
-    - [ ] Augment sm90_attention to take in an optional mask for padding, should be straightforward
 - [ ] Benchmark and optimize single forward pass
 - [ ] Implement KV cache for inference
     - [ ] With KV cache quantization
+- [ ] Batch inference
+    - [ ] Augment sm90_attention to take in an optional mask for padding, should be straightforward
 - [ ] Fix multicast SwiGLU and Hopper Attention for edge case (m = seq_len) cases
-- [ ] Implement YaRN and Dual-Chunk attention
+- [ ] Implement YaRN and Dual-Chunk attention, as well as SWA
 - [ ] Implement safetensors loading from Huggingface
 - [ ] Add NVTXRange and NVML utils
 - [ ] Refactor kernel launch heuristics for better shared memory/block size selection

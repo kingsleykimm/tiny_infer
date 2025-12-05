@@ -197,9 +197,15 @@ void test_attention_forward_bf16() {
     torch::Tensor down_proj = torch::normal(0.0, 0.02, {896, 4864}, std::nullopt, options);
     torch::Tensor input = torch::rand({1, 256, 896}, options);
     torch::Tensor starting_input = input.clone();
-    auto output_tensors = torch_attention_layer(input, W_q, bias_q, W_k, bias_k, 
-        W_v, bias_v, W_o, bias_o, 
-        pre_ln_affines, post_ln_affines, up_proj, gate_proj, down_proj, 14, 2, rms_norm_eps, rope_theta);
+
+    torch::Tensor final_output;
+    for (int i = 0; i < 30; i++) {
+        auto output_tensors = torch_attention_layer(input, W_q, bias_q, W_k, bias_k, 
+            W_v, bias_v, W_o, bias_o, 
+            pre_ln_affines, post_ln_affines, up_proj, gate_proj, down_proj, 14, 2, rms_norm_eps, rope_theta);
+        input = std::get<0>(output_tensors);
+    }
+    final_output = input;
 
     // torch::Tensor expected_output = output.clone();
     printf("Torch run complete\n");
@@ -249,11 +255,14 @@ void test_attention_forward_bf16() {
     CUDA_CHECK(cudaMalloc(&cublaslt_workspace, cublaslt_workspace_size));
     printf("Attention forward call\n");
     // custom::Tensor tens_output = attention.forward(tens_input, 64, handle, cublaslt_workspace, cublaslt_workspace_size, NULL);
-
-    auto attention_result = attention.forward(tens_input, 64, rope_theta, handle, cublaslt_workspace, cublaslt_workspace_size, NULL);
+    
+    for (int i = 0; i < 30; i++) {
+        tens_input =  attention.forward(tens_input, 64, rope_theta, handle, cublaslt_workspace, cublaslt_workspace_size, NULL); 
+    }
+    custom::Tensor& attention_result = tens_input;
     // tens_input = std::move(attention_result);
     printf("tensor dtype %d\n", attention_result.dtype);
-    test_utils::check_tensor_close<__nv_bfloat16>(std::get<0>(output_tensors), attention_result, 1e-2, 1e-2);
+    test_utils::check_tensor_close<__nv_bfloat16>(final_output, attention_result, 1e-2, 1e-2);
     CUDA_CHECK(cudaGetLastError());
     CUBLAS_CHECK(cublasLtDestroy(handle));
     CUDA_CHECK(cudaFree(cublaslt_workspace));

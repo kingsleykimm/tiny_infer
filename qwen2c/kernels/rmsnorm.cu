@@ -56,8 +56,8 @@ __global__ void rms_norm_kernel(T *A, float *affines, T *residual,
         compute_T val = is_prenorm ? to_compute<T>(A[blockRow * D + col] +
                                                    residual[blockRow * D + col])
                                    : to_compute<T>(A[blockRow * D + col]);
-        val = val /
-              (sqrtf(square_sums[blockRow] / D + eps)); // normalization step
+        compute_T variance = square_sums[blockRow] / D;
+        val = val * rsqrtf(variance + eps); // normalization step using rsqrt
         A[blockRow * D + col] = is_prenorm ? from_compute<T>(val * affine)
                                            : from_compute<T>(val * affine) +
                                                  residual[blockRow * D + col];
@@ -113,8 +113,8 @@ __global__ void rms_norm_no_affine_kernel(T *A, T *residual, bool is_prenorm,
         compute_T val = is_prenorm ? to_compute<T>(A[blockRow * D + col] +
                                                    residual[blockRow * D + col])
                                    : to_compute<T>(A[blockRow * D + col]);
-        val = val /
-              (sqrtf(square_sums[blockRow] / D + eps)); // normalization step
+        compute_T variance = square_sums[blockRow] / D;
+        val = val * rsqrtf(variance + eps); // normalization step using rsqrt
         A[blockRow * D + col] =
             is_prenorm ? from_compute<T>(val)
                        : from_compute<T>(val) + residual[blockRow * D + col];
@@ -162,7 +162,8 @@ rms_norm_affine_no_residual_kernel(T *A, float *affines, int dim, int ndim,
     if (row < B && col < D) {
       compute_T val = to_compute<T>(A[blockRow * D + col]);
       compute_T affine = affines[col];
-      val /= (sqrtf(square_sums[blockRow] / D + eps));
+      compute_T variance = square_sums[blockRow] / D;
+      val = val * rsqrtf(variance + eps);
       A[blockRow * D + col] = from_compute<T>(val * affine);
     }
   }
@@ -209,7 +210,8 @@ rms_norm_no_affine_no_residual_kernel(T *A, int dim, int ndim, size_t *shape,
       //   printf("squares sums is nan, row %d, col %d\n", blockRow, blockCol);
       // }
       compute_T val = to_compute<T>(A[blockRow * D + col]);
-      val = val / (sqrtf(square_sums[blockRow] / D + eps));
+      compute_T variance = square_sums[blockRow] / D;
+      val = val * rsqrtf(variance + eps);
       A[blockRow * D + col] = from_compute<T>(val);
     }
   }
@@ -238,20 +240,22 @@ void RMSNorm(T *inp, float *affines, T *residual, bool is_prenorm,
       rms_norm_kernel<T><<<grid, block, sMemSize, stream>>>(
           inp, affines, residual, is_prenorm, dim, ndim, shape, strides, BB, BD,
           B, D, eps);
+      CUDA_SYNC_DEBUG();
     } else if (has_affines) {
       rms_norm_affine_no_residual_kernel<T><<<grid, block, sMemSize, stream>>>(
           inp, affines, dim, ndim, shape, strides, BB, BD, B, D, eps);
+      CUDA_SYNC_DEBUG();
     } else if (has_residual) {
       rms_norm_no_affine_kernel<T><<<grid, block, sMemSize, stream>>>(
           inp, residual, is_prenorm, dim, ndim, shape, strides, BB, BD, B, D,
           eps);
+      CUDA_SYNC_DEBUG();
     } else {
       rms_norm_no_affine_no_residual_kernel<T>
           <<<grid, block, sMemSize, stream>>>(inp, dim, ndim, shape, strides,
                                               BB, BD, B, D, eps);
+      CUDA_SYNC_DEBUG();
     }
-    // CUDA_CHECK(cudaGetLastError());
-    // CUDA_CHECK(cudaDeviceSynchronize());
   }
 }
 
@@ -260,7 +264,8 @@ void rmsnorm(custom::Tensor &inp, int dim, cudaStream_t stream,
              std::optional<custom::Tensor> &affines, bool is_prenorm,
              float eps) {
   if (!(inp.device > -1 && inp.ndim < 5)) {
-    throw std::runtime_error("rmsnorm.cu: rmsnorm expects a GPU tensor with ndim < 5");
+    throw std::runtime_error(
+        "rmsnorm.cu: rmsnorm expects a GPU tensor with ndim < 5");
   }
   bool has_affines = affines.has_value();
   bool has_residual = residual.has_value();

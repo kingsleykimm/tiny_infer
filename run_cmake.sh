@@ -20,9 +20,11 @@ fi
 
 cd "$BUILD_DIR"
 
+CMAKE_PATH=/sw/ubuntu2204/ebu082025/software/common/compiler/gcc/14.2.0/cmake/3.31.3/bin/cmake
+
 # Configure CMake with compile_commands.json generation
 echo -e "${GREEN}Configuring CMake...${NC}"
-/sw/ubuntu2204/ebu082025/software/common/compiler/gcc/14.2.0/cmake/3.31.3/bin/cmake .. \
+$CMAKE_PATH .. \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     -DCMAKE_CUDA_COMPILER=$(which nvcc) \
@@ -36,6 +38,7 @@ echo -e "${GREEN}Configuring CMake...${NC}"
     -DCUTLASS_ENABLE_TESTS=OFF \
     -DCUTLASS_ENABLE_HEADERS_ONLY=ON \
     -DMPI_CXX_FOUND=FALSE \
+    -DCUDA_DEBUG_SYNC=OFF \
     -DPRECISION=${PRECISION:-BF16}
 
 # Build

@@ -17,6 +17,7 @@ enum class TensorDType : int {
     INT32,
     INT16,
     INT8,
+    BOOL,
 };
 size_t get_type_size(TensorDType type);
 std::string type_to_string(TensorDType type);
@@ -67,6 +68,36 @@ inline const DTypeFInfo& get_finfo_from_typename() {
         printf("DType is not supported yet");
         assert (false);
         return finfo_table[0];
+    }
+}
+template<typename T>
+inline bool tensordtype_match(TensorDType dtype) {
+    if (dtype == TensorDType::FP32) {
+        return std::is_same<T, float>::value;
+    }
+    else if (dtype == TensorDType::BF16) {
+        return std::is_same<T, __nv_bfloat16>::value;
+    }
+    else if (dtype == TensorDType::FP16) {
+        return std::is_same<T, __half>::value;
+    }
+    else if (dtype == TensorDType::BOOL) {
+        return std::is_same<T, bool>::value;
+    }
+    else if (dtype == TensorDType::INT32) {
+        return std::is_same<T, int32_t>::value;
+    }
+    else if (dtype == TensorDType::INT64) {
+        return std::is_same<T, int64_t>::value;
+    }
+    else if (dtype == TensorDType::INT16) {
+        return std::is_same<T, int16_t>::value;
+    }
+    else if (dtype == TensorDType::INT8) {
+        return std::is_same<T, int8_t>::value;
+    }
+    else {
+        return false;
     }
 }
 
