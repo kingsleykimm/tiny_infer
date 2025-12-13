@@ -54,6 +54,7 @@ static const char *_cudaGetErrorEnum(cublasStatus_t error)
 // extern std::byte * workspace;
 
 const size_t cublaslt_workspace_size = 32 * 1024 * 1024;
+const int heuristics_cache_capacity = 8192 * 2;
 // cublasComputeType_t cublas_compute = CUBLAS_COMPUTE_32F_FAST_16BF;
 extern void* cublaslt_workspace;
 extern cublasLtHandle_t handle;

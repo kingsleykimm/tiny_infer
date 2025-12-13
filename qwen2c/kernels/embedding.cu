@@ -1,7 +1,4 @@
 #include "kernel.h"
-#include <cuda_runtime.h>
-#include <stdexcept>
-#include <vector>
 
 template <typename TO, typename TW>
 __global__ void embed_tokens_kernel(const uint32_t *tokens, TO *output,
@@ -112,5 +109,4 @@ void embed_tokens(custom::Tensor &tokens, custom::Tensor &output,
     CUDA_SYNC_DEBUG();
   }
   CUDA_CHECK(cudaGetLastError());
-  CUDA_CHECK(cudaDeviceSynchronize());
 }

@@ -1,10 +1,6 @@
 #include "kernel.h"
-#include <cuda.h>
 #include <cuda/barrier>
-#include <cuda_runtime.h>
 #include <mma.h>
-#include <stdexcept>
-#include <type_traits>
 
 // TODO: more optimizations
 // register / warp tiling, vectorized loads, warp shuffles in matmul as well

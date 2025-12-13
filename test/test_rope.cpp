@@ -56,7 +56,7 @@ bool run_rope_test(std::vector<int64_t> shape, int device, c10::ScalarType torch
     torch::Tensor A = torch::rand(shape, options);
     torch::Tensor expected = torch_rope_implementation(A);
     custom::Tensor myA = custom::from_torch_tensor(A);
-    RoPE(myA, rope_theta, false, NULL);
+    RoPE(myA, rope_theta, false, -1, NULL);
     CUDA_CHECK(cudaDeviceSynchronize());
     // test_utils::inspect_tensor(expected, 96, 128);
     // test_utils::inspect_tensor(myA, 96, 128);

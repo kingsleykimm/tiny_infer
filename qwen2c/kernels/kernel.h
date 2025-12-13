@@ -1,9 +1,13 @@
 #ifndef QWEN2C_KERNELS_KERNEL_H
 #define QWEN2C_KERNELS_KERNEL_H
-#include <optional>
+
 #include "../utils/cublas_common.h"
 #include "../utils/tensor.h"
 #include "../utils/utils.h"
+#include <optional>
+#include <string>
+
+
 #define WARPSIZE 32
     
     void matmul(cublasLtHandle_t handle, custom::Tensor &A, custom::Tensor &B, std::optional<custom::Tensor> &C, custom::Tensor &D,
@@ -13,7 +17,7 @@
     
     void softmax(custom::Tensor& inp, int dim, cudaStream_t stream);
 
-    void vocab_softmax(custom::Tensor &inp, custom::Tensor &out, custom::Tensor &seen_tokens, std::optional<custom::Tensor> logprobs = std::nullopt,
+    void vocab_softmax(custom::Tensor &inp, custom::Tensor &out, custom::Tensor &seen_tokens, size_t cur_token, std::optional<custom::Tensor> logprobs = std::nullopt,
         float temperature = 1.0f, bool greedy = false, int top_k = 0, float top_p = 0.0f, float repetition_penalty = 1.0f, cudaStream_t stream = nullptr);
     
     void rmsnorm(custom::Tensor &inp, int dim, cudaStream_t stream, std::optional<custom::Tensor>& residual, std::optional<custom::Tensor>& affines, bool is_prenorm, float eps);
@@ -21,7 +25,7 @@
     void attention(custom::Tensor &Q, custom::Tensor &K, custom::Tensor &V, custom::Tensor &O, custom::Tensor &lse,
         std::string type, cudaStream_t stream, bool use_wmma);
     
-    void RoPE(custom::Tensor &A, float rope_theta, bool interleaved, cudaStream_t stream);
+    void RoPE(custom::Tensor &A, float rope_theta, bool interleaved, int seq_ind, cudaStream_t stream);
     
     void swiglu(custom::Tensor &input, custom::Tensor &gate_weight,
         custom::Tensor &linear_weight, custom::Tensor &output, std::optional<custom::Tensor>& residual,
@@ -31,7 +35,7 @@
     
     void cutlass_attention_bf16_fp32(custom::Tensor &Query, custom::Tensor &Key,
             custom::Tensor &Value, custom::Tensor &O,
-            custom::Tensor &lse, cudaStream_t stream);
+            custom::Tensor &lse, cudaStream_t stream = nullptr);
     
     void embed_tokens(custom::Tensor &tokens, custom::Tensor &output, custom::Tensor &weights, cudaStream_t stream);
 
@@ -39,5 +43,8 @@
 
     void add(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C,
         cudaStream_t stream);
+
+    // Marks seen tokens for each batch row (GPU only).
+    void mark_seen_tokens(custom::Tensor &seen_tokens, custom::Tensor &token_inds, cudaStream_t stream = nullptr);
 
 #endif  // QWEN2C_KERNELS_KERNEL_H

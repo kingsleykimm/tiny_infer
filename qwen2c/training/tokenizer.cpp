@@ -1,9 +1,10 @@
 #include "tokenizer.h"
-#include "minja/chat-template.hpp"
-#include "utils/tensor.h"
-#include <iostream>
+#include "model/qwen2.h"
+#include <filesystem>
 #include <fstream>
-#include <memory>
+#include <iostream>
+
+namespace fs = std::filesystem;
 
 using json = nlohmann::ordered_json;
 std::string load_bytes_from_file(const std::string& model_path) {
@@ -23,7 +24,19 @@ std::string load_bytes_from_file(const std::string& model_path) {
 }
 
 TokenizerShell init_tokenizer(const std::string& model_path) {
-    auto blob = load_bytes_from_file(model_path);
+    std::string tokenizer_config_path;
+    std::string json_file_path;
+    for (const auto& entry : fs::directory_iterator(model_path)) {
+        const std::string file_name = entry.path().string();
+        if (file_name.find("tokenizer_config.json") != std::string::npos) {
+            tokenizer_config_path = file_name;
+        }
+        else if (file_name.find("tokenizer.json") != std::string::npos) {
+            json_file_path = file_name;
+        }
+    }
+
+    auto blob = load_bytes_from_file(json_file_path);
     auto tok = Tokenizer::FromBlobJSON(blob);
     TokenizerShell tokenizer_shell = {
         .tokenizer = std::move(tok),
@@ -34,6 +47,7 @@ TokenizerShell init_tokenizer(const std::string& model_path) {
         .bos_token = "",
         .eos_token = "",
     };
+    add_tokenizer_config(tokenizer_shell, tokenizer_config_path);
     return tokenizer_shell;
 }
 
@@ -80,7 +94,7 @@ std::vector<int32_t> encode(std::unique_ptr<Tokenizer>& tokenizer, const std::st
     return tokenizer->Encode(text);
 }
 
-custom::Tensor encode_batch_tensor(TokenizerShell& tokenizer_shell, const std::vector<std::string> texts, std::string padding_side) {
+custom::Tensor encode_batch_tensor(TokenizerShell& tokenizer_shell, const std::vector<std::string> texts, std::string padding_side, StreamPool& streams) {
     std::vector<custom::Tensor> tokens_list;
     std::vector<custom::Tensor*> tokens_list_ptr;
     for (size_t i = 0; i < texts.size(); i++) {
@@ -90,7 +104,7 @@ custom::Tensor encode_batch_tensor(TokenizerShell& tokenizer_shell, const std::v
         tokens_list_ptr.push_back(&tokens_list[i]);
     }
     return custom::pad_sequence(tokens_list_ptr, true, 
-        tokenizer_shell.pad_token_id, padding_side);
+        tokenizer_shell.pad_token_id, padding_side, streams);
 }
 
 // this always assume on CPU, since we are taking in std::string
@@ -123,6 +137,7 @@ std::vector<std::string> decode_tensor(std::unique_ptr<Tokenizer>& tokenizer, cu
 std::variant<std::vector<std::string>, custom::Tensor> apply_chat_template(
     TokenizerShell& tokenizer_shell,
     std::vector<nlohmann::ordered_json> chat, 
+    StreamPool& streams,
     bool tokenize, 
     bool add_generation_prompt, 
     bool padding
@@ -140,7 +155,7 @@ std::variant<std::vector<std::string>, custom::Tensor> apply_chat_template(
         ));
     }
     if (tokenize) {
-        custom::Tensor tokens = encode_batch_tensor(tokenizer_shell, templated_inputs, "right");
+        custom::Tensor tokens = encode_batch_tensor(tokenizer_shell, templated_inputs, "right", streams);
         return tokens;
     }
     else {

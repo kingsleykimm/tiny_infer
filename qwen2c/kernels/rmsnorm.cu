@@ -1,11 +1,64 @@
-#include <optional>
-#include <stdexcept>
-
-#include "../utils/dtype.h"
-
 #include "kernel.h"
-#include <cuda_runtime.h>
-#include <cuda_runtime_api.h>
+#include "cute/arch/copy_sm90_desc.hpp"
+#include "cutlass/arch/barrier.h"
+#include "hopper_softmax.hpp"
+#include <cute/layout.hpp>
+#include <cute/tensor.hpp>
+#include <cutlass/cutlass.h>
+
+template <class TiledCopy>
+CUTE_DEVICE auto constexpr reduction_target_n(TiledCopy copy_atom) {}
+
+template <class SMemLayoutA> struct SharedStorage {
+  array_aligned<float, cute::cosize_v<SMemLayoutA>, 128> A_arr;
+
+  alignas(16) uint64_t tma_barrier;
+};
+
+template <class ProblemShape, class CTATiler, class TiledCopyA,
+          class TiledCopyStore, class TA, class AStride, class SMemLayoutA>
+inline __global__ void __launch_bounds__(decltype(size(TiledCopyA{}))::value)
+    cutlass_rmsnorm_kernel(ProblemShape shape_BD, CTATiler cta_tiler,
+                           TiledCopyA tma_copy_a, TiledCopyStore tma_copy_store,
+                           TA *A_ptr, AStride dA, SMemLayoutA sA_layout) {
+
+  auto [B, D] = shape_BD;
+  auto [bB, bD] = cta_tiler;
+
+  cute::Tensor mA = tma_copy_a.get_tma_tensor(make_shape(bB, bD));
+
+  cute::Tensor gA_d =
+      local_tile(mA, make_tile(get<0>(cta_tiler), get<1>(cta_tiler)),
+                 make_coord(blockIdx.x, _)); // shape (bB, bD, d_tile)
+
+  using SS = SharedStorage<SMemLayoutA>;
+  extern __shared__ char sharedMem[];
+  SS &shared_storage = *reinterpret_cast<SS *>(sharedMem);
+
+  cute::Tensor sA =
+      make_tensor(make_smem_ptr(shared_storage.A_arr.data()), sA_layout);
+
+  constexpr int transactionBytes =
+      cutlass::bits_to_bytes(size(sA) * cutlass::sizeof_bits<TA>::value);
+  using copy_barrier = cutlass::arch::ClusterTransactionBarrier;
+  copy_barrier::init(&shared_storage.tma_barrier, 1);
+  cute::cluster_sync();
+
+  for (int d_tile = 0; d_tile < ceil_div(D, bD); d_tile++) {
+
+    cute::Tensor gA = gA_d(_, _, d_tile);           // shape (bB, bD)
+    cute::Tensor tAgA = tma_copy_a.partition_S(gA); // (CPY, CPY_B, CPY_D)
+    cute::Tensor tAsA = tma_copy_a.partition_D(gA);
+
+    copy_barrier::arrive_and_expect_tx(&shared_storage.tma_barrier,
+                                       transactionBytes);
+    copy(tma_copy_a.with(shared_storage.tma_barrier), tAgA, tAsA);
+    copy_barrier::wait(&shared_storage.tma_barrier);
+
+    // tma_copy_a will have shape (VALS, COPY_M, COPY_N), so we extract the n
+    // part
+  }
+}
 
 template <typename T>
 __global__ void rms_norm_kernel(T *A, float *affines, T *residual,
@@ -31,8 +84,8 @@ __global__ void rms_norm_kernel(T *A, float *affines, T *residual,
     int col = i + blockCol;
     compute_T tVal =
         (row < B && col < D) // in bounds check
-            ? (is_prenorm ? to_compute<T>(A[blockRow * D + col] +
-                                          residual[blockRow * D + col])
+            ? (is_prenorm ? to_compute<T>(A[blockRow * D + col]) +
+                                to_compute<T>(residual[blockRow * D + col])
                           : to_compute<T>(A[blockRow * D + col]))
             : 0;
     compute_T square = tVal * tVal;
@@ -110,9 +163,10 @@ __global__ void rms_norm_no_affine_kernel(T *A, T *residual, bool is_prenorm,
     for (int i = 0; i < D; i += BD) {
       int col = i + blockCol;
       if (col < D) {
-        compute_T val = is_prenorm ? to_compute<T>(A[blockRow * D + col] +
-                                                   residual[blockRow * D + col])
-                                   : to_compute<T>(A[blockRow * D + col]);
+        compute_T val = is_prenorm
+                            ? to_compute<T>(A[blockRow * D + col]) +
+                                  to_compute<T>(residual[blockRow * D + col])
+                            : to_compute<T>(A[blockRow * D + col]);
         compute_T variance = square_sums[blockRow] / D;
         val = val * rsqrtf(variance + eps); // normalization step using rsqrt
         A[blockRow * D + col] =
@@ -229,7 +283,17 @@ void RMSNorm(T *inp, float *affines, T *residual, bool is_prenorm,
       B *= shape[i];
     }
     const size_t D = shape[ndim - 1];
-    const int BB = std::min(B, (size_t)4);
+    int BB = 1;
+    if (B > 2)
+      BB = 2;
+    if (B > 4)
+      BB = 4;
+    if (B > 8)
+      BB = 8;
+    if (B > 16)
+      BB = 16;
+    if (B > 32)
+      BB = 32;
     const int BD = std::min(D, (size_t)32);
 
     size_t sMemSize = sizeof(compute_t_t<T>) * BB;
@@ -281,6 +345,13 @@ void rmsnorm(custom::Tensor &inp, int dim, cudaStream_t stream,
                    has_residual ? residual->get_data<float>() : nullptr,
                    is_prenorm, has_affines, has_residual, dim, inp.ndim,
                    &(inp.shape[0]), &(inp.strides[0]), eps, stream);
+  } else if (inp.dtype == TensorDType::BF16) {
+    RMSNorm<__nv_bfloat16>(inp.get_data<__nv_bfloat16>(),
+                           has_affines ? affines->get_data<float>() : nullptr,
+                           has_residual ? residual->get_data<__nv_bfloat16>()
+                                        : nullptr,
+                           is_prenorm, has_affines, has_residual, dim, inp.ndim,
+                           &(inp.shape[0]), &(inp.strides[0]), eps, stream);
   } else {
     throw std::runtime_error("rmsnorm.cu: Unsupported dtype for rmsnorm");
   }

@@ -3,6 +3,7 @@
 #include <c10/core/TensorOptions.h>
 #include <qwen2c/model/model_blocks.h>
 #include "test_utils.h"
+#include "../qwen2c/utils/cublas_common.h"
 
 void print_matrix(const float* matrix, int rows, int cols) {
     for (int i = 0; i < rows; ++i) {

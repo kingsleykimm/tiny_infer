@@ -50,33 +50,34 @@ void test_softmax_last_dim_fp32() {
     }
 }
 
-void test_vocab_softmax_bf16() {
-    std::vector<int64_t> shape_vec = {2, 3, 151936};
-    torch::TensorOptions options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kBFloat16);
-    at::IntArrayRef shape_ref(shape_vec);
-    torch::Tensor inp = torch::normal(0, 1, shape_ref, std::nullopt, options);
-    torch::Tensor expected = torch::softmax(inp, -1).clone().to(torch::kFloat32);
-    custom::Tensor test = custom::from_torch_tensor(inp);
-    custom::Tensor out = custom::empty({test.shape[0], test.shape[1]}, TensorDType::INT32, test.device);
-    custom::Tensor seen_tokens = custom::full({test.shape[0], test.shape[1]}, false, -1);
-    vocab_softmax(test, out, seen_tokens, std::nullopt, 1.0f, false, 20, 0.0f, 1.0f, nullptr);
-    test_utils::inspect_tensor(out, 10);
-}
+// these tests are outdated and need to be rewritten
+// void test_vocab_softmax_bf16() {
+//     std::vector<int64_t> shape_vec = {2, 3, 151936};
+//     torch::TensorOptions options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kBFloat16);
+//     at::IntArrayRef shape_ref(shape_vec);
+//     torch::Tensor inp = torch::normal(0, 1, shape_ref, std::nullopt, options);
+//     torch::Tensor expected = torch::softmax(inp, -1).clone().to(torch::kFloat32);
+//     custom::Tensor test = custom::from_torch_tensor(inp);
+//     custom::Tensor out = custom::empty({test.shape[0], test.shape[1]}, TensorDType::INT32, test.device);
+//     custom::Tensor seen_tokens = custom::full({test.shape[0], test.shape[1]}, false, -1);
+//     vocab_softmax(test, out, seen_tokens, std::nullopt, 1.0f, false, 20, 0.0f, 1.0f, nullptr);
+//     test_utils::inspect_tensor(out, 10);
+// }
 
-void test_vocab_softmax_fp32() {
-    std::vector<int64_t> shape_vec = {2, 3, 151936};
-    torch::TensorOptions options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kBFloat16);
-    at::IntArrayRef shape_ref(shape_vec);
-    torch::Tensor inp = torch::normal(0, 1, shape_ref, std::nullopt, options);
-    test_utils::inspect_tensor(inp, 32);
-    torch::Tensor expected = torch::softmax(inp, -1).clone().to(torch::kFloat32);
-    custom::Tensor test = custom::from_torch_tensor(inp);
-    torch::Tensor argmax_expected = torch::argmax(expected, -1).clone().to(torch::kInt32);
-    custom::Tensor out = custom::empty({test.shape[0], test.shape[1]}, TensorDType::INT32, test.device);
-    custom::Tensor seen_tokens = custom::full({test.shape[0], test.shape[1]}, false, -1);
-    vocab_softmax(test, out, seen_tokens, std::nullopt, 1.0f, false, 20, 0.8f, 1.0f, nullptr);
-    test_utils::inspect_tensor(out, 10);
-}
+// void test_vocab_softmax_fp32() {
+//     std::vector<int64_t> shape_vec = {2, 3, 151936};
+//     torch::TensorOptions options = torch::TensorOptions().device(torch::kCUDA).dtype(torch::kBFloat16);
+//     at::IntArrayRef shape_ref(shape_vec);
+//     torch::Tensor inp = torch::normal(0, 1, shape_ref, std::nullopt, options);
+//     test_utils::inspect_tensor(inp, 32);
+//     torch::Tensor expected = torch::softmax(inp, -1).clone().to(torch::kFloat32);
+//     custom::Tensor test = custom::from_torch_tensor(inp);
+//     torch::Tensor argmax_expected = torch::argmax(expected, -1).clone().to(torch::kInt32);
+//     custom::Tensor out = custom::empty({test.shape[0], test.shape[1]}, TensorDType::INT32, test.device);
+//     custom::Tensor seen_tokens = custom::full({test.shape[0], test.shape[1]}, false, -1);
+//     vocab_softmax(test, out, seen_tokens, std::nullopt, 1.0f, false, 20, 0.8f, 1.0f, nullptr);
+//     test_utils::inspect_tensor(out, 10);
+// }
 
 
 
@@ -126,7 +127,7 @@ int main() {
     // test_softmax_last_dim_fp32();
     // test_softmax_last_dim_bf16();
     // test_vocab_softmax_bf16();
-    test_vocab_softmax_fp32();
+    // test_vocab_softmax_fp32();
     return 0;
 
 }

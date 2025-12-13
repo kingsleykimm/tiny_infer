@@ -2,8 +2,11 @@
 #define MODULE_BLOCKS_H
 
 #include "../utils/tensor.h"
-#include "../kernels/kernel.h"
-#include <utility>
+#include "kv_cache.h"
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <string>
 
 typedef struct cublasLtContext* cublasLtHandle_t;
 
@@ -112,6 +115,10 @@ struct MLP : Block {
     explicit MLP (Linear& up_proj, Linear& down_proj, Linear& gate_proj)  : up_proj(std::move(up_proj)), down_proj(std::move(down_proj)), gate_proj(std::move(gate_proj)) {};
 };
 
+struct SharedExpert : MLP {
+    custom::Weight gate_weight;
+};
+
 
 struct Attention : Block {
     bool interleaved = false;
@@ -119,6 +126,9 @@ struct Attention : Block {
     size_t num_heads;
     size_t num_kv_heads;
     bool is_gqa = false;
+    cudaGraph_t graph;
+    bool use_graph = false;
+    bool graph_created;
     Linear q_proj;
     Linear k_proj;
     Linear v_proj;
@@ -146,13 +156,13 @@ struct Attention : Block {
         post_attention_norm.print();
         printf("num_heads: %zu, num_kv_heads: %zu, is_gqa: %s, layer_ind: %d\n", this->num_heads, this->num_kv_heads, this->is_gqa ? "true" : "false", this->layer_ind);
     }
-    custom::Tensor forward(custom::Tensor & input, size_t head_dim, float rope_theta, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, cudaStream_t stream);
+    custom::Tensor forward(custom::Tensor & input, std::shared_ptr<KVLayer> cache_layer, size_t head_dim, float rope_theta, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, StreamPool& streams);
     explicit Attention()  = default;
     explicit Attention(
-        Linear& q_proj, Linear& k_proj, Linear& v_proj, Linear& o_proj, MLP& mlp, RMSNorm& input_ln, RMSNorm& post_attn_ln, bool is_gqa,
+        Linear& q_proj, Linear& k_proj, Linear& v_proj, Linear& o_proj, MLP& mlp, RMSNorm& input_ln, RMSNorm& post_attn_ln, bool is_gqa, bool use_graph,
         int num_q_heads, int num_kv_heads, int layer_ind, float rope_theta, float rms_norm_eps = 1e-6
     )  : q_proj(std::move(q_proj)), k_proj(std::move(k_proj)), v_proj(std::move(v_proj)), o_proj(std::move(o_proj)), input_layernorm(std::move(input_ln)),
-    post_attention_norm(std::move(post_attn_ln)), mlp_gate(std::move(mlp)), num_heads(num_q_heads), num_kv_heads(num_kv_heads), is_gqa(is_gqa), layer_ind(layer_ind) {
+    post_attention_norm(std::move(post_attn_ln)), mlp_gate(std::move(mlp)), num_heads(num_q_heads), num_kv_heads(num_kv_heads), is_gqa(is_gqa), layer_ind(layer_ind), use_graph(use_graph) {
         this->device = this->q_proj.device;
         this->dtype = this->q_proj.dtype;
         if (num_q_heads > num_kv_heads) {
@@ -161,7 +171,39 @@ struct Attention : Block {
         }
         this->input_layernorm.eps = rms_norm_eps;
         this->post_attention_norm.eps = rms_norm_eps;
+        this->graph_created = false;
     };
 };
+
+struct MixtureOfExperts : Block {
+
+    std::vector<int> devices;
+    int num_experts;
+    int num_shared_experts;
+    std::vector<MLP> experts;
+    std::vector<MLP> shared_experts;
+    explicit MixtureOfExperts()  = default;
+};
+
+struct GatedAttention : Attention {
+    std::vector<int> devices;
+    MixtureOfExperts moe;
+    explicit GatedAttention()  = default;
+    explicit GatedAttention(
+        Linear& q_proj, Linear& k_proj, Linear& v_proj, Linear& o_proj, MLP& mlp, RMSNorm& input_ln, RMSNorm& post_attn_ln, bool is_gqa, bool use_graph,
+        int num_q_heads, int num_kv_heads, int layer_ind, float rope_theta, float rms_norm_eps = 1e-6
+    )  : Attention(q_proj, k_proj, v_proj, o_proj, mlp, input_ln, post_attn_ln, is_gqa, use_graph, num_q_heads, num_kv_heads, layer_ind, rope_theta, rms_norm_eps) {};
+};
+
+struct GatedDeltaNet : Block {
+    std::vector<int> devices;
+    custom::Weight A_log;
+
+    RMSNorm input_layernorm;
+    RMSNorm post_attention_norm;
+    MixtureOfExperts moe;
+    explicit GatedDeltaNet()  = default;
+};
+
 
 #endif

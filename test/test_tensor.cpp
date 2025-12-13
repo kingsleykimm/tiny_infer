@@ -116,7 +116,7 @@ void test_repeat_interleave_bf16() {
 
 }
 
-void test_stack_fp32() {
+void test_stack_fp32(StreamPool& streams) {
     const std::vector<std::vector<size_t>> shapes = {
         {2, 3, 4}
     };
@@ -148,14 +148,14 @@ void test_stack_fp32() {
             for (int i = 0; i < temp_tensor_list.size(); i++) {
                 tensor_list.push_back(&temp_tensor_list[i]);
             }
-            custom::Tensor stacked = custom::stack(tensor_list, 3);
+            custom::Tensor stacked = custom::stack(tensor_list, 3, streams);
             torch::Tensor stacked_torch = torch::stack(torch_tensor_list, 3);
             test_utils::check_tensor_close<float>(stacked_torch, stacked, 1e-04f, 1e-02f);
         }
         
     }
 }
-void test_stack_bf16() {
+void test_stack_bf16(StreamPool& streams) {
     const std::vector<std::vector<size_t>> shapes = {
         {2, 3, 4}
     };
@@ -187,7 +187,7 @@ void test_stack_bf16() {
             for (int i = 0; i < temp_tensor_list.size(); i++) {
                 tensor_list.push_back(&temp_tensor_list[i]);
             }
-            custom::Tensor stacked = custom::stack(tensor_list, 3);
+            custom::Tensor stacked = custom::stack(tensor_list, 3, streams);
             torch::Tensor stacked_torch = torch::stack(torch_tensor_list, 3);
             test_utils::check_tensor_close<__nv_bfloat16>(stacked_torch, stacked, 1e-02f, 1e-02f);
         }
@@ -195,7 +195,7 @@ void test_stack_bf16() {
     }
 }
 
-void test_concat_fp32() {
+void test_concat_fp32(StreamPool& streams) {
     const std::vector<std::vector<size_t>> shapes = {
         {35, 32, 158},
         {35, 80, 158},
@@ -227,12 +227,12 @@ void test_concat_fp32() {
             tensor_list.push_back(&temp_tensor_list[i]);
         }
 
-        custom::Tensor concatenated = custom::concat(tensor_list, 1);
+        custom::Tensor concatenated = custom::concat(tensor_list, 1, streams);
         torch::Tensor concatenated_torch = torch::cat(torch_tensor_list, 1);
         test_utils::check_tensor_close<float>(concatenated_torch, concatenated, 1e-04f, 1e-02f);
     }       
 }
-void test_concat_bf16() {
+void test_concat_bf16(StreamPool& streams) {
     const std::vector<std::vector<size_t>> shapes = {
         {35, 32, 158},
         {35, 80, 158},
@@ -264,7 +264,7 @@ void test_concat_bf16() {
             tensor_list.push_back(&temp_tensor_list[i]);
         }
 
-        custom::Tensor concatenated = custom::concat(tensor_list, 1);
+        custom::Tensor concatenated = custom::concat(tensor_list, 1, streams);
         torch::Tensor concatenated_torch = torch::cat(torch_tensor_list, 1);
         test_utils::check_tensor_close<__nv_bfloat16>(concatenated_torch, concatenated, 1e-04f, 1e-02f);
     }       
@@ -276,6 +276,7 @@ void test_pad_sequence() {
         42, 32, 50, 810, 98
     };
     const std::vector<int> devices = {-1, 0};
+    StreamPool streams = StreamPool(10, 1);
     for (int device : devices) {
         std::vector<custom::Tensor*> tensor_list;
         std::vector<custom::Tensor> temp_tensor_list;
@@ -296,7 +297,7 @@ void test_pad_sequence() {
         for (int i = 0; i < temp_tensor_list.size(); i++) {
             tensor_list.push_back(&temp_tensor_list[i]);
         }
-        custom::Tensor padded = custom::pad_sequence<int32_t>(tensor_list, true, int32_t(0), "right");
+        custom::Tensor padded = custom::pad_sequence<int32_t>(tensor_list, true, int32_t(0), "right", streams);
         torch::Tensor padded_torch = torch::pad_sequence(torch_tensor_list, true, int32_t(0), "right");
         test_utils::check_tensor_close<int32_t>(padded_torch, padded, 0.0f, 0.0f);
     }

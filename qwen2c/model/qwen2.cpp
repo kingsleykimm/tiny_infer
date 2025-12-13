@@ -1,38 +1,18 @@
-
-#include <memory>
-#include <stdio.h>
-#include <cstdlib>
-#include <fstream>
-#include <cstring>
-#include <cassert>
-#include <regex>
-#include <nlohmann/json.hpp>
+#include "qwen2.h"
+#include "../kernels/kernel.h"
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <nlohmann/json.hpp>
+#include <numeric>
+#include <regex>
 
-#include "model.h"
-#include "../utils/cuda_common.h"
-#include "kernels/kernel.h"
-#include "utils/tensor.h"
 
 
-enum GGML_type {
-    F32 = 0,
-    F16 = 1,
-    BF16 = 2,
-    Q4_0 = 3,
-    Q4_1 = 4,
-    Q5_0 = 6,
-    Q5_1 = 7,
-    Q8_0 = 8,
-};
 
-enum model_name {
-    QWEN2,
-    QWEN2MOE,
-    LLAMA3
-};
 
-constexpr uint GGML_MEM_ALIGN = 16;
 
 std::unique_ptr<Qwen2Model> load_qwen2(std::ifstream &file_stream, int device) {
     // how many bytes?
@@ -187,6 +167,7 @@ void Qwen2Model::organize_model() {
                 if (layer_num >= this->attention_layers.size()) {
                     this->attention_layers.push_back(Attention());
                     this->attention_layers[layer_num].interleaved = this->interleaved;
+                    this->attention_layers[layer_num].device = this->weights[i].device;
                 }
                 if (name.find("self_attn") != std::string::npos) {
                     std::regex pattern(R"(model\.layers\.(\d+)\.self_attn\.(\w+)\.(\w+))");
@@ -329,7 +310,7 @@ void Qwen2Model::organize_model() {
     assert (this->attention_layers.size() == this->config.num_hidden_layers);
 }
 
-std::unique_ptr<Qwen2Model> load_qwen2_model(const std::string& model_path, int device) {
+std::unique_ptr<Qwen2Model> Qwen2Model::load_qwen2_model(const std::string& model_path, int device) {
 
     std::ifstream model_file(model_path, std::ios::binary);
     if (model_file.is_open()) {
@@ -355,6 +336,9 @@ std::unique_ptr<Qwen2Model> load_qwen2_model(const std::string& model_path, int 
             printf("Error: model_type is not valid, use convert.py to get a valid model");
             exit(EXIT_FAILURE);
         }
+    }
+    else {
+        throw std::runtime_error("Model file refused to open");
     }
     return nullptr;
 }
@@ -386,80 +370,121 @@ void add_generation_config(Qwen2ModelConfig& config, const std::string& generati
 }
 
 /*
-Input batch is of shape (batch_size, seq_len), assume padding is done, possibly, and then we look at the 
+Input batch is of shape (batch_size, seq_len) during prefill stage,
+during generation stage it is shape (batch_size, 1)
+, assume padding is done, possibly, and then we look at the 
 */
-custom::Tensor Qwen2Model::forward(custom::Tensor& batch,
+custom::Tensor Qwen2Model::forward(custom::Tensor& batch, std::optional<KVCache> cache,
     cublasLtContext *handle, std::byte *workspace, size_t workspace_size,
-    cudaStream_t stream) {
-
-    custom::Tensor act = this->embed_tokens.forward(batch, stream);
+    StreamPool& streams) {
+    NvtxRange range("Qwen2Forward");
+    // custom::Tensor act = this->embed_tokens.forward(batch, nullptr);
+    size_t batch_size = batch.shape[0];
+    custom::Tensor& embedding_tensor = this->embed_tokens.weight.storage;
+    // custom::Tensor act = this->embed_tokens.forward(batch, nullptr);
+    custom::Tensor act = custom::empty({batch_size, batch.shape[1], embedding_tensor.shape[1]}, embedding_tensor.dtype, embedding_tensor.device, nullptr);
+    // #pragma unroll
+    for (int i = 0; i < batch_size; i++) {
+        custom::Tensor token_tensor = batch[{i}];
+        custom::Tensor token_embeddings = embedding_tensor[{token_tensor}];
+        act.index_put({i}, std::ref(token_embeddings));
+    }
     for (int i = 0; i < this->attention_layers.size(); ++i) {
-        act = this->attention_layers[i].forward(act, this->config.head_dim, this->config.rope_theta, 
-            handle, workspace, workspace_size, stream);
-        // if (i == 0) {
-        //     custom::Index index = {0, static_cast<int>(act.shape[1] - 1)};
-        //     printf("seq ind  %d: %s\n", index[1], act[index].to_string(15).c_str());
-        // }
+        std::shared_ptr<KVLayer> cache_layer = cache.has_value() ? cache->layers[i] : nullptr;
+        act = this->attention_layers[i].forward(act, cache_layer, this->config.head_dim, this->config.rope_theta, 
+            handle, workspace, workspace_size, streams);    
     }
     std::optional<custom::Tensor> residual = std::nullopt;
-    act = this->model_norm.forward(act, residual, false,-1, this->config.rms_norm_eps, stream);
+    act = this->model_norm.forward(act, residual, false,-1, this->config.rms_norm_eps, nullptr);
     act.name = "act";
-    custom::Tensor act_bf16 = custom::empty_like(act, TensorDType::BF16);
-    act_bf16.name = "act_bf16";
-    cast(act, act_bf16, stream);
-    custom::Tensor logits = this->lm_head.forward(act_bf16, handle, workspace, workspace_size, stream, false);
+    custom::Tensor logits = this->lm_head.forward(act, handle, workspace, workspace_size, nullptr, false);
     logits.name = "logits";
     if (logits.ndim != 3 || logits.shape[2] != this->config.vocab_size) {
         throw std::runtime_error("model.cpp: logits should be of shape (batch_size, seq_len, vocab_size)");
     }
+    CUDA_CHECK(cudaGetLastError());
     return logits;
 
 }
 
-custom::Tensor Qwen2Model::generate(custom::Tensor& batch, cublasLtContext *handle, 
-    std::byte *workspace, size_t workspace_size, int max_tokens, cudaStream_t stream) {
+custom::Tensor Qwen2Model::generate(custom::Tensor& batch, cublasLtContext* handle, 
+    std::byte* workspace, size_t workspace_size, StreamPool& streams, int max_tokens, bool use_cache) {
     // need to perform softmax here
     // size (batch_size, 1) 
     
+    batch = batch.to(this->device);
     size_t batch_size = batch.shape[0];
-    custom::Tensor seen_tokens = custom::empty({batch_size, static_cast<size_t>(this->config.vocab_size)}, TensorDType::BOOL, -1);
+    size_t prompt_tokens = batch.shape[1];
+    
+    custom::Tensor seen_tokens = custom::empty({batch_size, static_cast<size_t>(this->config.vocab_size)}, TensorDType::BOOL, batch.device);
     seen_tokens.name = "seen_tokens";
-    printf("batch device: %d \n", batch.device);
+    printf("batch shape: %s \n", batch.shape_to_string().c_str());
     for (size_t i = 0; i < batch_size; i++ ) {
         custom::Tensor token_tensor = batch[{i}];
         seen_tokens.index_put({i, std::ref(token_tensor)}, true);
     }
     if (max_tokens == -1) {
-        max_tokens = this->config.max_model_length;
+        max_tokens = this->config.max_model_length - prompt_tokens;
     }
-    batch = batch.to(this->device);
-    std::vector<size_t> model_forward_times;
-    for (int i = 0; i < max_tokens; i++) {
+    
+    custom::Tensor outputs = custom::empty({batch_size, static_cast<size_t>(max_tokens)}, TensorDType::INT32, batch.device, nullptr);
+    printf("outputs shape: %s \n", outputs.shape_to_string().c_str());
+    custom::Tensor batch_copy = custom::deepcopy(batch, nullptr);
+    custom::Tensor seen_tokens_copy = custom::deepcopy(seen_tokens, nullptr);
+    custom::Tensor input_ids;
+    std::vector<size_t> tps_list;
+    // current TPS: 15.3
+        printf("Beginning generation \n");
+        int generated_tokens = 0;
+        // outputs = custom::shallow_copy(batch_copy);
+        outputs = custom::empty({batch_size, static_cast<size_t>(max_tokens)}, TensorDType::INT32, batch.device, nullptr);
+        input_ids = custom::shallow_copy(batch_copy);
+        seen_tokens = custom::shallow_copy(seen_tokens_copy);
+        std::optional<KVCache> kv_cache = (use_cache) ? 
+            std::make_optional(KVCache(this->config.num_hidden_layers, batch_size, this->config.max_model_length, "tensor")) : std::nullopt;
+        CUDA_CHECK(cudaDeviceSynchronize());
         auto start = std::chrono::high_resolution_clock::now();
-        custom::Tensor logits = this->forward(batch, handle, workspace, workspace_size, stream);
-        auto end = std::chrono::high_resolution_clock::now();
-        auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
-        model_forward_times.push_back(duration.count());
-        custom::Tensor token_inds = custom::empty({logits.shape[0]}, TensorDType::INT32, logits.device); // size (batch_size)
-        if (this->config.generation_config.do_sample) {
-            vocab_softmax(logits, token_inds, seen_tokens, std::nullopt, this->config.generation_config.temperature,
-                 false, this->config.generation_config.top_k, this->config.generation_config.top_p, 
-                 this->config.generation_config.repetition_penalty, stream);
+        cudaStream_t seen_tokens_stream;
+        int seen_tokens_stream_ind = streams.fetchStream(seen_tokens_stream);
+        for (int j = 0; j < max_tokens; j++) {
+            custom::Tensor logits = this->forward(input_ids, kv_cache, handle, workspace, workspace_size, streams);
+            if (this->config.generation_config.do_sample) {
+                vocab_softmax(logits, outputs, seen_tokens, j, std::nullopt, this->config.generation_config.temperature,
+                    false, this->config.generation_config.top_k, this->config.generation_config.top_p, 
+                    this->config.generation_config.repetition_penalty, nullptr);
+                }
+            else {
+                vocab_softmax(logits, outputs, seen_tokens, j, std::nullopt, 1.0f, true, 0, 0.0f, 1.0f, nullptr);
+            }
+                // current batch tensor is size (batch_size, seq_len), and we concat size (batch_size, 1)
+            custom::Tensor token_inds = outputs[{":", j}];
+            mark_seen_tokens(seen_tokens, token_inds, seen_tokens_stream);
+            custom::unsqueeze(token_inds, -1);
+            int32_t token_ind = std::get<int32_t>(token_inds.item());
+            if (batch_size == 1) {
+                if (token_ind == this->config.eos_token_id) {
+                    outputs.shape = {batch_size, static_cast<size_t>(j + 1)};
+                    break;
+                }
+            }
+            input_ids = std::move(token_inds);
+            generated_tokens++;
+            
+            if (use_cache) {
+                if (kv_cache->prefill_stage == true && j == 0) {
+                    kv_cache->set_prefill_stage(false);
+                };
+            }
+           
+        
+            
+            
         }
-        else {
-            token_inds.name = "token_inds";
-            vocab_softmax(logits, token_inds, seen_tokens, std::nullopt, 1.0f, true, 0, 0.0f, 1.0f, stream);
-        }
-        // current batch tensor is size (batch_size, seq_len), and we concat size (batch_size, 1)
-        broadcast_to(token_inds, batch);
-        std::vector<custom::Tensor*> tokens_tensor_list = {&batch, &token_inds};
-        batch = custom::concat(tokens_tensor_list, -1);
-        seen_tokens.index_put({":", std::ref(token_inds)}, true);
-        if (batch_size == 1 && std::get<int32_t>(token_inds.item()) == this->config.eos_token_id) {
-            break;
-        }
-    }
-    size_t average_duration = std::accumulate(model_forward_times.begin(), model_forward_times.end(), 0) / model_forward_times.size();
-    printf("average model forward time: %zu ms\n", average_duration);
-    return std::move(batch);
+        printf("generated tokens: %d\n", generated_tokens);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    auto end = std::chrono::high_resolution_clock::now();
+    auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
+    tps_list.push_back((generated_tokens) /( duration.count() / 1000.0));
+    printf("Tokens per second: %f\n", std::accumulate(tps_list.begin(), tps_list.end(), 0.0) / tps_list.size());
+    return std::move(outputs);
 }

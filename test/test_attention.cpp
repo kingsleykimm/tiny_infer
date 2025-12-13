@@ -60,12 +60,16 @@ AttentionResult run_attention_case(const std::vector<int64_t> &shape,
                                    bool use_wmma) {
     const auto options =
         torch::TensorOptions().device(torch::kCUDA).dtype(torch_dtype);
-    const std::vector<int64_t> lse_shape = {shape[0], shape[1], shape[2]};
+    std::vector<int64_t> q_shape = shape;
+    std::vector<int64_t> k_shape = shape;
+    q_shape[2] = 1;
+    const std::vector<int64_t> lse_shape = {q_shape[0], q_shape[1], q_shape[2]};
+    
 
-    torch::Tensor Q = torch::rand(shape, options);
-    torch::Tensor K = torch::rand(shape, options);
-    torch::Tensor V = torch::rand(shape, options);
-    torch::Tensor O = torch::empty(shape, options);
+    torch::Tensor Q = torch::rand(q_shape, options);
+    torch::Tensor K = torch::rand(k_shape, options);
+    torch::Tensor V = torch::rand(k_shape, options);
+    torch::Tensor O = torch::empty(q_shape, options);
     torch::Tensor lse = torch::empty(lse_shape, options.dtype(torch::kFloat32));
     
     // qkT = torch::softmax(qkT, -1);
@@ -92,6 +96,7 @@ AttentionResult run_attention_case(const std::vector<int64_t> &shape,
     CUDA_CHECK(cudaGetLastError());
     CUDA_CHECK(cudaDeviceSynchronize());
 
+    
     
     // test_utils::inspect_tensor(expected_O, 0, 64);
     // test_utils::inspect_tensor(tensO, 0, 64);
@@ -255,9 +260,9 @@ void test_attention_forward_bf16() {
     CUDA_CHECK(cudaMalloc(&cublaslt_workspace, cublaslt_workspace_size));
     printf("Attention forward call\n");
     // custom::Tensor tens_output = attention.forward(tens_input, 64, handle, cublaslt_workspace, cublaslt_workspace_size, NULL);
-    
+    StreamPool streams = StreamPool(1, 1);
     for (int i = 0; i < 30; i++) {
-        tens_input =  attention.forward(tens_input, 64, rope_theta, handle, cublaslt_workspace, cublaslt_workspace_size, NULL); 
+        tens_input =  attention.forward(tens_input, nullptr, 64, rope_theta, handle, cublaslt_workspace, cublaslt_workspace_size, streams); 
     }
     custom::Tensor& attention_result = tens_input;
     // tens_input = std::move(attention_result);
@@ -306,7 +311,7 @@ void test_flash_attention_fp32() {
 
 void test_flash_attention_bf16() {
     const std::vector<std::vector<int64_t>> shapes = {
-        {1, 12, 301, 128},
+        {1, 12, 266, 128},
         {2, 8, 64, 128},
         {1, 14, 90, 64},
         {2, 2, 232, 256},
@@ -434,8 +439,8 @@ void test_permute_bf16() {
 
 int main() {
     // test_flash_attention_fp32();
-    // test_flash_attention_bf16();
-    test_attention_forward_bf16();
+    test_flash_attention_bf16();
+    // test_attention_forward_bf16();
     // test_flash_attention_wmma_bf16();
     // test_permute_bf16();
     // test_permute_fp32();

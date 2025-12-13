@@ -1,5 +1,4 @@
 #include "kernel.h"
-#include <cuda_runtime.h>
 
 __global__ void add_kernel(float *A, float *B, float *C, int N) {
   if (N % 4 == 0) {

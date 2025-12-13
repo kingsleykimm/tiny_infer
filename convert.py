@@ -37,12 +37,13 @@ class GGMLType(Enum):
     Q5_0 = 6
     Q5_1 = 7
     Q8_0 = 8
+    FP8 = 9
 
 
 class ModelType(Enum):
     QWEN2 = 1
     QWEN2MOE = 2
-    Llama3 = 3
+    QWEN3_NEXT = 3
 
 
 def quantize_q8_0(tensor: torch.Tensor) -> torch.CharTensor:
@@ -125,7 +126,6 @@ def quantize_q5_1(tensor: torch.Tensor) -> torch.CharTensor:
 
 
 def dump_tensor(f, name: str, tensor: torch.Tensor, ggml_type: GGMLType):
-    assert tensor.dtype == torch.float32
 
     # tensor name
     f.write(struct.pack("i", len(name.encode())))
@@ -158,7 +158,9 @@ def dump_tensor(f, name: str, tensor: torch.Tensor, ggml_type: GGMLType):
     aligned_pos = (f.tell() + (GGML_MEM_ALIGN - 1)) // GGML_MEM_ALIGN * GGML_MEM_ALIGN
     f.seek(aligned_pos)
     if ggml_type == GGMLType.BF16:
-        tensor.view(torch.int16).numpy().tofile(f)
+        tensor.view(torch.int16).cpu().numpy().tofile(f)
+    elif ggml_type == GGMLType.FP8:
+        tensor.view(torch.int8).cpu().numpy().tofile(f)
     else:
         tensor.numpy().tofile(f)
 
@@ -185,6 +187,22 @@ def dump_state_dict(f, weight_names, state_dict, ggml_type):
         tensor_info.append((name, tensor.shape, tensor_ggml_type.name))
 
     print(tabulate(tensor_info, headers=["name", "shape", "dtype"], tablefmt="psql"))
+
+def dump_state_dict_regular(f, state_dict, no_convert_modules, ggml_type):
+    tensor_info = []
+    for name, weight in tqdm(state_dict.items(), "Processing model weights"):
+        if weight.dtype == torch.float8_e4m3fn:
+            tensor_ggml_type = GGMLType.FP8
+        elif weight.dtype == torch.float32:
+            tensor_ggml_type = GGMLType.F32
+            dump_tensor(f, name, weight, tensor_ggml_type)
+        
+        elif weight.dtype == torch.bfloat16:
+            tensor_ggml_type = GGMLType.BF16
+            dump_tensor(f, name, weight, tensor_ggml_type)
+
+        tensor_info.append((name, weight.shape, tensor_ggml_type.name))
+
 
 
 class QwenConverter:
@@ -233,64 +251,6 @@ class QwenConverter:
         dump_state_dict(f, weight_names, model.state_dict(), ggml_type)
 
 
-class Llama3Converter:
-    """
-    qkv has no bias
-    """
-
-    MODEL_TYPE = ModelType.Llama3
-
-    @classmethod
-    def convert(cls, f, model, tokenizer, ggml_type):
-        f.write(b"ggml")  # magic
-        f.write(struct.pack("ii", cls.MODEL_TYPE.value, 1))  # model type & version
-        cls.dump_config(
-            f, model.config, model.generation_config, tokenizer, ggml_type
-        )  # generation_config is not use now.
-        cls.dump_model(f, model, ggml_type)
-
-    @staticmethod
-    def dump_config(f, config, generation_config, tokenizer, ggml_type):
-        config_values = [
-            ggml_type.value,
-            config.vocab_size,
-            config.hidden_size,
-            config.num_attention_heads,
-            config.num_key_value_heads,
-            config.num_hidden_layers,
-            config.intermediate_size,
-            config.max_position_embeddings,
-            config.eos_token_id,  # <|end_of_text|> 128001
-            config.eos_token_id,  # llama3 no pad, so not use actually
-            config.bos_token_id,  # <|begin_of_text|> 128000
-            generation_config.eos_token_id[1]
-            if isinstance(generation_config.eos_token_id, list)
-            else 128009,  # <|eot_id|> 128009
-        ]
-        f.write(struct.pack("i" * len(config_values), *config_values))
-
-    @staticmethod
-    def dump_model(f, model, ggml_type):
-        weight_names = ["model.embed_tokens.weight"]
-        for i in range(model.config.num_hidden_layers):
-            weight_names += [
-                f"model.layers.{i}.input_layernorm.weight",
-                f"model.layers.{i}.self_attn.q_proj.weight",
-                f"model.layers.{i}.self_attn.k_proj.weight",
-                f"model.layers.{i}.self_attn.v_proj.weight",
-                f"model.layers.{i}.self_attn.o_proj.weight",
-                f"model.layers.{i}.post_attention_layernorm.weight",
-                f"model.layers.{i}.mlp.gate_proj.weight",
-                f"model.layers.{i}.mlp.up_proj.weight",
-                f"model.layers.{i}.mlp.down_proj.weight",
-            ]
-
-        weight_names += [
-            "model.norm.weight",
-            "lm_head.weight",
-        ]
-        # print(len(weight_names)) // 8b: 291
-        dump_state_dict(f, weight_names, model.state_dict(), ggml_type)
 
 
 class Qwen2Converter:
@@ -425,6 +385,24 @@ class Qwen2MOEConverter:
         dump_state_dict(f, weight_names, model.state_dict(), ggml_type)
 
 
+class Qwen3NextConverter:
+    MODEL_TYPE = ModelType.QWEN3_NEXT
+
+    @classmethod
+    def convert(cls, f, model, tokenizer, ggml_type):
+        f.write(b"ggml")  # magic
+        f.write(struct.pack("ii", cls.MODEL_TYPE.value, 1))  # model type & version
+        # cls.dump_config(
+        #     f, model.config, model.generation_config, tokenizer, ggml_type
+        # )  # generation_config is not use now.
+
+        cls.dump_model(f, model, model.config, ggml_type)
+
+    @staticmethod
+    def dump_model(f, model, config, ggml_type):
+        dump_state_dict_regular(f, model.state_dict(), config.quantization_config.modules_to_not_convert, ggml_type)
+
+
 class CodeQwenConverter:
     # This model has the same architecture as the base model 'qwen2'. However, the tokenizer has been changed from 'tiketoken' to 'sentencepiece'.
     MODEL_TYPE = ModelType.QWEN2
@@ -487,7 +465,7 @@ def convert(f: BinaryIO, model_name_or_path: str, dtype: str = "q4_0"):
     ggml_type = GGMLType[dtype.upper()]
 
     tokenizer = AutoTokenizer.from_pretrained(model_name_or_path)
-    model = AutoModelForCausalLM.from_pretrained(model_name_or_path)
+    model = AutoModelForCausalLM.from_pretrained(model_name_or_path, device_map="auto")
 
     # print(model)
     # state_dict = model.state_dict()
@@ -512,9 +490,9 @@ def convert(f: BinaryIO, model_name_or_path: str, dtype: str = "q4_0"):
         print("Convert Qwen1.5-Moe")
         Qwen2MOEConverter.convert(f, model, tokenizer, ggml_type)
 
-    elif model.config.architectures[0] == "LlamaForCausalLM":
-        print("Convert Llama3")
-        Llama3Converter.convert(f, model, tokenizer, ggml_type)
+    elif model.config.architectures[0] == "Qwen3NextForCausalLM":
+        print("Convert Qwen3Next")
+        Qwen3NextConverter.convert(f, model, tokenizer, ggml_type)
     else:
         print("Warning: Qwen1 is not supported now")
         QwenConverter.convert(f, model, tokenizer, ggml_type)

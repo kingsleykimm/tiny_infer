@@ -1,10 +1,10 @@
 #ifndef QWEN2C_DATALOADER_H
 #define QWEN2C_DATALOADER_H
 
-#include <fstream>
-#include <random>
-#include <vector>
 #include "../utils/tensor.h"
+#include <random>
+#include <string>
+#include <vector>
 
 class DataLoader {
     public :

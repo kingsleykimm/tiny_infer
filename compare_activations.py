@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Compare intermediate activations between HF and C++ implementation"""
+import time
 from transformers import AutoModelForCausalLM, AutoTokenizer
 import torch
 import numpy as np
-
+import tqdm
 model = AutoModelForCausalLM.from_pretrained(
     "/u/bjb3az/qwen2.c/models/Qwen2.5-1.5B-Instruct",
     torch_dtype=torch.bfloat16,
@@ -12,7 +12,7 @@ model = AutoModelForCausalLM.from_pretrained(
 model = torch.compile(model)
 tokenizer = AutoTokenizer.from_pretrained("/u/bjb3az/qwen2.c/models/Qwen2.5-1.5B-Instruct")
 
-messages = [{"role": "user", "content": "A 55-year-old male presents with sudden onset chest pain, radiating to his left arm. He reports shortness of breath and nausea. He has a history of hypertension and smoking. What are the possible diagnoses and what would be your top differential diagnosis?"}]
+messages = [{"role": "user", "content": "Write an educational piece suited for college students related to the following text snippet: # What is the method used in statistical classification when dealing with multi-dimensional discrete target labels? If the training set is a set of $n$-tuples, with discrete labels, one can standardly use multinomial logistic regression (softmax), but what if the target labels are pairs of discrete values, or more generally, an $m$-tuple of discrete values? Is there any method I can use, or am I allowed to perform $m$ separate softmax regression classifications, for eDo not include a title or an introduction, simply write the content without headlines and introductory phrases. Do not use images."}]
 text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
 inputs = tokenizer(text, return_tensors="pt").to("cuda")
 
@@ -20,11 +20,21 @@ print("Input token IDs:", inputs['input_ids'][0].tolist()[:20])
 print("Input shape:", inputs['input_ids'].shape)
 
 # Get embeddings
+times = []
+for i in tqdm.tqdm(range(25)):
+        torch.cuda.synchronize()
+        start_time = time.time()
+        outputs = model.generate(inputs['input_ids'], use_cache=True, max_new_tokens=10000)
+        torch.cuda.synchronize()
+        end_time = time.time()  
 
-outputs = model.generate(inputs['input_ids'], max_new_tokens=200)
-print(outputs[0])
+        generated_tokens = outputs.shape[1] - inputs['input_ids'].shape[1]
+        times.append(generated_tokens / (end_time - start_time))
+print("Tokens per second:", sum(times) / len(times))
 
+# Qwen 2.5-1.5B-Instruct TPS with KV cache:88.49038470696101, without KV cache:  79.78056337084317
 
+print(tokenizer.decode(outputs[0]))
 """
 RMS Norm : Hf
 values=tensor([25.6250,  4.5000,  4.4375,  2.0781,  1.9141,  1.8750,  1.8125,  1.5625,

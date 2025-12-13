@@ -5,6 +5,7 @@
 #include "test_utils.h"
 #include "../qwen2c/model/model.h"
 #include "../qwen2c/training/tokenizer.h"
+#include "../qwen2c/utils/cublas_common.h"
 std::unique_ptr<Qwen2Model> test_model_loader() {
 
     const std::string model_path = "/u/bjb3az/qwen2.c/models/Qwen2.5-0.5B-Instruct-ggml.bin";
@@ -73,17 +74,18 @@ void test_tokenizer() {
         {{"role", "assistant"}, {"content", "I am fine, thank you!"}}
     };
     std::vector<nlohmann::ordered_json> chats = {json_data2, json_data1};
+    StreamPool streams = StreamPool(10, 1);
     printf("Chats: %s\n", chats[0].dump().c_str());
     printf("Applying chat template\n");
     std::vector<std::string> templated_inputs = std::get<std::vector<std::string>>(apply_chat_template(tokenizer_shell, 
-        chats, false, true));
+        chats, streams, false, true));
     for (int i = 0; i < templated_inputs.size(); i++) {
         printf("%s\n", templated_inputs[i].c_str());
     }
     printf("\n");
 
     custom::Tensor tokenized_inputs = std::get<custom::Tensor>(apply_chat_template(tokenizer_shell, 
-        chats, true, true));
+        chats, streams, true, true));
     test_utils::inspect_tensor(tokenized_inputs, 72);
     // std::vector<std::string> decoded_inputs = decode_tensor(tokenizer_shell.tokenizer, tokenized_inputs);
     // for (int i = 0; i < decoded_inputs.size(); i++) {
@@ -92,6 +94,27 @@ void test_tokenizer() {
     printf("\n");
 }
 
+void test_model_forward() {
+    const std::string model_path = "/u/bjb3az/qwen2.c/models/Qwen2.5-1.5B-Instruct/conv_model.ggml.bin";
+    const std::string gen_config_json = "/u/bjb3az/qwen2.c/models/Qwen2.5-1.5B-Instruct/generation_config.json";
+    std::unique_ptr<Qwen2Model> model = load_qwen2_model(model_path, 0);
+    add_generation_config(model->config, gen_config_json);
+    cublasLtHandle_t handle;
+    std::byte *cublaslt_workspace = nullptr;
+    StreamPool streams = StreamPool(30, 1);
+    CUDA_CHECK(cudaMalloc(&cublaslt_workspace, cublaslt_workspace_size));
+    CUBLAS_CHECK(cublasLtCreate(&handle));
+    custom::Tensor input = custom::empty({1, 512}, TensorDType::INT32, -1);
+    for (int i = 0; i < 512; i++) {
+        input.index_put({0, i}, i);
+    }
+    input = input.to(0);
+    printf("Input device: %d", input.device);
+    printf("forward starting \n");
+    custom::Tensor output = model->forward(input, std::nullopt, handle, cublaslt_workspace, cublaslt_workspace_size, streams);
+    printf("forward finished \n");
+}
+
 int main(int argc, const char ** argv) {
-    test_tokenizer();
+    test_model_forward();
 }

@@ -10,22 +10,29 @@ I started this project after learning how to write CUDA kernels - I wanted to ge
 ---
 
 ## 📝 Roadmap
-- [ ] Benchmark and optimize single forward pass
-- [ ] Implement KV cache for inference
-    - [ ] With KV cache quantization
+- [ ] Integrate FP8 into tensor.cpp
+- [ ] Implement GDN forward pass
+    - [ ] Look at flash linear attention library, but probably can fuse the 1D Conv on QK with L2 Norm
+    - [ ] Then need to implement Gated Delta Rule kernel
+- [ ] Implement MoE
+    - [ ] Write the top-k softmax routing -> MLP.forward()
+    - [ ] Include shared-expert formulation
+    - [ ] Make it parallel across ep_size
+- [ ] Gated Attention
+    - [ ] All that is different from normal attention looks like an output gate that can be fused into the existing kernel.
+- [ ] Multi-Token Prediction
+    - [ ] Don't know yet TBH
+
 - [ ] Batch inference
     - [ ] Augment sm90_attention to take in an optional mask for padding, should be straightforward
 - [ ] Fix multicast SwiGLU and Hopper Attention for edge case (m = seq_len) cases
-- [ ] Implement YaRN and Dual-Chunk attention, as well as SWA
-- [ ] Implement safetensors loading from Huggingface
-- [ ] Add NVTXRange and NVML utils
-- [ ] Refactor kernel launch heuristics for better shared memory/block size selection
 
-## Large Todos
-- [ ] Benchmark full inference against Pytorch
-- [ ] Implement backward kernels
-- [ ] Later optimizations:
-    - [ ] Rewrite RMSNorm kernel, attention_permute kernel with cutlass for better performance, as well as hopper optimized
+- [ ] Begin working on MoE implementation
+- [ ] Quantized inference
+- [ ] Implement Gated Delta Net -> Kimi Linear Attention
+
+- [ ] KV Cache quantization
+
 
 ## Running list of dependencies:
 - cutlass

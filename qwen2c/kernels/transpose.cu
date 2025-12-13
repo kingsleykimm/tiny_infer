@@ -1,12 +1,9 @@
-#include "cute/pointer.hpp"
-#include "cute/stride.hpp"
 #include "kernel.h"
-#include <cmath>
-#include <cuda_runtime.h>
-#include <stdexcept>
-
+#include <cute/pointer.hpp>
+#include <cute/stride.hpp>
 #include <cute/tensor.hpp>
 #include <cutlass/cutlass.h>
+
 #define MAX_DIM 5
 
 using namespace cute;
@@ -98,18 +95,19 @@ void permute(T *inp, T *out, int dim1, int dim2, size_t *strides,
   size_t *d_strides = nullptr;
   size_t *d_new_strides = nullptr;
   size_t *d_shape = nullptr;
-  CUDA_CHECK(cudaMalloc(&d_strides, ndim * sizeof(size_t)));
-  CUDA_CHECK(cudaMalloc(&d_new_strides, ndim * sizeof(size_t)));
-  CUDA_CHECK(cudaMalloc(&d_shape, ndim * sizeof(size_t)));
-  CUDA_CHECK(cudaMemcpy(d_strides, strides, ndim * sizeof(size_t),
-                        cudaMemcpyHostToDevice));
-  CUDA_CHECK(cudaMemcpy(d_new_strides, new_strides, ndim * sizeof(size_t),
-                        cudaMemcpyHostToDevice));
-  CUDA_CHECK(cudaMemcpy(d_shape, shape, ndim * sizeof(size_t),
-                        cudaMemcpyHostToDevice));
+  CUDA_CHECK(cudaMallocAsync(&d_strides, ndim * sizeof(size_t), stream));
+  CUDA_CHECK(cudaMallocAsync(&d_new_strides, ndim * sizeof(size_t), stream));
+  CUDA_CHECK(cudaMallocAsync(&d_shape, ndim * sizeof(size_t), stream));
+  CUDA_CHECK(cudaMemcpyAsync(d_strides, strides, ndim * sizeof(size_t),
+                             cudaMemcpyHostToDevice, stream));
+  CUDA_CHECK(cudaMemcpyAsync(d_new_strides, new_strides, ndim * sizeof(size_t),
+                             cudaMemcpyHostToDevice, stream));
+  CUDA_CHECK(cudaMemcpyAsync(d_shape, shape, ndim * sizeof(size_t),
+                             cudaMemcpyHostToDevice, stream));
   int B2 = std::min((size_t)2, shape[dim2]); // each thread will fetch 4
   int B1 = std::min((size_t)2, shape[dim1]);
   dim3 block(shape[ndim - 1]);
+  // shape[dim1] is the sequence length, shape[dim2] is the number of heads
   dim3 grid((shape[dim2] + B2 - 1) / B2, (shape[dim1] + B1 - 1) / B1, shape[0]);
   size_t sMemsize = sizeof(T) * block.x;
   permute_kernel<T><<<grid, block, sMemsize, stream>>>(
@@ -117,16 +115,16 @@ void permute(T *inp, T *out, int dim1, int dim2, size_t *strides,
   CUDA_SYNC_DEBUG();
   CUDA_CHECK(cudaGetLastError());
   // CUDA_CHECK(cudaDeviceSynchronize());
-  CUDA_CHECK(cudaFree(d_strides));
-  CUDA_CHECK(cudaFree(d_new_strides));
-  CUDA_CHECK(cudaFree(d_shape));
+  CUDA_CHECK(cudaFreeAsync(d_strides, stream));
+  CUDA_CHECK(cudaFreeAsync(d_new_strides, stream));
+  CUDA_CHECK(cudaFreeAsync(d_shape, stream));
 }
 
 void permute(custom::Tensor &inp, custom::Tensor &out, int dim1, int dim2,
              cudaStream_t stream) {
   if (inp.dtype != out.dtype) {
-    throw std::runtime_error(
-        "transpose.cu: permute requires the input and output to have the same dtype");
+    throw std::runtime_error("transpose.cu: permute requires the input and "
+                             "output to have the same dtype");
   }
   size_t *strides = &(inp.strides[0]);
   size_t *shape = &(inp.shape[0]);

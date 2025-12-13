@@ -17,6 +17,7 @@ set(ENV{CUDACXX} /sw/ubuntu2204/ebu082025/software/common/core/cuda/12.8.1/bin/n
 option(CUDA_DEBUG_SYNC "Add cudaDeviceSynchronize after kernel launches for debugging" OFF)
 if(CUDA_DEBUG_SYNC)
   add_compile_definitions(CUDA_DEBUG_SYNC=1)
+  add_compile_definitions(DEBUG)
 endif()
 
 # Output directories

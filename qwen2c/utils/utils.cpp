@@ -1,10 +1,6 @@
 #include "utils.h"
-#include "utils/dtype.h"
-#include <cuda_runtime_api.h>
-#include <driver_types.h>
 #include <nvtx3/nvToolsExt.h>
-#include <nvtx3/nvToolsExtCudaRt.h>
-
+#include <string>
 
 cudaDeviceProp deviceProp;
 

@@ -1,30 +1,30 @@
-#include "cute/arch/copy_sm90_tma.hpp"
-#include "cute/atom/mma_atom.hpp"
-#include "cute/config.hpp"
-#include "cute/container/tuple.hpp"
-#include "cute/layout.hpp"
-#include "cute/numeric/numeric_types.hpp"
-#include "cute/pointer.hpp"
-#include "cute/tensor_impl.hpp"
-#include "cute/util/type_traits.hpp"
-#include "cutlass/arch/memory.h"
-#include "cutlass/detail/helper_macros.hpp"
-#include "cutlass/numeric_conversion.h"
 #include "kernel.h"
 #include <cute/algorithm/gemm.hpp>
 #include <cute/algorithm/tensor_algorithms.hpp>
 #include <cute/arch/cluster_sm90.hpp>
+#include <cute/arch/copy_sm90_tma.hpp>
 #include <cute/atom/copy_traits_sm90_tma.hpp>
+#include <cute/atom/mma_atom.hpp>
 #include <cute/atom/mma_traits_sm90_gmma.hpp>
+#include <cute/config.hpp>
+#include <cute/container/tuple.hpp>
+#include <cute/layout.hpp>
+#include <cute/numeric/numeric_types.hpp>
+#include <cute/pointer.hpp>
 #include <cute/tensor.hpp>
+#include <cute/tensor_impl.hpp>
+#include <cute/util/type_traits.hpp>
 #include <cutlass/arch/barrier.h>
+#include <cutlass/arch/memory.h>
 #include <cutlass/arch/mma_sm90.h>
 #include <cutlass/bfloat16.h>
 #include <cutlass/cluster_launch.hpp>
 #include <cutlass/cutlass.h>
+#include <cutlass/detail/helper_macros.hpp>
 #include <cutlass/epilogue/thread/activation.h>
+#include <cutlass/numeric_conversion.h>
 #include <cutlass/pipeline/sm90_pipeline.hpp>
-#include <stdexcept>
+
 using namespace cute;
 using namespace cutlass;
 /*
@@ -654,10 +654,12 @@ void swiglu(custom::Tensor &input, custom::Tensor &gate_weight,
   if (!(input.dtype == TensorDType::BF16 &&
         gate_weight.dtype == TensorDType::BF16 &&
         linear_weight.dtype == TensorDType::BF16)) {
-    throw std::runtime_error("swiglu.cu: swiglu expects input and weights use BF16 dtype");
+    throw std::runtime_error(
+        "swiglu.cu: swiglu expects input and weights use BF16 dtype");
   }
   if (!aligned_128_check(input.get_data<cute::bfloat16_t>())) {
-    throw std::runtime_error("swiglu.cu: swiglu input tensor must be 16-byte aligned");
+    throw std::runtime_error(
+        "swiglu.cu: swiglu input tensor must be 16-byte aligned");
   }
   if (!aligned_128_check(gate_weight.get_data<cute::bfloat16_t>())) {
     throw std::runtime_error(
@@ -668,7 +670,8 @@ void swiglu(custom::Tensor &input, custom::Tensor &gate_weight,
         "swiglu.cu: swiglu linear_weight tensor must be 16-byte aligned");
   }
   if (!aligned_128_check(output.get_data<cute::bfloat16_t>())) {
-    throw std::runtime_error("swiglu.cu: swiglu output tensor must be 16-byte aligned");
+    throw std::runtime_error(
+        "swiglu.cu: swiglu output tensor must be 16-byte aligned");
   }
   int B = input.shape[0];
   int S = input.shape[1];
@@ -703,8 +706,8 @@ void swiglu(custom::Tensor &input, custom::Tensor &gate_weight,
                           stream,
                           reinterpret_cast<cute::bfloat16_t *>(residual_ptr));
   } else {
-    throw std::runtime_error("swiglu.cu: swiglu output tensor must be FP32 or BF16 dtype");
+    throw std::runtime_error(
+        "swiglu.cu: swiglu output tensor must be FP32 or BF16 dtype");
   }
   CUDA_CHECK(cudaGetLastError());
-  CUDA_CHECK(cudaDeviceSynchronize());
 }

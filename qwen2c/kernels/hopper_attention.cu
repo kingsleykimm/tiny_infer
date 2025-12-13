@@ -1,25 +1,22 @@
-#include "cute/arch/cluster_sm90.hpp"
-#include "cute/arch/copy_sm90_tma.hpp"
-#include "cute/arch/mma_sm90_gmma.hpp"
-#include "cute/atom/mma_atom.hpp"
-#include "cute/atom/mma_traits_sm90_gmma.hpp"
-#include "cute/config.hpp"
-#include "cute/util/type_traits.hpp"
-#include "cutlass/arch/barrier.h"
-#include "cutlass/arch/memory.h"
-#include "cutlass/fast_math.h"
-#include "cutlass/numeric_conversion.h"
-#include "cutlass/numeric_size.h"
-#include "cutlass/pipeline/sm90_pipeline.hpp"
 #include "kernel.h"
+
+#include "hopper_softmax.hpp"
+#include <cute/arch/cluster_sm90.hpp>
+#include <cute/arch/copy_sm90_tma.hpp>
+#include <cute/arch/mma_sm90_gmma.hpp>
+#include <cute/atom/mma_atom.hpp>
+#include <cute/atom/mma_traits_sm90_gmma.hpp>
+#include <cute/config.hpp>
 #include <cute/tensor.hpp>
+#include <cute/util/type_traits.hpp>
+#include <cutlass/arch/barrier.h>
+#include <cutlass/arch/memory.h>
 #include <cutlass/cluster_launch.hpp>
 #include <cutlass/cutlass.h>
-#include <stdexcept>
-
-#include "./hopper_softmax.hpp"
-using namespace cutlass;
-using namespace cute;
+#include <cutlass/fast_math.h>
+#include <cutlass/numeric_conversion.h>
+#include <cutlass/numeric_size.h>
+#include <cutlass/pipeline/sm90_pipeline.hpp>
 
 struct SoftmaxParams {
   float scale_softmax_log2;
@@ -260,8 +257,8 @@ __global__ void __launch_bounds__(decltype(size(TiledMMAQK{}))::value)
       int read_index = readState.index();
       ProducerBarrier::wait(&tma_barrier[read_index], readState.phase());
       warpgroup_arrive();
-      gemm(tiled_mma_qk, tQrQ(_, _, _, read_index), tKrK(_, _, _, read_index),
-           tPrP);
+      cute::gemm(tiled_mma_qk, tQrQ(_, _, _, read_index),
+                 tKrK(_, _, _, read_index), tPrP);
       warpgroup_commit_batch();
       warpgroup_wait<0>();
 
@@ -302,8 +299,13 @@ __global__ void __launch_bounds__(decltype(size(TiledMMAQK{}))::value)
     static_assert(decltype(size<1>(layout_acc_input) == _1{})::value);
     cute::Tensor acc_P_output = make_tensor(tPrP.data(), layout_acc_input);
     cute::Tensor acc_P_input = make_fragment_like<TV>(layout_acc_input);
+    // Device-safe max( N - M, 0 ) for KV-cache decode diagonal offset.
+    int diag_offset = N - M;
+    if (diag_offset < 0)
+      diag_offset = 0; // (seq_k - seq_q)
+    auto masking_shape = make_shape(M, N, diag_offset);
     softmax.step_interleave_begin(tPrP, tiled_mma_qk, tPcP, state, tOrO,
-                                  tiled_mma_pv, p_shape);
+                                  tiled_mma_pv, masking_shape, true);
     CUTE_UNROLL
     for (int i = 0; i < size(acc_P_input); ++i) {
       acc_P_input(i) = static_cast<TV>(acc_P_output(i));
@@ -372,6 +374,7 @@ __global__ void __launch_bounds__(decltype(size(TiledMMAQK{}))::value)
   //   print_tensor(rO_id);
   //   print_tensor(tOrO);
   // }
+
   cutlass::NumericConverter<TO, TP> converter;
   CUTE_UNROLL
   for (int ind = 0; ind < size(tOrO); ++ind) {
@@ -467,7 +470,8 @@ void kernel_attention(TQ *Query, TK *Key, TV *Value, TO *Output, float *lse,
                                     tma_k, Value, sMemV, tma_v, Output, sMemP,
                                     tiled_mma_qk, tiled_mma_pv, dO, lse, scale);
   CUDA_SYNC_DEBUG();
-  CUTE_CHECK_LAST();
+  CUDA_CHECK(cudaGetLastError());
+
   // CUDA_CHECK(cudaDeviceSynchronize());
 }
 
@@ -500,7 +504,6 @@ void cutlass_attention_bf16_fp32(custom::Tensor &Query, custom::Tensor &Key,
       Value.get_data<cute::bfloat16_t>(), O.get_data<cute::bfloat16_t>(),
       lse.get_data<float>(), B, num_q_heads, num_k_heads, M, K, N, stream);
   CUDA_CHECK(cudaGetLastError());
-  CUDA_CHECK(cudaDeviceSynchronize());
 }
 
 /*

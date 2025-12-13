@@ -1,13 +1,6 @@
-#include <cstdint>
-#include <stdexcept>
-
-#include "../utils/cublas_common.h"
-#include "../utils/cuda_common.h"
-#include "../utils/tensor.h"
-#include "../utils/utils.h"
 #include "kernel.h"
-#include <cuda_runtime.h>
 #include <cutlass/gemm/device/gemm_batched.h>
+#include <stdexcept>
 
 // swiglu impl
 // based off
@@ -112,7 +105,7 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
                      bool rowMajorB, bool transA, bool transB, int m, int n,
                      int k, int batch_size_A, int batch_size_B,
                      std::byte *workspace, size_t workspace_size) {
-  NvtxRange range("matmul_cublaslt");
+
   // all matrices are tensors that are assumed to be stored in tensor mode, so I
   // am going to rewire them access tensor.data in order to perform operations
   // check alignment
@@ -256,8 +249,9 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
     }
   } else if (batch_size_B > 1) {
     if (batch_size_A > 1 && batch_size_B != batch_size_A) {
-      throw std::runtime_error("matmul.cu: matmul_cublaslt requires matching batch sizes "
-                               "when both A and B are batched");
+      throw std::runtime_error(
+          "matmul.cu: matmul_cublaslt requires matching batch sizes "
+          "when both A and B are batched");
     }
     int64_t B_stride = static_cast<int64_t>(k) * n;
     CUBLAS_CHECK(cublasLtMatrixLayoutSetAttribute(
@@ -279,6 +273,7 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B,
       pref, CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &workspace_size,
       sizeof(workspace_size)));
   // Print matrix layout information from cublasLt layout objects
+  NvtxRange range("matmul_cublaslt");
   CUBLAS_CHECK(cublasLtMatmulAlgoGetHeuristic(
       handle, matmulDesc, B_layout, A_layout, C_layout, D_layout, pref, 1,
       &heuristic, &returnAlgoCount));

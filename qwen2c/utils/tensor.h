@@ -5,17 +5,12 @@
 #include "utils.h"
 #include <array>
 #include <cstddef>
-#include <cuda_runtime_api.h>
-#include <sstream>
-#include <stdexcept>
-#include <stdlib.h>
+#include <optional>
 #include <string>
+#include <variant>
 #include <vector>
+#include <torch/torch.h>
 
-#ifndef TORCH_H
-#define TORCH_H
-#include "torch/torch.h"
-#endif
 /*
 Tensor class is a data type that represents contiguous memory store, will be the
 main building block of the entire backbone Going to base this mostly off Pytorch
@@ -47,7 +42,7 @@ namespace custom {
 
   using Colon = Slice;
 
-  using IndexType = std::variant<int, Slice, std::string, std::reference_wrapper<Tensor>>;
+  using IndexType = std::variant<int, size_t,Slice, std::string, std::reference_wrapper<Tensor>>;
 
   struct Index {
     std::array<IndexType, 5> index;
@@ -83,6 +78,16 @@ namespace custom {
       ndim = 5;
     }
 
+    Index(std::vector<IndexType> indices) {
+      ndim = indices.size();
+      if (ndim > 5) {
+        throw std::runtime_error("tensor.h: Index dimensionality exceeds 5");
+      }
+      for (int i = 0; i < ndim; i++) {
+        index[i] = indices[i];
+      }
+    }
+
     IndexType operator[](int i) const {
       if (i < 0) {
         i += ndim;
@@ -104,6 +109,8 @@ namespace custom {
     int rank = 0;
     int device = -1; // -1 = host, anything else is 0
     bool owns_memory;
+    // Holds a torch::Tensor to keep its memory alive when this Tensor points to it
+    std::optional<torch::Tensor> torch_storage = std::nullopt;
     size_t nelem() const {
       size_t size = 1;
       for (size_t i = 0; i < ndim; ++i) {
@@ -197,7 +204,7 @@ namespace custom {
     Tensor to(int device);
     Tensor to(TensorDType dtype);
 
-    inline auto item() {
+    inline auto item(cudaStream_t stream = nullptr) {
       if (this->nelem() != 1) {
           throw std::runtime_error("tensor.h: item() should only be called with 1-element tensors");
       }
@@ -205,12 +212,11 @@ namespace custom {
   
       std::byte* tmp_buf = (std::byte*) malloc(this->nbytes());
       if (this->device >= 0) {
-          CUDA_CHECK(cudaMemcpy(tmp_buf, this->data, this->nbytes(), cudaMemcpyDeviceToHost));
+          CUDA_CHECK(cudaMemcpyAsync(tmp_buf, this->data, this->nbytes(), cudaMemcpyDeviceToHost, stream));
       }
       else {
           memcpy(tmp_buf, this->data, this->nbytes());
       }
-      printf("dtype: %s\n", type_to_string(this->dtype).c_str());
       switch (this->dtype) {
         
           case TensorDType::FP32: 
@@ -322,38 +328,48 @@ namespace custom {
     
     template <typename T>
     void index_put(std::initializer_list<IndexType> indices, T value);
+
+    void concat_(std::vector<custom::Tensor*> tensors, int dim, StreamPool& streams); 
     
     
   };
   
   // some nice tensor util functions
-  Tensor empty(const std::vector<size_t> & shape, TensorDType dtype, int device);
+  Tensor empty(const std::vector<size_t> & shape, TensorDType dtype, int device, cudaStream_t stream = nullptr, bool blocking = false);
 
-  Tensor empty_like(const Tensor& self, std::optional<TensorDType> dtype = std::nullopt);
+  Tensor empty_like(const Tensor& self, std::optional<TensorDType> dtype = std::nullopt, cudaStream_t stream = nullptr, bool blocking = false);
 
-  Tensor zeros(const std::vector<size_t> & shape, TensorDType dtype, int device);
+  Tensor zeros(const std::vector<size_t> & shape, TensorDType dtype, int device, cudaStream_t stream = nullptr, bool blocking = false);
 
-  Tensor zeros_like(const Tensor& self, std::optional<TensorDType> dtype = std::nullopt);
+  Tensor zeros_like(const Tensor& self, std::optional<TensorDType> dtype = std::nullopt, cudaStream_t stream = nullptr, bool blocking = false);
 
-  Tensor ones(const std::vector<size_t> &shape, TensorDType dtype, int device);
+  Tensor ones(const std::vector<size_t> &shape, TensorDType dtype, int device, cudaStream_t stream = nullptr, bool blocking = false);
 
-  Tensor ones_like(const Tensor& self, std::optional<TensorDType> dtype = std::nullopt);
+  Tensor ones_like(const Tensor& self, std::optional<TensorDType> dtype = std::nullopt, cudaStream_t stream = nullptr, bool blocking = false);
 
   Tensor view(const Tensor& self, const std::vector<size_t> new_shape);
 
-  Tensor repeat_interleave (Tensor& self, int dim, size_t num_repeats);
+  Tensor repeat(Tensor& self, int dim, size_t num_repeats, cudaStream_t stream = nullptr, bool blocking = false);
 
-  Tensor deepcopy(Tensor& self, cudaStream_t stream = nullptr);
+  Tensor repeat_interleave (Tensor& self, int dim, size_t num_repeats, cudaStream_t stream = nullptr, bool blocking = false);
+
+  Tensor deepcopy(Tensor& self, cudaStream_t stream = nullptr, bool blocking = false);
 
   Tensor shallow_copy(Tensor& self);
 
-  Tensor from_torch_tensor(torch::Tensor tensor);
+  Tensor from_torch_tensor(torch::Tensor tensor, bool keep_alive = false);
 
-  Tensor concat(std::vector<custom::Tensor*> tensors, int dim);
+  Tensor concat(std::vector<custom::Tensor*> tensors, int dim, cudaStream_t stream);
 
-  custom::Tensor stack(std::vector<custom::Tensor*> tensors, int dim);
+  Tensor concat(std::vector<custom::Tensor*> tensors, int dim, StreamPool& streams);  
+
+  Tensor stack(std::vector<custom::Tensor*> tensors, int dim, cudaStream_t stream);
+
+  Tensor stack(std::vector<custom::Tensor*> tensors, int dim, StreamPool& streams);
 
   Tensor squeeze(custom::Tensor other);
+
+  void unsqueeze(custom::Tensor& other, int dim);
   void broadcast_to(custom::Tensor& self, const custom::Tensor& reference);
 
   template<typename T>
@@ -427,7 +443,7 @@ namespace custom {
    * @see https://pytorch.org/docs/stable/generated/torch.nn.utils.rnn.pad_sequence.html
    */
    template <typename T>
-Tensor pad_sequence(std::vector<custom::Tensor*> sequences, bool batch_first, T padding_value, std::string padding_side) {
+Tensor pad_sequence(std::vector<custom::Tensor*> sequences, bool batch_first, T padding_value, std::string padding_side, StreamPool& streams) {
     size_t max_length = 0;
     TensorDType dtype = sequences[0]->dtype;
     int common_device = sequences[0]->device;
@@ -450,10 +466,10 @@ Tensor pad_sequence(std::vector<custom::Tensor*> sequences, bool batch_first, T 
             custom::Tensor padding = custom::full<T>({remaining_length}, padding_value, common_device);
             std::vector<custom::Tensor*> concat_list = {sequences[i], &padding};  
             if (padding_side == "right") {
-                *sequences[i] = custom::concat(concat_list, 0);
+                *sequences[i] = custom::concat(concat_list, 0, streams);
             }
             else if (padding_side == "left") {
-                *sequences[i] = custom::concat(concat_list, 0);
+                *sequences[i] = custom::concat(concat_list, 0, streams);
             }
             else {
                 throw std::runtime_error("tensor.h: Invalid padding side");
@@ -465,10 +481,10 @@ Tensor pad_sequence(std::vector<custom::Tensor*> sequences, bool batch_first, T 
     }
 
     if (batch_first) {
-        return custom::stack(sequences, 0);
+        return custom::stack(sequences, 0, streams);
     }
     else {
-        return custom::stack(sequences, -1);
+        return custom::stack(sequences, -1, streams);
     }
 
 

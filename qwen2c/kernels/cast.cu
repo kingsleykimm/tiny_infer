@@ -1,6 +1,4 @@
 #include "kernel.h"
-#include <cuda_runtime.h>
-#include <stdexcept>
 
 __global__ void cast_kernel(__nv_bfloat16 *inp, float *out, int n) {
 
@@ -35,6 +33,9 @@ void cast(custom::Tensor &inp, custom::Tensor &out, cudaStream_t stream) {
     }
   }
 
+  int possible_grid_size = (inp.nelem() + 1024 - 1) / 1024;
+  int num_sms;
+  cudaDeviceGetAttribute(&num_sms, cudaDevAttrMultiProcessorCount, inp.device);
   dim3 grid((inp.nelem() + 1024 - 1) / 1024);
   dim3 block(1024);
 

@@ -137,16 +137,26 @@ struct CausalFusion {
                                   ProblemSize const &problem_size) {
     auto N_q = get<0>(problem_size);
     auto N_k = get<1>(problem_size);
+    int diag_offset = 0;
+    if constexpr (decltype(rank(problem_size))::value >= 3) {
+      diag_offset = static_cast<int>(get<2>(problem_size));
+    }
     CUTE_UNROLL
     for (int i = 0; i < size(acc_qk); ++i) {
       auto pos = index_qk(i);
-      if (get<0>(pos) < get<1>(pos) || get<0>(pos) >= N_q ||
-          get<1>(pos) >= N_k) {
+      // pos = (q_idx, k_idx) in the local (M, N) tile coordinate system.
+      // Apply diagonal offset so causal comparisons are in global coordinates.
+      int q_idx = static_cast<int>(get<0>(pos));
+      int k_idx = static_cast<int>(get<1>(pos));
+      if ((q_idx + diag_offset) < k_idx || q_idx >= static_cast<int>(N_q) ||
+          k_idx >= static_cast<int>(N_k)) {
         acc_qk(i) = -INFINITY;
       }
     }
   }
 };
+
+
 
 template <class ElementAccumulator, class Fusion, class Params> struct Softmax {
 
@@ -158,8 +168,8 @@ template <class ElementAccumulator, class Fusion, class Params> struct Softmax {
 
   template <class AccPV, class TiledMMAPV>
   CUTE_DEVICE auto init(AccPV const &acc_pv, TiledMMAPV const &tiled_mma_pv) {
-    Tensor s_max = make_fragment_like<MaxType>(size<0>(layout_acc_mn(tiled_mma_pv, acc_pv.layout())));
-    Tensor a_sum = make_fragment_like<SumType>(s_max);
+    cute::Tensor s_max = make_fragment_like<MaxType>(size<0>(layout_acc_mn(tiled_mma_pv, acc_pv.layout())));
+    cute::Tensor a_sum = make_fragment_like<SumType>(s_max);
     cute::fill(s_max, -INFINITY);
     cute::fill(a_sum, float(0));
     return make_tuple(s_max, a_sum);
@@ -257,22 +267,22 @@ template <class ElementAccumulator, class Fusion, class Params> struct Softmax {
   }
 
   // step_interleave_begin should happen before the second gemm - here we are processing the maxes of acc_qk, but not applying softmax yet, only aplying the online multiplication
-  template <bool kUseFusion = true, class AccQK, class TiledMMAQK,
+  template <class AccQK, class TiledMMAQK,
             class CountQK, class State, class AccPV, class TiledMMAPV,
             class ProblemShape>
   CUTE_DEVICE auto
   step_interleave_begin(AccQK &acc_qk, TiledMMAQK const &tiled_mma_qk,
                         CountQK const &count_qk, State &state, AccPV &acc_pv,
                         TiledMMAPV const &tiled_mma_pv,
-                        ProblemShape const &problem_shape) {
+                        ProblemShape const &problem_shape, bool kUseFusion = true) {
     if (kUseFusion) {
       Fusion{}.before_softmax(acc_qk, count_qk, problem_shape);
     }
-    Tensor acc_qk_mn = make_tensor(
+    cute::Tensor acc_qk_mn = cute::make_tensor(
         acc_qk.data(),
         layout_acc_mn(tiled_mma_qk,
                       acc_qk.layout())); // (V_M, THR_M) x (V_N, THR_N)
-    Tensor acc_pv_mn = make_tensor(
+    cute::Tensor acc_pv_mn = cute::make_tensor(
         acc_pv.data(), layout_acc_mn(tiled_mma_pv, acc_pv.layout()));
 
 
@@ -287,7 +297,7 @@ template <class ElementAccumulator, class Fusion, class Params> struct Softmax {
     // we are going to now process acc_qk_mn and acc_pv_mn simultaneously - we
     // can update our row maxes and row sums inside pv, while keeping the old
     // maxes to perform online softmax
-    cute::Tensor s_max_prev = make_fragment_like(s_max);
+    cute::Tensor s_max_prev = cute::make_fragment_like(s_max);
     CUTE_UNROLL
     for (int i = 0; i < size<0>(acc_qk_mn); ++i) {
       s_max_prev(i) = s_max(i);
@@ -350,7 +360,7 @@ template <class ElementAccumulator, class Fusion, class Params> struct Softmax {
   CUTLASS_DEVICE auto tail(State &state, Acc  &acc_pv,
                         TiledMMA const &tiled_mma_pv) {
 
-    auto acc_pv_mn = make_tensor(acc_pv.data(),
+    auto acc_pv_mn = cute::make_tensor(acc_pv.data(),
                                  layout_acc_mn(tiled_mma_pv, acc_pv.layout()));
     auto &s_max = get<0>(state);
     auto &a_sum = get<1>(state);
@@ -369,9 +379,9 @@ template <class ElementAccumulator, class Fusion, class Params> struct Softmax {
         }
       }
     });
-    Tensor acc_mn = make_tensor(acc_pv.data(),
+    cute::Tensor acc_mn = cute::make_tensor(acc_pv.data(),
                                 layout_acc_mn(tiled_mma_pv, acc_pv.layout()));
-    cute::Tensor lse = make_fragment_like(a_sum);
+    cute::Tensor lse = cute::make_fragment_like(a_sum);
 
     CUTE_UNROLL
     for (int i = 0; i < size<0>(acc_pv_mn); ++i) {

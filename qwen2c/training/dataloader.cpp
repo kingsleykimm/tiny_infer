@@ -1,8 +1,10 @@
 #include "dataloader.h"
 #include <algorithm>
 #include <cstdint>
-#include <random>
 #include <cstring>
+#include <fstream>
+#include <iostream>
+
 void DataLoader::load_file(std::string& data_path, int eos_token_id) {
     // The tokens are written in int
 
