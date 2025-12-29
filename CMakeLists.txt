@@ -1,7 +1,11 @@
 cmake_minimum_required(VERSION 3.18)
 
+# MUST set CUDA architecture BEFORE project() to take effect
+# 90a = Hopper with accelerated features (TMA, wgmma, etc.)
+set(CMAKE_CUDA_ARCHITECTURES 90a)
+
 # Project name and languages
-project(qwen2c LANGUAGES CXX CUDA)
+project(tiny_infer LANGUAGES CXX CUDA)
 
 # Generate compile_commands.json for clangd
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -11,7 +15,6 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
-set(ENV{CUDACXX} /sw/ubuntu2204/ebu082025/software/common/core/cuda/12.8.1/bin/nvcc)
 
 # Debug options
 option(CUDA_DEBUG_SYNC "Add cudaDeviceSynchronize after kernel launches for debugging" OFF)
@@ -64,10 +67,7 @@ message(STATUS "GPU Compute Capability: ${GPU_COMPUTE_CAPABILITY}")
 #     set(CMAKE_CUDA_ARCHITECTURES ${GPU_COMPUTE_CAPABILITY})
 # endif()
 
-# need at least hopper
-if (NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-    set(CMAKE_CUDA_ARCHITECTURES 90a)
-endif()
+# CMAKE_CUDA_ARCHITECTURES is set before project() at the top of this file
 # set(TORCH_CUDA_ARCH_LIST 90)
 # Compiler flags
 # set(CMAKE_CXX_FLAGS_RELEASE "-Ofast -march=native")
@@ -110,16 +110,16 @@ else()
 endif()
 
 # Include directories
+# - include/ contains all public headers (tiny_infer library)
+# - src/ contains implementation files
 include_directories(
-    ${CMAKE_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/qwen2c
+    ${CMAKE_SOURCE_DIR}/include
     ${CUDAToolkit_INCLUDE_DIRS}
 )
 
 # Add CUDA include paths explicitly for IntelliSense
 include_directories(SYSTEM
     ${CUDAToolkit_INCLUDE_DIRS}
-    /usr/local/cuda/include
 )
 
 # Check for OpenMP
@@ -181,9 +181,10 @@ else()
     set(CUDNN_LIBRARIES "")
 endif()
 
-option(USE_CUTLASS "Enable CUTLASS kernels" OFF)
-set(CUTLASS_ROOT ${CMAKE_BINARY_DIR}/_deps/cutlass-src)
-option(CUTLASS_FETCH "Download CUTLASS automatically when CUTLASS_ROOT is not provided" OOF)
+option(USE_CUTLASS "Enable CUTLASS kernels" ON)
+option(CUTLASS_FETCH "Download CUTLASS automatically when CUTLASS_ROOT is not provided" ON)
+# set(CUTLASS_FETCH ON)
+# set(CUTLASS_ROOT ${CMAKE_BINARY_DIR}/_deps/cutlass-src)
 set(CUTLASS_TAG "v4.2.0" CACHE STRING "Cutlass git tag or branch to fetch when CUTLASS_FETCH=ON")
 
 if(USE_CUTLASS)
@@ -196,12 +197,7 @@ if(USE_CUTLASS)
     elseif(CUTLASS_FETCH)
         include(FetchContent)
         
-        # Always remove the old CUTLASS directory before fetching
         set(_cutlass_cache_dir "${CMAKE_BINARY_DIR}/_deps/cutlass-src")
-        # if(EXISTS "${_cutlass_cache_dir}")
-        #     message(STATUS "Removing old CUTLASS cache at ${_cutlass_cache_dir}")
-        #     file(REMOVE_RECURSE "${_cutlass_cache_dir}")
-        # endif()
         
         set(CUTLASS_ENABLE_HEADERS_ONLY ON CACHE BOOL "" FORCE)
         set(CUTLASS_ENABLE_LIBRARY OFF CACHE BOOL "" FORCE)
@@ -237,7 +233,7 @@ set(TORCH_VERSION 2.9.0)
 
 include(FetchContent)
 
-set(_libtorch_manual_root ${CMAKE_BINARY_DIR}/third_party/libtorch)
+set(_libtorch_manual_root ${CMAKE_BINARY_DIR}/_deps/libtorch)
 if(EXISTS ${_libtorch_manual_root}/share/cmake/Torch/TorchConfig.cmake)
     message(STATUS "Detected manual libtorch installation at ${_libtorch_manual_root}")
     set(Torch_DIR ${_libtorch_manual_root}/share/cmake/Torch CACHE PATH "libtorch directory")
@@ -254,15 +250,18 @@ if(NOT DEFINED TORCH_VARIANT)
         endif()
     endif()
 
-    if(_gpu_capability GREATER_EQUAL 900)
+    # GPU_COMPUTE_CAPABILITY can be "90a", "90", or "900" - normalize to 2-digit
+    # Compare against 2-digit values (90=Hopper, 80=Ampere, 70=Volta)
+    if(_gpu_capability GREATER_EQUAL 90)
         set(TORCH_VARIANT cu124)
-    elseif(_gpu_capability GREATER_EQUAL 800)
+    elseif(_gpu_capability GREATER_EQUAL 80)
         set(TORCH_VARIANT cu122)
-    elseif(_gpu_capability GREATER_EQUAL 700)
+    elseif(_gpu_capability GREATER_EQUAL 70)
         set(TORCH_VARIANT cu121)
     else()
         set(TORCH_VARIANT cpu)
     endif()
+    message(STATUS "Auto-detected TORCH_VARIANT=${TORCH_VARIANT} from GPU capability ${_gpu_capability}")
 endif()
 
 set(TORCH_ARCHIVE libtorch-${TORCH_VARIANT}-shared-with-deps-${TORCH_VERSION}.zip)
@@ -320,10 +319,11 @@ if(NOT DEFINED TORCH_VARIANT)
     set(TORCH_VARIANT "custom")
 endif()
 
-file(GLOB_RECURSE QWEN2C_SOURCES qwen2c/*.cu qwen2c/*.cpp)
-
-# Qwen2c library sources
-set(QWEN2C_SOURCES ${QWEN2C_SOURCES})
+# Collect library sources from src/tiny_infer/
+file(GLOB_RECURSE TINY_INFER_SOURCES 
+    src/tiny_infer/*.cu 
+    src/tiny_infer/*.cpp
+)
 
 # minja - lightweight Jinja2 template engine for HuggingFace chat templates
 # (minja brings nlohmann_json as a dependency)
@@ -338,30 +338,34 @@ FetchContent_Declare(
 FetchContent_GetProperties(minja)
 if(NOT minja_POPULATED)
     FetchContent_Populate(minja)
+    # Manually patch minja to remove tests
+    execute_process(COMMAND sed -i "s/add_subdirectory(tests)//g" ${minja_SOURCE_DIR}/CMakeLists.txt)
     add_subdirectory(${minja_SOURCE_DIR} ${minja_BINARY_DIR} EXCLUDE_FROM_ALL)
 endif()
 
-# Create object library for qwen2c sources
-add_library(qwen2c STATIC ${QWEN2C_SOURCES})
-target_include_directories(qwen2c PUBLIC ${CMAKE_SOURCE_DIR}/qwen2c ${TORCH_INCLUDE_DIRS})
-target_compile_definitions(qwen2c PUBLIC ${TORCH_DEFINITIONS})
-# target_compile_features(qwen2c PUBLIC cxx_std_17)
-target_include_directories(qwen2c PUBLIC ${TOKENZIER_CPP_PATH}/include)
-target_link_libraries(qwen2c PUBLIC ${TORCH_LIBRARIES} 
+# Create static library for tiny_infer
+add_library(tiny_infer STATIC ${TINY_INFER_SOURCES})
+target_include_directories(tiny_infer PUBLIC 
+    ${CMAKE_SOURCE_DIR}/include
+    ${TORCH_INCLUDE_DIRS}
+    ${TOKENIZER_CPP_PATH}/include
+)
+target_compile_definitions(tiny_infer PUBLIC ${TORCH_DEFINITIONS})
+target_link_libraries(tiny_infer PUBLIC ${TORCH_LIBRARIES} 
 CUDA::cudart CUDA::cudadevrt tokenizers_cpp minja stdc++ gcc_s)
-set_target_properties(qwen2c PROPERTIES
+set_target_properties(tiny_infer PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     CUDA_SEPARABLE_COMPILATION ON
     CUDA_RESOLVE_DEVICE_SYMBOLS ON)
 
 if(USE_CUTLASS)
-    target_include_directories(qwen2c PUBLIC ${CUTLASS_INCLUDE_DIRS})
-    target_compile_definitions(qwen2c PUBLIC USE_CUTLASS)
+    target_include_directories(tiny_infer PUBLIC ${CUTLASS_INCLUDE_DIRS})
+    target_compile_definitions(tiny_infer PUBLIC USE_CUTLASS)
 endif()
 
 
 # Set properties for object library to ensure proper compilation flags
-# set_target_properties(qwen2c_objs PROPERTIES
+# set_target_properties(tiny_infer_objs PROPERTIES
 #     POSITION_INDEPENDENT_CODE ON
 #     CXX_STANDARD 17
 #     CUDA_SEPARABLE_COMPILATION ON
@@ -384,11 +388,11 @@ foreach(TEST_SOURCE ${TEST_SOURCES})
     CUDA_SEPARABLE_COMPILATION ON
     CUDA_RESOLVE_DEVICE_SYMBOLS ON)
     endif()
-    # Link qwen2c objects
+    # Link tiny_infer objects
     
     # Link CUDA libraries
     target_link_libraries(${TEST_NAME} PRIVATE
-        qwen2c
+        tiny_infer
         CUDA::cudart
         CUDA::cudadevrt
         CUDA::cublas
@@ -422,9 +426,9 @@ endforeach()
 # Add run_qwen2 executable if it exists
 if(EXISTS ${CMAKE_SOURCE_DIR}/run_qwen2.cpp)
     add_executable(run_qwen2 run_qwen2.cpp)
-    target_include_directories(run_qwen2 PRIVATE ${TOKENZIER_CPP_PATH}/include)
+    target_include_directories(run_qwen2 PRIVATE ${TOKENIZER_CPP_PATH}/include)
     target_link_libraries(run_qwen2 PRIVATE
-        qwen2c
+        tiny_infer
         CUDA::cudart
         CUDA::cublas
         CUDA::cublasLt
@@ -446,7 +450,8 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/run_qwen2.cpp)
     )
 endif()
 
-string(APPEND CMAKE_CUDA_FLAGS " -arch=sm_90a")
+# Architecture is set via CMAKE_CUDA_ARCHITECTURES at top of file
+# string(APPEND CMAKE_CUDA_FLAGS " -arch=sm_90a")
 
 # Print configuration summary
 message(STATUS "--------------------------------------------")

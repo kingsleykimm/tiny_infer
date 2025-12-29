@@ -1,0 +1,247 @@
+#pragma once
+#include <tiny_infer/utils/dtype.h>
+#include <tiny_infer/utils/types.h>
+#include <tiny_infer/utils/tensor.h>
+#include <tiny_infer/utils/error.hpp>
+#include <tiny_infer/kernels/common/sm90_utils.cuh>
+#include <stdexcept>
+
+
+
+struct SharedMemoryConfig {
+    int smem_size;
+    int swizzle_a_mode;
+    int swizzle_b_mode;
+    int swizzle_cd_mode;
+};
+// contains most of the items needed for the FP8 gemm call
+
+struct GemmConfig {
+    GemmType gemm_type;
+    uint32_t block_m;
+    uint32_t block_n;
+    uint32_t block_k;
+    SharedMemoryConfig smem_config;
+    uint32_t num_tma_multicast;
+    bool tma_multicast_a;
+    uint32_t num_tma_threads;
+    uint32_t num_math_threads;
+    uint32_t num_sms;
+    int num_stages;
+};
+
+struct LaunchConfig {
+
+    dim3 blockDim;
+    dim3 gridDim;
+    cudaStream_t stream;
+    int smem_size;
+    // CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION = Attr::4
+    uint32_t num_multicast;
+};
+
+
+
+
+// divisibility conditions for multicast check
+inline bool is_multicast_legal(
+    const uint32_t & shape_dim,
+    const uint32_t & block_dim,
+    const uint32_t & num_multicast,
+    const uint32_t & num_sms,
+    bool require_divisible
+) {
+    bool divisible = !require_divisible ||
+        ceil_div(shape_dim, block_dim) % num_multicast == 0;
+    return divisible && num_sms % num_multicast == 0;
+}
+
+inline int get_swizzle_mode(const uint32_t & block_size, const uint32_t & elem_size) {
+    const uint32_t & num_elements_bytes = block_size * elem_size;
+    // prefer larger swizzling modes if possible
+    for (const auto mode : {128, 64, 32, 16}) {
+        if (num_elements_bytes % mode == 0)
+            return mode;
+    }
+    std::string msg = "There does not exist a compatible swizzle mode for the current block size " +
+    std::to_string(block_size) + " and elem_size " + std::to_string(elem_size);
+    HOST_ERROR(msg.c_str());
+}
+
+
+
+// checks for 
+inline int get_compiled_dim(const std::string& compiled_dims, char dim, int dim_value) {
+    for (const auto c : compiled_dims) {
+        if (c == dim)
+            return dim_value;
+    }
+    return 0;
+}
+
+
+static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
+
+    switch (dtype) {
+    case TensorDType::FP32:
+      return CU_TENSOR_MAP_DATA_TYPE_FLOAT32;
+    case TensorDType::FP16:
+      return CU_TENSOR_MAP_DATA_TYPE_FLOAT16;
+    case TensorDType::BF16:
+      return CU_TENSOR_MAP_DATA_TYPE_BFLOAT16;
+    case TensorDType::INT32:
+      return CU_TENSOR_MAP_DATA_TYPE_INT32;
+    case TensorDType::FP8:
+      return CU_TENSOR_MAP_DATA_TYPE_UINT8;
+    default:
+      HOST_ERROR("Unsupported dtype => CuTensorMap conversion");
+    }
+  }
+  
+  static CUtensorMapSwizzle getCuSwizzle(const int &swizzle_size) {
+    switch (swizzle_size) {
+    case 0:
+    case 16:
+      return CU_TENSOR_MAP_SWIZZLE_NONE;
+    case 32:
+      return CU_TENSOR_MAP_SWIZZLE_32B;
+    case 64:
+      return CU_TENSOR_MAP_SWIZZLE_64B;
+    case 128:
+      return CU_TENSOR_MAP_SWIZZLE_128B;
+    default:
+      HOST_ERROR("sm90_utils.cuh, getCuSwizzle: unsupported swizzle mode!");
+    }
+  }
+  
+  inline std::pair<int, int> get_inner_outer_dims(Major major, int mn, int k) {
+    int inner = (major == MN) ? k : mn;
+    int outer = (major == MN) ? mn : k;
+    return std::make_pair(inner, outer);
+  }
+  
+  static CUtensorMap make_tma_2d_desc(custom::Tensor &t,
+                                      int gmem_inner_dim, // faster dimension
+                                      int gmem_outer_dim, int gmem_outer_stride,
+                                      int smem_inner_dim, // faster dimension
+                                      int smem_outer_dim, const int &swizzle_size) {
+  
+    CUtensorMap map;
+    size_t type_size = get_type_size(t.dtype);
+    if (swizzle_size > 0) { // nonzero swizzle side
+      // if there is a nonzero swizzling chunk, then TMA's box chunk (smem dims)
+      // must match the size of the swizzling atom, since TMA applies the
+      // swizzling pattern within the box load
+      smem_inner_dim = swizzle_size / type_size;
+      // ex) type_size = 8, swizzle atom size is 64B, then inner_box_dim = 8 to
+      // match
+    }
+    // construct strides
+    const cuuint64_t gmem_dims[2] = {static_cast<cuuint64_t>(gmem_inner_dim), static_cast<cuuint64_t>(gmem_outer_dim)};
+    // GMemStrides is always of length rank - 1, and the strides of the actual
+    // atom are calculated column-major wise (L to R)
+    const cuuint64_t gmem_strides[1] = {static_cast<cuuint64_t>(gmem_outer_stride * type_size)};
+    const cuuint32_t smem_dims[2] = {static_cast<cuuint32_t>(smem_inner_dim), static_cast<cuuint32_t>(smem_outer_dim)};
+    CUtensorMapSwizzle swizzle_type = getCuSwizzle(swizzle_size);
+    // set element strides to (1, 1) for dense striding
+    const cuuint32_t elem_strides[2] = {1, 1};
+    CUresult result = cuTensorMapEncodeTiled(
+        &map, convert_to_cudtype(t.dtype), 2, t.get_data<void>(), gmem_dims, gmem_strides, smem_dims, elem_strides,
+        CU_TENSOR_MAP_INTERLEAVE_NONE, swizzle_type, CU_TENSOR_MAP_L2_PROMOTION_NONE, CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
+    HOST_ASSERT(result == CUDA_SUCCESS, "Error in creating 2D tma desc in sm90_utils.cuh");
+    return map;
+  }
+  
+  static CUtensorMap make_tma_3d_desc(custom::Tensor &t, int gmem_dim_0, int gmem_dim_1, int gmem_dim_2,
+                                      int gmem_stride_1, int gmem_stride_2, int smem_dim_0, int smem_dim_1,
+                                      int smem_dim_2, const int &swizzle_size) {
+    size_t type_size = get_type_size(t.dtype);
+    if (swizzle_size > 0) {
+      smem_dim_0 = swizzle_size / type_size;
+    }
+    CUtensorMap map;
+    const cuuint64_t gmem_dims[3] = {static_cast<cuuint64_t>(gmem_dim_0), static_cast<cuuint64_t>(gmem_dim_1),
+                                     static_cast<cuuint64_t>(gmem_dim_2)};
+    const cuuint64_t gmem_strides[2] = {static_cast<cuuint64_t>(gmem_stride_1 * type_size),
+                                        static_cast<cuuint64_t>(gmem_stride_2 * type_size)};
+    const cuuint32_t smem_dims[3] = {static_cast<cuuint32_t>(smem_dim_0), static_cast<cuuint32_t>(smem_dim_1),
+                                     static_cast<cuuint32_t>(smem_dim_2)};
+    const cuuint32_t elem_strides[3] = {1, 1};
+    CUtensorMapSwizzle swizzle_type = getCuSwizzle(swizzle_size);
+    CUresult result = cuTensorMapEncodeTiled(
+        &map, convert_to_cudtype(t.dtype), 3, t.get_data<void>(), gmem_dims, gmem_strides, smem_dims, elem_strides,
+        CU_TENSOR_MAP_INTERLEAVE_NONE, swizzle_type, CU_TENSOR_MAP_L2_PROMOTION_NONE, CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
+    HOST_ASSERT(result == CUDA_SUCCESS, "Error in creating 3D tma desc in sm90_utils.cuh");
+    return map;
+  }
+  
+  static CUtensorMap make_tma_a_desc(custom::Tensor &t, Major major, int num_groups, int block_m, int block_k,
+                                     int outer_stride, const int &swizzle_size) {
+    int global_m = t.ndim > 2 ? t.shape[1] : t.shape[0];
+    int global_k = t.ndim > 2 ? t.shape[2] : t.shape[1];
+    auto [gmem_inner_dim, gmem_outer_dim] = get_inner_outer_dims(major, global_m, global_k);
+    auto [smem_inner_dim, smem_outer_dim] = get_inner_outer_dims(major, block_m, block_k);
+    return make_tma_2d_desc(t, gmem_inner_dim, gmem_outer_dim * num_groups, outer_stride, smem_inner_dim, smem_outer_dim,
+                            swizzle_size);
+  }
+
+  // static CUtensorMap make_tma_batch_a_desc(custom::Tensor& t, Major major, int batch_size, int num_groups, int block_m, int block_k, int outer_stride, const int& swizzle_size) {
+  //     // outer stride is always the outermost stride, for batched we can assume that the stride_1 is fixed by majorness
+  //     int global_m = t.shape[1];
+  //     int global_k = t.shape[2];
+  //     auto [gmem_inner_dim, gmem_outer_dim] = get_inner_outer_dims(major, global_m, global_k);
+  //     auto [smem_inner_dim, smem_outer_dim] = get_inner_outer_dims(major, block_m, block_k);
+  //     return make_tma_3d_desc(t, gmem_inner_dim, gmem_outer_dim * num_groups, batch_size, 
+  //       gmem_inner_dim, outer_stride, smem_inner_dim, smem_outer_dim, smem_inner_dim * smem_outer_dim, swizzle_size);
+  // }
+  
+  static CUtensorMap make_tma_b_desc(custom::Tensor &t, Major major, int num_groups, int block_n, int block_k,
+                                     int outer_stride, const int &swizzle_size) {
+    int global_n = t.ndim > 2 ? t.shape[1] : t.shape[0];
+    int global_k = t.ndim > 2 ? t.shape[2] : t.shape[1];
+    auto [gmem_inner_dim, gmem_outer_dim] = get_inner_outer_dims(major, global_n, global_k);
+    auto [smem_inner_dim, smem_outer_dim] = get_inner_outer_dims(major, block_n, block_k);
+    return make_tma_2d_desc(t, gmem_inner_dim, gmem_outer_dim * num_groups, outer_stride, smem_inner_dim, smem_outer_dim,
+                            swizzle_size);
+  }
+
+  
+  
+  static CUtensorMap make_tma_d_desc(custom::Tensor &t, Major major, int num_groups, int block_m, int block_n,
+                                     int outer_stride, const int &swizzle_size) {
+    int global_m = t.ndim > 2 ? t.shape[1] : t.shape[0];
+    int global_n = t.ndim > 2 ? t.shape[2] : t.shape[1];
+    auto [gmem_inner_dim, gmem_outer_dim] = get_inner_outer_dims(major, global_m, global_n);
+    auto [smem_inner_dim, smem_outer_dim] = get_inner_outer_dims(major, block_m, block_n);
+    return make_tma_2d_desc(t, gmem_inner_dim, gmem_outer_dim * num_groups, outer_stride, smem_inner_dim, smem_outer_dim,
+                            swizzle_size);
+  }
+  
+  // scale factor tma descriptor (mostly for A)
+  static CUtensorMap make_tma_sf_desc(custom::Tensor &t, Major major, int num_groups, int block_mn, int block_k) {
+    if (major != MN) {
+      HOST_ERROR("Tma_sf_desc should be always in MN major");
+    }
+    int global_mn = t.shape[0];
+    int global_k = t.shape[1];
+  
+    // for the scale factor tensors, really for the activations, we should make mn
+    // the contiguous dimension, since in any GEMM the k dimension is what is
+    // looped over in blocks, while the MN dimension is accessed contiguously
+    // across the rows/cols in the problem
+  
+    // this method makes the assumption that only one scale factor across K is
+    // ever needed per k_loop, which is obvious the small ternary on the
+    // gmem_outer_dim is for FP8-FP32 scale factor, vs NVFP4-U8M0 scale factor
+  
+    // since global_mn is the inner_dimension, and TMA requires Gmem addresses to
+    // be 16 byte aligned furthermore the size of the data transfer must also be a
+    // multiple of 16 bytes
+    uint32_t num_elements = 16 / get_type_size(t.dtype);
+    global_mn = align(global_mn, (int)num_elements);
+    return make_tma_2d_desc(t, global_mn,
+                            ceil_div(global_k,
+                                     block_k * (t.dtype == TensorDType::FP32 ? 1 : 4)) *
+                                num_groups, // always multiply by num_groups on the outer dim
+                            global_mn, block_mn, 1, 0);
+  }

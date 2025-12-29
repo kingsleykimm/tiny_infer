@@ -1,0 +1,206 @@
+#ifndef QWEN2C_DTYPE_H
+#define QWEN2C_DTYPE_H
+
+// utilities for cuda / cpu dtypes
+
+
+#include "cuda_common.h"
+#include <cstddef>
+#include <string>
+#include <c10/core/ScalarType.h>
+enum class TensorDType : int {
+    FP32,
+    FP16,
+    BF16,
+    INT64,
+    INT32,
+    INT16,
+    INT8,
+    BOOL,
+    FP8,
+};
+size_t get_type_size(TensorDType type);
+std::string type_to_string(TensorDType type);
+TensorDType from_torch_type(c10::ScalarType type);
+c10::ScalarType to_torch_type(TensorDType type);
+// Table of finfo attributes for FP32 and BF16
+// These are the same as torch.finfo(torch.float32) and torch.finfo(torch.bfloat16)
+struct DTypeFInfo {
+    float eps;
+    float min;
+    float max;
+};
+
+constexpr DTypeFInfo finfo_table[] = {
+
+    // this can be expanded later, mainly for testing
+    // FP32
+    {1.1920928955078125e-07f, -3.4028234663852886e+38f, 3.4028234663852886e+38f},
+    // FP16 (not used here, but could be added)
+    {6.103515625e-05f, -65504.0f, 65504.0f},
+    // BF16
+    {0.0078125f, -3.38953139e+38f, 3.38953139e+38f},
+    // INT32
+    {1.0f, -2147483648, 2147483647},
+    // INT16
+    {1.0f, -32768, 32767},
+    // INT8
+    {1.0f, -128, 127},
+    // BOOL
+    {1.0f, 0, 1},
+    // FP8 (E4M3)
+    {0.0625f, -448.0, 448.0}
+};
+
+
+
+// Helper to get finfo for a dtype
+inline const DTypeFInfo& get_finfo_from_TDType(TensorDType dtype) {
+    switch (dtype) {
+        case TensorDType::FP32:
+            return finfo_table[0];
+        case TensorDType::BF16:
+            return finfo_table[1];
+        default:
+            // For unsupported types, fallback to FP32
+            return finfo_table[0];
+    }
+}
+template<typename T>
+inline const DTypeFInfo& get_finfo_from_typename() {
+    if (std::is_same<T, float>::value) {
+        return finfo_table[0];
+    }
+    else if (std::is_same<T, __nv_bfloat16>::value) {
+        return finfo_table[1];
+    }
+    else if (std::is_same<T, __nv_fp8_e4m3>::value) {
+        return finfo_table[7];
+    }
+    else {
+        printf("DType is not supported yet");
+        assert (false);
+        return finfo_table[0];
+    }
+}
+template<typename T>
+inline bool tensordtype_match(TensorDType dtype) {
+    if (dtype == TensorDType::FP32) {
+        return std::is_same<T, float>::value;
+    }
+    else if (dtype == TensorDType::BF16) {
+        return std::is_same<T, __nv_bfloat16>::value;
+    }
+    else if (dtype == TensorDType::FP16) {
+        return std::is_same<T, __half>::value;
+    }
+    else if (dtype == TensorDType::BOOL) {
+        return std::is_same<T, bool>::value;
+    }
+    else if (dtype == TensorDType::INT32) {
+        return std::is_same<T, int32_t>::value;
+    }
+    else if (dtype == TensorDType::INT16) {
+        return std::is_same<T, int16_t>::value;
+    }
+    else if (dtype == TensorDType::INT8) {
+        return std::is_same<T, int8_t>::value;
+    }
+    else if (dtype == TensorDType::FP8) {
+        return std::is_same<T, __nv_fp8_e4m3>::value;
+    }
+    else {
+        return false;
+    }
+}
+
+void * dtype_cast_ptr(TensorDType dtype, void * data);
+inline cudaDataType_t tensorDType_to_cudaDType(
+    TensorDType type
+) {
+    switch (type) {
+        case TensorDType::FP32:
+            return CUDA_R_32F;
+        case TensorDType::FP16:
+            return CUDA_R_16F;
+        case TensorDType::BF16:
+            return CUDA_R_16BF;
+        case TensorDType::INT32:
+            return CUDA_R_32I;
+        default:
+            // You may want to handle error cases more gracefully
+            return CUDA_R_32F;
+    }
+}
+
+template<typename T>
+inline cudaDataType_t toCudaDType() {
+
+    if constexpr (std::is_same<T, float>::value) return CUDA_R_32F;
+    else if constexpr (std::is_same<T, __half>::value) return CUDA_R_16F;
+    else if constexpr (std::is_same<T, __nv_bfloat16>::value) return CUDA_R_16BF;
+    else if constexpr (std::is_same<T, int32_t>::value) return CUDA_R_32I;
+    return CUDA_R_32F;
+}
+
+// cuda compute mappings, TO
+// default trait
+template<typename T> struct compute_t { using type = T; };
+// bfloat16 trait
+template<> struct compute_t<__nv_bfloat16> { using type = float; };
+template<> struct compute_t<__half> {using type = float; };
+template <typename T> using compute_t_t = typename compute_t<T>::type;
+
+// helper function for casting
+template<typename T>
+inline __device__ compute_t_t<T> to_compute(T val) { 
+    if constexpr (std::is_same<T, __nv_bfloat16>::value ) {
+        return  __bfloat162float(val);
+    }
+    else if constexpr (std::is_same<T, __half>::value) {
+        return __half2float(val);
+    }
+    else if constexpr (std::is_same<T, float>::value) {
+        return val;
+    }
+    else {
+        static_assert(sizeof(T) == 0, "dtype is not supported yet");
+    }
+ }
+template <typename T>
+inline __device__ T from_compute(compute_t_t<T> val) {
+    if constexpr (std::is_same<T, __nv_bfloat16>::value) {
+        return __float2bfloat16(val);
+    }
+    else if constexpr (std::is_same<T, __half>::value) {
+        return __float2half(val);
+    }
+    else if constexpr (std::is_same<T, float>::value) {
+        return val;
+    }
+    else {
+        static_assert(sizeof(T) == 0, "dtype is not supported yet");
+    }
+}
+
+template <TensorDType dtype> struct tDType_t { };
+template<> struct tDType_t<TensorDType::FP32> {using type = float; };
+template<> struct tDType_t<TensorDType::BF16> {using type = __nv_bfloat16; };
+template<> struct tDType_t<TensorDType::FP16> {using type = __half; };
+
+
+
+template<TensorDType T>
+inline typename tDType_t<T>::type from_tensordtype() {
+    if (T == TensorDType::FP32) {
+        return float();
+    }
+    else if (T == TensorDType::BF16) {
+        return __nv_bfloat16();
+    }
+    else if (T == TensorDType::FP16) {
+        return __half();
+    }
+
+}
+#endif  // QWEN2C_DTYPE_H

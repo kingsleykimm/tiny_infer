@@ -3,6 +3,17 @@
 
 set -e
 
+# === Force CUDA 12.9 - override any module system variables ===
+export CUDA_HOME=/localtmp/cuda-12.9
+export CUDA_PATH=$CUDA_HOME
+export CUDA_ROOT=$CUDA_HOME
+export CUDACXX=$CUDA_HOME/bin/nvcc
+export PATH=$CUDA_HOME/bin:$PATH
+
+# Unset any conflicting variables from module system
+unset CUDA_DIR
+unset CUDAToolkit_ROOT
+
 # Colors for output
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
@@ -10,6 +21,8 @@ YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
 echo -e "${BLUE}=== Building qwen2.c with CMake ===${NC}"
+echo -e "${GREEN}Using CUDA: $(which nvcc)${NC}"
+echo -e "${GREEN}CUDA version: $(nvcc --version | grep release)${NC}"
 
 # Create build directory
 BUILD_DIR="build_cmake"
@@ -26,10 +39,14 @@ CMAKE_PATH=/sw/ubuntu2204/ebu082025/software/common/compiler/gcc/14.2.0/cmake/3.
 echo -e "${GREEN}Configuring CMake...${NC}"
 $CMAKE_PATH .. \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_CUDA_ARCHITECTURES=90a \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-    -DCMAKE_CUDA_COMPILER=$(which nvcc) \
+    -DCMAKE_CUDA_COMPILER=$CUDA_HOME/bin/nvcc \
+    -DCUDAToolkit_ROOT=$CUDA_HOME \
+    -DCUDA_TOOLKIT_ROOT_DIR=$CUDA_HOME \
+    -DCUDAToolkit_INCLUDE_DIRS=$CUDA_HOME/include \
+    -DCMAKE_CUDA_COMPILER_TOOLKIT_ROOT=$CUDA_HOME \
     -DUSE_CUTLASS=ON \
-    -DCUDA_VERSION=12.8 \
     -DCUTLASS_NVCC_ARCHS=90a \
     -DGPU_COMPUTE_CAPABILITY=90a \
     -DCUTLASS_ENABLE_TOOLS=OFF \

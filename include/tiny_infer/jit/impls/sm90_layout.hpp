@@ -1,0 +1,78 @@
+#pragma once
+#include <fmt/format.h>
+#include <cute/tensor.hpp>
+#include <tiny_infer/utils/device.hpp>
+#include <tiny_infer/jit/runtime.hpp>
+#include <tiny_infer/jit/compiler.hpp>
+#include <tiny_infer/utils/tensor.h>
+#include "../utils/culib.hpp"
+#include "../utils/heuristics.hpp"
+
+class SM90_Transpose_SF_Runtime : LaunchRuntime<SM90_Transpose_SF_Runtime> {
+    public:
+        
+        struct Args {
+            uint32_t num_threads;
+            uint32_t block_mn;
+            uint32_t sf_k;
+            
+            float * sf;
+            float * out;
+            size_t mn, aligned_mn;
+
+            cudaStream_t stream;
+            LaunchConfig launch_config;
+        };
+
+        static std::string generate_impl(const Args& args) {
+            const std::string code = fmt::format(R"(
+            #include <tiny_infer/kernels/layout.cuh>
+
+            static void __instantiate_kernel() {{
+                
+            auto kernel_ptr = reinterpret_cast<void *>(&transpose_fp32_sf<
+            {}, {}, {}
+            >);
+            }}
+            )", 
+            args.num_threads, args.block_mn, args.sf_k
+            );
+            return code;
+        }
+
+        static void launch_impl(KernelHandle& kernel, const LaunchConfigHandle& launch_config, Args& args) {
+            CUDA_CHECK(launch_kernel(kernel, launch_config,
+                args.sf, args.out, args.mn, args.aligned_mn));
+        }
+};
+
+// when calling any of these methods, it is assumed sfa and sfb are row-major
+void sm90_transpose_sf(custom::Tensor& sf, custom::Tensor& transposed_sf, cudaStream_t& stream) {
+    // determine num_threads ,block_mn, sf_k
+    HOST_ASSERT(sf.ndim < 3, "scale factor ndim should be less than 2 for GEMMs");
+    size_t mn = sf.size(0);
+    size_t k = sf.size(1); // this should always be compiled
+
+    // determine BLOCK_MN with a small heuristic search based off of mn size
+    const auto [block_mn, num_threads, smem_size] = get_transpose_config(mn, k);
+    constexpr int kTMAAlignment = 128 / sizeof(float);
+    size_t aligned_mn = align(mn, kTMAAlignment);
+    LaunchConfig launch_config = {
+        dim3(num_threads), dim3(ceil_div(mn, block_mn)),
+        stream, smem_size, 1
+    };
+    SM90_Transpose_SF_Runtime::Args args = {
+        num_threads,
+        block_mn,
+        k,
+        sf.get_data<float>(),
+        transposed_sf.get_data<float>(),
+        mn,
+        aligned_mn,
+        stream,
+        launch_config
+    };
+    const std::string& code = LaunchRuntime<SM90_Transpose_SF_Runtime>::generate(args);
+    std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_transpose_sf", code);
+    LaunchRuntime<SM90_Transpose_SF_Runtime>::launch(runtime, args, stream);
+}

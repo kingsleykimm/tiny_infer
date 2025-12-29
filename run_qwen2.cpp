@@ -1,25 +1,16 @@
 #include <stdio.h>
 #include <filesystem>
 
-#include "qwen2c/model/model.h"
-#include "qwen2c/utils/cuda_common.h"
-#include "qwen2c/training/tokenizer.h"
-#include "qwen2c/utils/cublas_common.h"
-#include "qwen2c/utils/tensor.h"
+#include <tiny_infer/model/model.h>
+#include <tiny_infer/utils/cuda_common.h>
+#include <tiny_infer/training/tokenizer.h>
+#include <tiny_infer/utils/cublas_common.h>
+#include <tiny_infer/utils/tensor.h>
 #include "test/test_utils.h"
 
 namespace fs = std::filesystem;
 
-auto common_setup() {
-    cublasLtHandle_t handle;
-    std::byte *cublaslt_workspace = nullptr;
-    CUDA_CHECK(cudaMalloc(&cublaslt_workspace, cublaslt_workspace_size));
-    CUBLAS_CHECK(cublasLtCreate(&handle));
-    CUBLAS_CHECK(cublasLtHeuristicsCacheSetCapacity(heuristics_cache_capacity));
-    CUDA_CHECK(cudaGetDeviceProperties(&deviceProp, 0));
 
-    return std::make_tuple(cublaslt_workspace, handle);
-}
 
 void single_batch_inference_testing(
     std::unique_ptr<Qwen2Model> model,
