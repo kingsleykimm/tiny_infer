@@ -3,10 +3,12 @@
 
 #include <tiny_infer/model/model.h>
 #include <tiny_infer/utils/cuda_common.h>
+#include <tiny_infer/utils/device.hpp>
 #include <tiny_infer/training/tokenizer.h>
 #include <tiny_infer/utils/cublas_common.h>
 #include <tiny_infer/utils/tensor.h>
-#include "test/test_utils.h"
+#include <nlohmann/json.hpp>
+
 
 namespace fs = std::filesystem;
 
@@ -16,7 +18,6 @@ void single_batch_inference_testing(
     std::unique_ptr<Qwen2Model> model,
     TokenizerShell& tokenizer_shell
 ) {
-    auto [cublaslt_workspace, handle] = common_setup();
 
     std::string user_input = "Write an educational piece suited for college students related to the following text snippet: # What is the method used in statistical classification when dealing with multi-dimensional discrete target labels? If the training set is a set of $n$-tuples, with discrete labels, one can standardly use multinomial logistic regression (softmax), but what if the target labels are pairs of discrete values, or more generally, an $m$-tuple of discrete values? Is there any method I can use, or am I allowed to perform $m$ separate softmax regression classifications, for each target dimension? Do not just list concepts, but develop each one in detail before moving to the next, as we prioritize depth of understanding and comprehensive exploration of the subject matter over breadth. Focus on: \n - Rigor: Ensure in-depth coverage of the concepts/sections. \n - Engagement: Write with an academic, professional and engaging tone that captivates interest. \n - Application: Incorporate specific, practical examples, such as proofs in calculus or critical dates and figures in history. Do not include a title or an introduction, simply write the content without headlines and introductory phrases. Do not use images.";
     // Create a conversation with messages
@@ -51,7 +52,7 @@ void single_batch_inference_testing(
     //     printf("token[%d]: %d, logit[%d]: %f\n", i, indices[i].item<int>(), i, values[i].item<float>());
     // }
     
-    custom::Tensor output = model->generate(tokens_tensor, handle, (std::byte *) cublaslt_workspace,
+    custom::Tensor output = model->generate(tokens_tensor, *cublas_holder.handle_ptr, (std::byte *) cublas_holder.cublas_workspace,
         cublaslt_workspace_size, streams, -1, true);
     printf("output shape: %s\n", output.shape_to_string().c_str());
     custom::Tensor output_tensor = output.to(-1);

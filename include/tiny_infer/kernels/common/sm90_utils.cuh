@@ -16,10 +16,11 @@ https://github.com/deepseek-ai/DeepGEMM/blob/main/deep_gemm/include/deep_gemm/co
 #include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/utils/types.h>
 
-template <typename TA, typename TB> CUTE_HOST_DEVICE int ceil_div(TA a, TB b) { return (a + b - 1) / b; }
+// Use ti_ prefix to avoid conflict with cutlass::ceil_div
+template <typename TA, typename TB> CUTE_HOST_DEVICE int ti_ceil_div(TA a, TB b) { return (a + b - 1) / b; }
 
 // align a to b
-template <typename TA, typename TB> CUTE_HOST_DEVICE int align(TA a, TB b) { return ceil_div(a, b) * b; }
+template <typename TA, typename TB> CUTE_HOST_DEVICE int ti_align(TA a, TB b) { return ti_ceil_div(a, b) * b; }
 
 template <int N_, typename MMA> struct FP8MMA {
   template <size_t... Idx>
@@ -118,6 +119,107 @@ template <int N> struct FP8MMASelector {
   using type = decltype(select_type());
 };
 
+template <int N_, typename MMA> struct BF16MMA {
+
+  template <size_t... Idx>
+  __forceinline__ __device__ static void call_fma_impl(uint64_t const &desc_a, uint64_t const &desc_b, float *d,
+                                                       bool scale_d, cute::index_sequence<Idx...>) {
+    using namespace cute::SM90::GMMA;
+    MMA::fma(desc_a, desc_b, d[Idx]..., (scale_d ? ScaleOut::One : ScaleOut::Zero));
+  }
+
+  __forceinline__ __device__ static void wgmma(uint64_t const &desc_a, uint64_t const &desc_b, float *d, bool scale_d) {
+    call_fma_impl(desc_a, desc_b, d, scale_d, cute::make_index_sequence<N_ / 2>{});
+  }
+
+  static constexpr int M = 64;
+  static constexpr int N = N_;
+  static constexpr int K = 16;
+  static constexpr int kNumAccum = M * N / 128;
+};
+
+template <Major kMajor> constexpr cute::SM90::GMMA::Major to_sm90_major() {
+  CUTE_STATIC_ASSERT(kMajor == Major::K or kMajor == Major::MN, "Invalid major-ness");
+  return kMajor == Major::K ? cute::SM90::GMMA::Major::K : cute::SM90::GMMA::Major::MN;
+}
+
+template <int N, Major kMajorA = Major::K, Major kMajorB = Major::K> struct BF16MMASelector {
+
+  static constexpr auto select_mma() {
+    using namespace cute::SM90::GMMA;
+    constexpr auto kGMMAMajorA = to_sm90_major<kMajorA>();
+    constexpr auto kGMMAMajorB = to_sm90_major<kMajorB>();
+    if constexpr (N == 8)
+      return MMA_64x8x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 16)
+      return MMA_64x16x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 24)
+      return MMA_64x24x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 32)
+      return MMA_64x32x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 40)
+      return MMA_64x40x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 48)
+      return MMA_64x48x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 56)
+      return MMA_64x56x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 64)
+      return MMA_64x64x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 72)
+      return MMA_64x72x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 80)
+      return MMA_64x80x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 88)
+      return MMA_64x88x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 96)
+      return MMA_64x96x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 104)
+      return MMA_64x104x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 112)
+      return MMA_64x112x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 120)
+      return MMA_64x120x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 128)
+      return MMA_64x128x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 136)
+      return MMA_64x136x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 144)
+      return MMA_64x144x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 152)
+      return MMA_64x152x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 160)
+      return MMA_64x160x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 168)
+      return MMA_64x168x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 176)
+      return MMA_64x176x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 184)
+      return MMA_64x184x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 192)
+      return MMA_64x192x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 200)
+      return MMA_64x200x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 208)
+      return MMA_64x208x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 216)
+      return MMA_64x216x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 224)
+      return MMA_64x224x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 232)
+      return MMA_64x232x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 240)
+      return MMA_64x240x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 248)
+      return MMA_64x248x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 256)
+      return MMA_64x256x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+  }
+
+  static constexpr auto select_type() { return BF16MMA<N, decltype(select_mma())>(); }
+
+  using type = decltype(select_type());
+};
+
 template <class ClusterShape>
 CUTLASS_DEVICE bool is_same_row_or_col(int dst_block_id, dim3 block_id, ClusterShape cluster_shape) {
   return (((dst_block_id % cute::size<0>(cluster_shape)) == block_id.x) ||
@@ -136,15 +238,12 @@ CUTLASS_DEVICE void setup_multicast_wgmma_threads(bool &signalling_thread, uint3
 
 // following DeepGEMM, custom TMA copy dispatch - only one thread should call in
 // a single CTA
-template <int BLOCK_INNER, int BLOCK_OUTER, size_t SWIZZLE_SIZE, typename tdtype_t, bool kIs3D = false>
+template <int BLOCK_INNER, int BLOCK_OUTER, size_t SWIZZLE_SIZE, typename tdtype_t, int NDIM = 2>
 CUTE_DEVICE void tma_copy(CUtensorMap *tensor_map, cutlass::arch::ClusterTransactionBarrier *barrier,
                           tdtype_t *smem_addr, uint32_t inner_idx, uint32_t outer_idx, int num_multicast,
                           uint32_t batch_idx = 0) {
   int swizzle_atom_size = BLOCK_INNER;
   if (SWIZZLE_SIZE > 0) {
-    // the SWIZZLE_SIZE will be in bytes i.e (32B)
-    // this is the box size that TMA is restricted to - the amount that it can
-    // load in a single operation will be the SWIZZLE_SIZE / type_size
     swizzle_atom_size = SWIZZLE_SIZE / cutlass::bits_to_bytes(cutlass::sizeof_bits<tdtype_t>::value);
   }
   // NOTE : Shared memory layout is like this:
@@ -164,53 +263,62 @@ CUTE_DEVICE void tma_copy(CUtensorMap *tensor_map, cutlass::arch::ClusterTransac
 │  (outer rows 0-63, inner 96-127)│
 └──────────────────────────────┘
   */
-  if constexpr (!kIs3D) {
+
+  if constexpr (NDIM == 1) {
     if (num_multicast == 1) {
       for (int i = 0; i < BLOCK_INNER / swizzle_atom_size; i++) {
-        // the cache_hint variable describes the policy used when evicting old
-        // data form the cache - EVICT_NORMAL uses the hardware default LRU
-        // policy
-        cute::SM90_TMA_LOAD_2D::copy(tensor_map, barrier, static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL),
-                                     smem_addr + i * swizzle_atom_size * BLOCK_OUTER, inner_idx + i * swizzle_atom_size,
-                                     outer_idx); // has to match the ordering of the global dims /
-                                                 // strides
+        cute::SM90_TMA_LOAD_MULTICAST_1D::copy(tensor_map, reinterpret_cast<uint64_t *>(barrier),
+                                               (1 << num_multicast) - 1,
+                                               static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL),
+                                               smem_addr + i + swizzle_atom_size, inner_idx + i * swizzle_atom_size);
       }
     } else {
       for (int i = 0; i < BLOCK_INNER / swizzle_atom_size; i++) {
-        // room for optimization here, since following Cutlass's API we could
-        // replicate the get_slice
+        cute::SM90_TMA_LOAD_1D::copy(tensor_map, reinterpret_cast<uint64_t *>(barrier),
+                                     static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL),
+                                     smem_addr + i + swizzle_atom_size, inner_idx + i * swizzle_atom_size);
+      }
+    }
+  }
+
+  else if constexpr (NDIM == 2) {
+    if (num_multicast == 1) {
+      for (int i = 0; i < BLOCK_INNER / swizzle_atom_size; i++) {
+        cute::SM90_TMA_LOAD_2D::copy(tensor_map, reinterpret_cast<uint64_t *>(barrier),
+                                     static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL),
+                                     smem_addr + i * swizzle_atom_size * BLOCK_OUTER, inner_idx + i * swizzle_atom_size,
+                                     outer_idx);
+      }
+    } else {
+      for (int i = 0; i < BLOCK_INNER / swizzle_atom_size; i++) {
         if (cute::block_rank_in_cluster() == 0) {
-          cute::SM90_TMA_LOAD_MULTICAST_2D::copy(tensor_map, barrier, (1 << num_multicast) - 1,
-                                                 static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL),
-                                                 smem_addr + i * swizzle_atom_size * BLOCK_OUTER,
-                                                 inner_idx + i * swizzle_atom_size, outer_idx);
+          cute::SM90_TMA_LOAD_MULTICAST_2D::copy(
+              tensor_map, reinterpret_cast<uint64_t *>(barrier), (1 << num_multicast) - 1,
+              static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL),
+              smem_addr + i * swizzle_atom_size * BLOCK_OUTER, inner_idx + i * swizzle_atom_size, outer_idx);
+        }
+      }
+    }
+  } else if constexpr (NDIM == 3) {
+    if (num_multicast == 1) {
+      for (int i = 0; i < BLOCK_INNER / swizzle_atom_size; i++) {
+        cute::SM90_TMA_LOAD_3D::copy(tensor_map, reinterpret_cast<uint64_t *>(barrier),
+                                     static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL),
+                                     smem_addr + i * swizzle_atom_size * BLOCK_OUTER, inner_idx + i * swizzle_atom_size,
+                                     outer_idx, batch_idx);
+      }
+    } else {
+      for (int i = 0; i < BLOCK_INNER / swizzle_atom_size; i++) {
+        if (cute::block_rank_in_cluster() == 0) {
+          cute::SM90_TMA_LOAD_MULTICAST_3D::copy(
+              tensor_map, reinterpret_cast<uint64_t *>(barrier), (1 << num_multicast) - 1,
+              static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL),
+              smem_addr + i * swizzle_atom_size * BLOCK_OUTER, inner_idx + i * swizzle_atom_size, outer_idx, batch_idx);
         }
       }
     }
   } else {
-    if (num_multicast == 1) {
-      for (int i = 0; i < BLOCK_INNER / swizzle_atom_size; i++) {
-        // the cache_hint variable describes the policy used when evicting old
-        // data form the cache - EVICT_NORMAL uses the hardware default LRU
-        // policy
-        cute::SM90_TMA_LOAD_3D::copy(tensor_map, barrier, static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL),
-                                     smem_addr + i * swizzle_atom_size * BLOCK_OUTER, inner_idx + i * swizzle_atom_size,
-                                     outer_idx,
-                                     batch_idx); // has to match the ordering of the global dims /
-                                                 // strides
-      }
-    } else {
-      for (int i = 0; i < BLOCK_INNER / swizzle_atom_size; i++) {
-        // room for optimization here, since following Cutlass's API we could
-        // replicate the get_slice
-        if (cute::block_rank_in_cluster() == 0) {
-          cute::SM90_TMA_LOAD_MULTICAST_3D::copy(tensor_map, barrier, (1 << num_multicast) - 1,
-                                                 static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL),
-                                                 smem_addr + i * swizzle_atom_size * BLOCK_OUTER,
-                                                 inner_idx + i * swizzle_atom_size, outer_idx, batch_idx);
-        }
-      }
-    }
+    // Could add further handling for >3D in future if needed
   }
 }
 
@@ -241,9 +349,37 @@ CUTE_DEVICE float ld_shared(const float *ptr) {
   return ret;
 }
 
+CUTE_DEVICE float2 ld_shared(const float2 *ptr) {
+  float ret1, ret2;
+  asm volatile("ld.shared.v2.f32 {%0, %1}, [%2];" : "=f"(ret1), "=f"(ret2) : "l"(__cvta_generic_to_shared(ptr)));
+  return make_float2(ret1, ret2);
+}
+
+CUTE_DEVICE float4 ld_shared(const float4 *ptr) {
+  float ret1, ret2, ret3, ret4;
+  asm volatile("ld.shared.v2.f32 {%0, %1, %2, %3}, [%4];"
+               : "=f"(ret1), "=f"(ret2), "=f"(ret3), "=f"(ret4)
+               : "l"(__cvta_generic_to_shared(ptr)));
+  return make_float4(ret1, ret2, ret3, ret4);
+}
+
 CUTE_DEVICE uint32_t ld_shared(const uint32_t *ptr) {
   uint32_t ret;
   asm volatile("ld.shared.u32 %0, [%1];" : "=r"(ret) : "l"(__cvta_generic_to_shared(ptr)));
+}
+
+CUTE_DEVICE uint2 ld_shared(const uint2 *ptr) {
+  uint ret1, ret2;
+  asm volatile("ld.shared.v2.u32 {%0, %1}, [%2]" : "=r"(ret1), "=r"(ret2) : "l"(__cvta_generic_to_shared(ptr)));
+  return make_uint2(ret1, ret2);
+}
+
+CUTE_DEVICE uint4 ld_shared(const uint4 *ptr) {
+  uint ret1, ret2, ret3, ret4;
+  asm volatile("ld.shared.v4.u32 {%0, %1, %2, %3}, [%4];"
+               : "=r"(ret1), "=r"(ret2), "=r"(ret3), "=r"(ret4)
+               : "l"(__cvta_generic_to_shared(ptr)));
+  return make_uint4(ret1, ret2, ret3, ret4);
 }
 
 // special STSM matrix instruction (CC 9.0 <=) that loads from rMem to Smem

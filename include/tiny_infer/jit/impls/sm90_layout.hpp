@@ -40,7 +40,7 @@ class SM90_Transpose_SF_Runtime : LaunchRuntime<SM90_Transpose_SF_Runtime> {
             return code;
         }
 
-        static void launch_impl(KernelHandle& kernel, const LaunchConfigHandle& launch_config, Args& args) {
+        static void launch_impl(KernelHandle& kernel, const LaunchConfigHandle& launch_config, const Args& args) {
             CUDA_CHECK(launch_kernel(kernel, launch_config,
                 args.sf, args.out, args.mn, args.aligned_mn));
         }
@@ -56,14 +56,14 @@ void sm90_transpose_sf(custom::Tensor& sf, custom::Tensor& transposed_sf, cudaSt
     // determine BLOCK_MN with a small heuristic search based off of mn size
     const auto [block_mn, num_threads, smem_size] = get_transpose_config(mn, k);
     constexpr int kTMAAlignment = 128 / sizeof(float);
-    size_t aligned_mn = align(mn, kTMAAlignment);
+    size_t aligned_mn = ti_align(mn, kTMAAlignment);
     LaunchConfig launch_config = {
-        dim3(num_threads), dim3(ceil_div(mn, block_mn)),
+        dim3(num_threads), dim3(ti_ceil_div(mn, block_mn)),
         stream, smem_size, 1
     };
     SM90_Transpose_SF_Runtime::Args args = {
         num_threads,
-        block_mn,
+        (uint32_t)block_mn ,
         k,
         sf.get_data<float>(),
         transposed_sf.get_data<float>(),

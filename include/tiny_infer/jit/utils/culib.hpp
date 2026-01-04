@@ -13,15 +13,16 @@ using LibraryHandle = CUmodule;
 template<typename ...Args>
 CUresult launch_kernel(KernelHandle& kernel, const LaunchConfigHandle& launch_config, Args&&... args) {
     // array of void pointers, args... expands the parameter pack, and takes per-addresses
-    void * kernelParams[] = {&args...};
+    // const_cast needed because CUDA API takes void** but doesn't modify the data
+    void* kernelParams[] = {const_cast<void*>(static_cast<const void*>(&args))...};
     return cuLaunchKernelEx(&launch_config, kernel, kernelParams, nullptr);
 }
 
 inline LaunchConfigHandle create_launch_config(
     KernelHandle& kernel,
-    int& smem_size,
-    dim3& blockDim, dim3& gridDim,
-    uint32_t & num_multicast,
+    const int& smem_size,
+    const dim3& blockDim, const dim3& gridDim,
+    const uint32_t& num_multicast,
     cudaStream_t stream
 ) {
     if (smem_size > 0) {

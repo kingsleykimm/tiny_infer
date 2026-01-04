@@ -645,7 +645,7 @@ void softmax(T *A, int dim, int ndim, const size_t *shape, const size_t *strides
     }
     const size_t D = shape[ndim - 1];
     const size_t BB = std::min<size_t>(B, static_cast<size_t>(16));
-    const size_t BD = std::min<size_t>(D, static_cast<size_t>(warpSize));
+    const size_t BD = std::min<size_t>(D, static_cast<size_t>(32));  // warpSize is always 32
     size_t sMemSize = BB * 2 * sizeof(compute_t_t<T>);
     dim3 block(BB * BD);
     dim3 grid((B + BB - 1) / BB);
@@ -698,7 +698,8 @@ void vocab_softmax(T *input, uint32_t *output, bool *seen_tokens, int C, int tot
   CUDA_CHECK(cudaMallocAsync(&rng_sequences_d, total_batch_size * sizeof(float), stream));
   CUDA_CHECK(cudaMemcpyAsync(rng_sequences_d, rng_sequences.data(), total_batch_size * sizeof(float),
                              cudaMemcpyHostToDevice, stream));
-  CUDA_CHECK(cudaFuncSetAttribute(softmax_argmax_kernel<T>, cudaFuncAttributeMaxDynamicSharedMemorySize, sMemSize));
+  auto kernel_ptr = &softmax_argmax_kernel<T>;
+  CUDA_CHECK(cudaFuncSetAttribute(reinterpret_cast<const void*>(kernel_ptr), cudaFuncAttributeMaxDynamicSharedMemorySize, sMemSize));
   softmax_argmax_kernel<T><<<grid, block, sMemSize, stream>>>(input, output, seen_tokens, rng_sequences_d, C,
                                                               total_batch_size, cur_token, total_tokens, logprobs,
                                                               temperature, top_k, top_p, recip_repetition_penalty);
@@ -740,7 +741,7 @@ inline void softmax(custom::Tensor &inp, int dim, cudaStream_t stream) {
 }
 
 inline void vocab_softmax(custom::Tensor &inp, custom::Tensor &out, custom::Tensor &seen_tokens, size_t cur_token,
-                          std::optional<custom::Tensor> logprobs, float temperature, bool greedy, int top_k,
+                          std::optional<custom::Tensor> &logprobs, float temperature, bool greedy, int top_k,
                           float top_p, float repetition_penalty, cudaStream_t stream) {
   HOST_ASSERT(inp.device > -1 && out.device > -1, "softmax.cu: vocab_softmax expects tensors on device memory");
   int C = inp.shape[inp.ndim - 1];

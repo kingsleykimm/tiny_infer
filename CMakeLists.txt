@@ -33,7 +33,7 @@ set(TOKENIZER_CPP_PATH ${CMAKE_SOURCE_DIR}/third_party/tokenizers-cpp)
 add_subdirectory(${TOKENIZER_CPP_PATH} tokenizers EXCLUDE_FROM_ALL)
 
 # Find CUDA
-find_package(CUDAToolkit REQUIRED COMPONENTS cudart cublas cublasLt nvml)
+find_package(CUDAToolkit REQUIRED COMPONENTS cudart cublas cublasLt nvml cuda_driver)
 
 # Fallback: manually locate cudadevrt if CMake didn’t define CUDA::cudadevrt
 if(NOT TARGET CUDA::cudadevrt)
@@ -74,7 +74,7 @@ message(STATUS "GPU Compute Capability: ${GPU_COMPUTE_CAPABILITY}")
 # set(CMAKE_CXX_FLAGS_DEBUG "-g -O0")
 
 # Reduce template error verbosity (GCC/Clang)
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ftemplate-backtrace-limit=5 -fexceptions")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ftemplate-backtrace-limit=5 -fexceptions -Wno-return-type")
 
 # Use the correct GCC runtime library path (needed for __cxa_call_terminate symbol)
 # Get the GCC installation directory from the compiler
@@ -182,9 +182,9 @@ else()
 endif()
 
 option(USE_CUTLASS "Enable CUTLASS kernels" ON)
-option(CUTLASS_FETCH "Download CUTLASS automatically when CUTLASS_ROOT is not provided" ON)
+# option(CUTLASS_FETCH "Download CUTLASS automatically when CUTLASS_ROOT is not provided" ON)
 # set(CUTLASS_FETCH ON)
-# set(CUTLASS_ROOT ${CMAKE_BINARY_DIR}/_deps/cutlass-src)
+set(CUTLASS_ROOT ${CMAKE_BINARY_DIR}/_deps/cutlass-src)
 set(CUTLASS_TAG "v4.2.0" CACHE STRING "Cutlass git tag or branch to fetch when CUTLASS_FETCH=ON")
 
 if(USE_CUTLASS)
@@ -321,9 +321,18 @@ endif()
 
 # Collect library sources from src/tiny_infer/
 file(GLOB_RECURSE TINY_INFER_SOURCES 
-    src/tiny_infer/*.cu 
-    src/tiny_infer/*.cpp
+    src/*.cu 
+    src/*.cpp
 )
+
+# add dependency
+include(FetchContent)
+
+FetchContent_Declare(
+  fmt
+  GIT_REPOSITORY https://github.com/fmtlib/fmt
+  GIT_TAG        e69e5f977d458f2650bb346dadf2ad30c5320281) # 10.2.1
+FetchContent_MakeAvailable(fmt)
 
 # minja - lightweight Jinja2 template engine for HuggingFace chat templates
 # (minja brings nlohmann_json as a dependency)
@@ -338,8 +347,6 @@ FetchContent_Declare(
 FetchContent_GetProperties(minja)
 if(NOT minja_POPULATED)
     FetchContent_Populate(minja)
-    # Manually patch minja to remove tests
-    execute_process(COMMAND sed -i "s/add_subdirectory(tests)//g" ${minja_SOURCE_DIR}/CMakeLists.txt)
     add_subdirectory(${minja_SOURCE_DIR} ${minja_BINARY_DIR} EXCLUDE_FROM_ALL)
 endif()
 
@@ -350,9 +357,9 @@ target_include_directories(tiny_infer PUBLIC
     ${TORCH_INCLUDE_DIRS}
     ${TOKENIZER_CPP_PATH}/include
 )
-target_compile_definitions(tiny_infer PUBLIC ${TORCH_DEFINITIONS})
+target_compile_definitions(tiny_infer PUBLIC ${TORCH_DEFINITIONS} FMT_HEADER_ONLY)
 target_link_libraries(tiny_infer PUBLIC ${TORCH_LIBRARIES} 
-CUDA::cudart CUDA::cudadevrt tokenizers_cpp minja stdc++ gcc_s)
+CUDA::cudart CUDA::cudadevrt CUDA::cuda_driver tokenizers_cpp minja stdc++ gcc_s )
 set_target_properties(tiny_infer PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     CUDA_SEPARABLE_COMPILATION ON
@@ -375,7 +382,9 @@ endif()
 # Collect test sources
 file(GLOB TEST_CPP "test/*.cpp")
 file(GLOB TEST_CU "test/*.cu")
-set(TEST_SOURCES ${TEST_CPP} ${TEST_CU})
+file(GLOB TEST_CPP_SUBDIR "test/test_cpp/*.cpp")
+file(GLOB TEST_CU_SUBDIR "test/test_cpp/*.cu")
+set(TEST_SOURCES ${TEST_CPP} ${TEST_CU} ${TEST_CPP_SUBDIR} ${TEST_CU_SUBDIR})
 
 # Create test executables
 foreach(TEST_SOURCE ${TEST_SOURCES})
@@ -388,8 +397,12 @@ foreach(TEST_SOURCE ${TEST_SOURCES})
     CUDA_SEPARABLE_COMPILATION ON
     CUDA_RESOLVE_DEVICE_SYMBOLS ON)
     endif()
-    # Link tiny_infer objects
-    
+
+    # Add include directories for test utilities
+    target_include_directories(${TEST_NAME} PRIVATE
+        ${CMAKE_SOURCE_DIR}/test/test_cpp
+    )
+
     # Link CUDA libraries
     target_link_libraries(${TEST_NAME} PRIVATE
         tiny_infer
@@ -399,20 +412,17 @@ foreach(TEST_SOURCE ${TEST_SOURCES})
         CUDA::cublasLt
         CUDA::nvml
         CUDA::nvtx3
+        CUDA::cuda_driver
         ${NCCL_LIBRARIES}
         ${MPI_LIBRARIES}
         ${CUDNN_LIBRARIES}
         ${TORCH_LIBRARIES}
         stdc++
+        
         gcc_s
         m
     )
-    
-
-    
-    # Add math library
-    target_link_libraries(${TEST_NAME} PRIVATE m)
-    
+        
     # Set CUDA properties
     # set_target_properties(${TEST_NAME} PROPERTIES
     #     CUDA_SEPARABLE_COMPILATION ON
@@ -433,6 +443,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/run_qwen2.cpp)
         CUDA::cublas
         CUDA::cublasLt
         CUDA::nvml
+        CUDA::cuda_driver
         ${NCCL_LIBRARIES}
         ${MPI_LIBRARIES}
         ${CUDNN_LIBRARIES}
@@ -440,6 +451,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/run_qwen2.cpp)
         tokenizers_cpp
         stdc++
         gcc_s
+        
         m
     )
  

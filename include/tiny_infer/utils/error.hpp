@@ -53,3 +53,13 @@ static void cuda_check_error_(CUresult result, const char * file, int line)
 #else
     #define CUDA_SYNC_DEBUG() ((void)0)
 #endif
+
+#ifndef DEVICE_ASSERT
+#define DEVICE_ASSERT(cond) \
+do { \
+    if (not (cond)) { \
+        printf("Assertion failed: %s:%d, condition: %s\n", __FILE__, __LINE__, #cond); \
+        asm("trap;"); \
+    } \
+} while (0)
+#endif

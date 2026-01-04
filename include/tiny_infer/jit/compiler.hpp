@@ -12,12 +12,12 @@
 #include <fstream>
 #include <regex>
 class Compiler {
-    public : 
+    public :
         // root path of the repository
-        static fs::path library_root_path;
-        static fs::path library_include_path; 
-        static fs::path cuda_home;
-        static std::string library_version;
+        inline static fs::path library_root_path;
+        inline static fs::path library_include_path;
+        inline static fs::path cuda_home;
+        inline static std::string library_version;
 
         static std::string get_library_version() {
             std::vector<char> buffer;
@@ -32,8 +32,8 @@ class Compiler {
         }
 
         static void init_static_vars(
-            fs::path& library_root_path,
-            fs::path& cuda_home 
+            fs::path library_root_path,
+            fs::path cuda_home 
         ) {
             library_root_path = library_root_path;
             cuda_home = cuda_home;
@@ -116,20 +116,19 @@ class Compiler {
             return new_runtime;
         }
 
-        virtual void compile(const std::string& code, const fs::path& kernel_dir_path, const fs::path& tmp_cubin_path) const;
+        virtual void compile(const std::string& code, const fs::path kernel_dir_path, const fs::path tmp_cubin_path) const = 0;
 };
 
-decltype(Compiler::cuda_home) Compiler::cuda_home;
-decltype(Compiler::library_include_path) Compiler::library_include_path;
-decltype(Compiler::library_root_path) Compiler::library_root_path;
-decltype(Compiler::library_version) Compiler::library_version;
 
-class NVCC_Compiler : Compiler {
+
+class NVCC_Compiler : public Compiler {
 
     fs::path nvcc_path;
     public:
     NVCC_Compiler() {
-        
+        // Initialize nvcc_path from cuda_home
+        nvcc_path = cuda_home / "bin" / "nvcc";
+
         // get_nvcc_version
         auto version_cmd = fmt::format("{} --version", nvcc_path.string());
         auto [exitcode, output] = run_command(version_cmd);
@@ -151,7 +150,7 @@ class NVCC_Compiler : Compiler {
                                 flags, library_include_path.c_str(), device_prop.get_arch(true));
     };
 
-    void compile(const std::string& code, const fs::path& kernel_dir_path, const fs::path& tmp_cubin_path) const override {
+    void compile(const std::string& code, const fs::path kernel_dir_path, const fs::path tmp_cubin_path) const override {
 
         // put kernel code in first, which is just the function pointer
         const fs::path code_path = kernel_dir_path / "kernel.cu";

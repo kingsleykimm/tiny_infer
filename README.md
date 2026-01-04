@@ -8,15 +8,13 @@ I started this project after learning how to write CUDA kernels - I wanted to ge
 
 To-Do today:
 - [ ] Finish up implementing the api side of the sm90_fp8_gemm
-- [ ] Understand pybind module
-- [ ] Write fp8 tests
+- [ ] Understand the gemm and finishg writing the blog
+- [ ] Write fp8 tests, with test_util functions
 
 ---
 
 ## 📝 Roadmap
-- [ ] Integrate FP8 into tensor.cpp
 - [ ] Implement GDN forward pass
-        - [ ] Make a better transpose kernel with cute swizzling, for permute
     - [ ] Look at flash linear attention library, but probably can fuse the 1D Conv on QK with L2 Norm
     - [ ] Then need to implement Gated Delta Rule kernel
 - [ ] Implement MoE
@@ -27,12 +25,15 @@ To-Do today:
     - [ ] All that is different from normal attention looks like an output gate that can be fused into the existing kernel.
 - [ ] Multi-Token Prediction
     - [ ] Don't know yet TBH
-
+- [ ] Split-KV / Flash Decoding
+    - [ ] Implement an optimized bf16 attention kernel for decoding scenarios with small batch size
+- [ ] Implement cluster reduction for all reduction kernels
 - [ ] Batch inference
     - [ ] Augment sm90_attention to take in an optional mask for padding, should be straightforward
+    - [ ] Augment attention and other kernels to have var len properties
+- [ ] insert cuda graphs into inference
 - [ ] Fix multicast SwiGLU and Hopper Attention for edge case (m = seq_len) cases
 
-- [ ] Begin working on MoE implementation
 - [ ] Quantized inference
 - [ ] Implement Gated Delta Net -> Kimi Linear Attention
 

@@ -80,16 +80,8 @@ using ::quantized_matmul;
  */
 using ::cublaslt_lower_precision;
 
-// =============================================================================
-// CUTLASS GEMM (for specific use cases)
-// =============================================================================
-
-/**
- * @brief Batched GEMM via CUTLASS
- *
- * Useful for cases where cuBLASLt is not optimal.
- */
-using ::cutlass_matmul;
+// Note: Legacy CUTLASS GemmBatched API (cutlass_matmul) has been disabled
+// due to incompatibility with CUTLASS 4.x. Use cuBLASLt functions instead.
 
 }  // namespace ops
 }  // namespace tiny_infer

@@ -30,6 +30,15 @@ struct GemmConfig {
     int num_stages;
 };
 
+struct GDNConfig {
+  GDNType gdn_type;
+  uint32_t block_v;
+  uint32_t swizzle_state_mode;
+  uint32_t num_tma_threads;
+  uint32_t num_math_threads;
+  uint32_t num_blocks;
+};
+
 struct LaunchConfig {
 
     dim3 blockDim;
@@ -52,7 +61,7 @@ inline bool is_multicast_legal(
     bool require_divisible
 ) {
     bool divisible = !require_divisible ||
-        ceil_div(shape_dim, block_dim) % num_multicast == 0;
+        ti_ceil_div(shape_dim, block_dim) % num_multicast == 0;
     return divisible && num_sms % num_multicast == 0;
 }
 
@@ -66,6 +75,7 @@ inline int get_swizzle_mode(const uint32_t & block_size, const uint32_t & elem_s
     std::string msg = "There does not exist a compatible swizzle mode for the current block size " +
     std::to_string(block_size) + " and elem_size " + std::to_string(elem_size);
     HOST_ERROR(msg.c_str());
+    return 0; // unreachable
 }
 
 
@@ -95,6 +105,7 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
       return CU_TENSOR_MAP_DATA_TYPE_UINT8;
     default:
       HOST_ERROR("Unsupported dtype => CuTensorMap conversion");
+      return CU_TENSOR_MAP_DATA_TYPE_FLOAT32; // unreachable
     }
   }
   
@@ -111,6 +122,7 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
       return CU_TENSOR_MAP_SWIZZLE_128B;
     default:
       HOST_ERROR("sm90_utils.cuh, getCuSwizzle: unsupported swizzle mode!");
+      return CU_TENSOR_MAP_SWIZZLE_NONE; // unreachable
     }
   }
   
@@ -238,9 +250,9 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
     // be 16 byte aligned furthermore the size of the data transfer must also be a
     // multiple of 16 bytes
     uint32_t num_elements = 16 / get_type_size(t.dtype);
-    global_mn = align(global_mn, (int)num_elements);
+    global_mn = ti_align(global_mn, (int)num_elements);
     return make_tma_2d_desc(t, global_mn,
-                            ceil_div(global_k,
+                            ti_ceil_div(global_k,
                                      block_k * (t.dtype == TensorDType::FP32 ? 1 : 4)) *
                                 num_groups, // always multiply by num_groups on the outer dim
                             global_mn, block_mn, 1, 0);

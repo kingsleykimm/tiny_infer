@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <cublasLt.h>
 #include "error.hpp"
-#include "device.hpp"
+// Note: device.hpp includes this file, don't include device.hpp here to avoid circular dependency
 static const char *_cudaGetErrorEnum(cublasStatus_t error)
 {
     switch (error)

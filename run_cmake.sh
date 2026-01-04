@@ -3,6 +3,12 @@
 
 set -e
 
+source .env
+
+# === Load required modules ===
+source /etc/profile.d/lmod.sh 2>/dev/null || true
+module load gcc/11.4.0 rust 2>/dev/null || true
+
 # === Force CUDA 12.9 - override any module system variables ===
 export CUDA_HOME=/localtmp/cuda-12.9
 export CUDA_PATH=$CUDA_HOME
@@ -35,9 +41,20 @@ cd "$BUILD_DIR"
 
 CMAKE_PATH=/sw/ubuntu2204/ebu082025/software/common/compiler/gcc/14.2.0/cmake/3.31.3/bin/cmake
 
+# Enable ccache for faster rebuilds
+if command -v ccache &> /dev/null; then
+    echo -e "${GREEN}Using ccache for faster compilation${NC}"
+    export CCACHE_BASEDIR=$PWD/..
+    CCACHE_FLAGS="-DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache"
+else
+    echo -e "${YELLOW}ccache not found - consider installing for faster rebuilds${NC}"
+    CCACHE_FLAGS=""
+fi
+
 # Configure CMake with compile_commands.json generation
 echo -e "${GREEN}Configuring CMake...${NC}"
 $CMAKE_PATH .. \
+    $CCACHE_FLAGS \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_CUDA_ARCHITECTURES=90a \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
@@ -60,7 +77,7 @@ $CMAKE_PATH .. \
 
 # Build
 echo -e "${GREEN}Building...${NC}"
-cmake --build . -j$(nproc)
+$CMAKE_PATH --build . -j$(nproc)
 
 # # Copy compile_commands.json to root
 # if [ -f "compile_commands.json" ]; then

@@ -116,8 +116,8 @@ __global__ void __launch_bounds__(decltype(cute::size(TiledMMAQK{}))::value)
   using ProducerBarrier = cutlass::arch::ClusterTransactionBarrier;
   using ConsumerBarrier = cutlass::arch::ClusterBarrier;
 
-  auto K_PIPE_MAX = size<3>(tQsQ);
-  auto NUM_TILES = size<3>(tQgQ);
+  auto K_PIPE_MAX = cute::size<3>(tQsQ);
+  auto NUM_TILES = cute::size<3>(tQgQ);
 
   bool lane_pred = cute::elect_one_sync();
   int warp_idx = cutlass::canonical_warp_idx_sync();

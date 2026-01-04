@@ -2,11 +2,13 @@
 #include <cuda_bf16.h>
 #include <cuda_fp8.h>
 #include <cuda_runtime.h>
-
+#include <tiny_infer/utils/device.hpp>
+#include <tiny_infer/utils/tensor.h>
 // BF16 to F32
 __global__ inline void cast_kernel_bf16_f32(__nv_bfloat16 *inp, float *out, size_t n) {
   size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
   size_t stride = blockDim.x * gridDim.x;
+
   while (idx < n) {
     out[idx] = __bfloat162float(inp[idx]);
     idx += stride;
@@ -82,17 +84,19 @@ __global__ inline void cast_bf16_to_e4m3_blkscaled_128_kernel(__nv_bfloat16 *inp
 }
 
 // Launcher functions
-inline void cast_bf16_to_f32(const __nv_bfloat16 *inp, float *out, size_t n, dim3 grid, dim3 block, cudaStream_t stream) {
+inline void cast_bf16_to_f32(const __nv_bfloat16 *inp, float *out, size_t n, dim3 grid, dim3 block,
+                             cudaStream_t stream) {
   cast_kernel_bf16_f32<<<grid, block, 0, stream>>>(const_cast<__nv_bfloat16 *>(inp), out, n);
 }
 
-inline void cast_f32_to_bf16(const float *inp, __nv_bfloat16 *out, size_t n, dim3 grid, dim3 block, cudaStream_t stream) {
+inline void cast_f32_to_bf16(const float *inp, __nv_bfloat16 *out, size_t n, dim3 grid, dim3 block,
+                             cudaStream_t stream) {
   cast_kernel_f32_bf16<<<grid, block, 0, stream>>>(const_cast<float *>(inp), out, n);
 }
 
 inline void cast_bf16_to_fp8_blkscaled(const __nv_bfloat16 *inp, __nv_fp8_e4m3 *out, float *scale, size_t nelem,
-                                        int quant_block_size, float fp8_e4m3_max, dim3 grid, dim3 block, 
-                                        size_t smem_size, cudaStream_t stream) {
+                                       int quant_block_size, float fp8_e4m3_max, dim3 grid, dim3 block,
+                                       size_t smem_size, cudaStream_t stream) {
   cast_bf16_to_e4m3_blkscaled_128_kernel<<<grid, block, smem_size, stream>>>(
       const_cast<__nv_bfloat16 *>(inp), out, scale, nelem, quant_block_size, fp8_e4m3_max);
 }
@@ -109,15 +113,15 @@ inline void cast(custom::Tensor &inp, custom::Tensor &out, std::optional<custom:
     HOST_ASSERT(inp.shape[i] == out.shape[i], "cast.cu: cast input and output must have matching sizes");
   }
 
-  const int block_size = 512;
+  const int block_size = 128;
   size_t nelem = inp.nelem();
 
   // Get number of SMs for grid limiting
-  int num_sms;
-  cudaDeviceGetAttribute(&num_sms, cudaDevAttrMultiProcessorCount, inp.device);
+  int num_sms = device_prop.get_num_sms();
+  int maxThreadsPerSM = device_prop.get_prop()->maxThreadsPerMultiProcessor;
 
   // Calculate grid size, capped to avoid launching too many blocks
-  int max_blocks = num_sms * 32;
+  int max_blocks = num_sms * maxThreadsPerSM / block_size; // 512
   int needed_blocks = (nelem + block_size - 1) / block_size;
   int grid_size = (needed_blocks > max_blocks) ? max_blocks : needed_blocks;
 
@@ -136,9 +140,8 @@ inline void cast(custom::Tensor &inp, custom::Tensor &out, std::optional<custom:
     float e4m3_max = get_finfo_from_TDType(TensorDType::FP8).max;
     int quant_block_size = 128;
     size_t smem_size = sizeof(float) * block.x / 32;
-    cast_bf16_to_fp8_blkscaled(inp.get_data<__nv_bfloat16>(), out.get_data<__nv_fp8_e4m3>(), 
-                                scale->get_data<float>(), nelem, quant_block_size, e4m3_max,
-                                grid, block, smem_size, stream);
+    cast_bf16_to_fp8_blkscaled(inp.get_data<__nv_bfloat16>(), out.get_data<__nv_fp8_e4m3>(), scale->get_data<float>(),
+                               nelem, quant_block_size, e4m3_max, grid, block, smem_size, stream);
     CUDA_SYNC_DEBUG();
   } else {
     printf("inp dtype: %d, out dtype: %d\n", static_cast<int>(inp.dtype), static_cast<int>(out.dtype));

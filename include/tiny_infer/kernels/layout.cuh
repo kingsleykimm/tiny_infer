@@ -7,28 +7,12 @@
 #include <cute/swizzle.hpp>
 #include <cute/tensor.hpp>
 #include <cutlass/cutlass.h>
+#include <tiny_infer/kernels/common/common.hpp>
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
 #include <tiny_infer/utils/dtype.h>
 #include <tiny_infer/utils/error.hpp>
 #include <tiny_infer/utils/utils.h>
 #define MAX_DIM 5
-
-template <int kPayload> struct VEC_LOAD {};
-
-template <> struct VEC_LOAD<128> {
-  using type = float4 *;
-  static constexpr int count = 4;
-};
-
-template <> struct VEC_LOAD<64> {
-  using type = float2 *;
-  static constexpr int count = 2;
-};
-
-template <> struct VEC_LOAD<32> {
-  using type = float *;
-  static constexpr int count = 1;
-};
 
 using namespace cute;
 using namespace cutlass;
@@ -150,10 +134,9 @@ template <size_t kNumThreads, size_t BLOCK_MN, size_t SF_K, size_t PADDED_SF_K =
 __global__ void transpose_fp32_sf(float *sf, float *out, size_t mn, size_t aligned_mn) {
   extern __shared__ float smem_buffer[]; // shape (BLOCK_MN< PADDED_SF_K) (to avoid shared memory bank conflicts)
   const int rem_rows = min(aligned_mn - blockIdx.x * BLOCK_MN, BLOCK_MN);
-
-  using vec_load = std::conditional_t<(SF_K * sizeof(float) <= 128), VEC_LOAD<SF_K * sizeof(float)>, VEC_LOAD<128>>;
-  using load_type = typename vec_load::type;
-  constexpr int kNumVec = vec_load::count;
+  using vec_load = VEC_LOAD<SF_K * sizeof(float) * 8>;
+  using load_type = typename vec_load::ptr_type;
+  constexpr int kNumVec = sizeof(load_type) / sizeof(float);
   // this is over batch indices / third dimension
   sf += blockIdx.y * mn * SF_K;
   out += blockIdx.y * aligned_mn * SF_K;

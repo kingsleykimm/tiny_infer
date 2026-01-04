@@ -4,7 +4,13 @@ enum GemmType {
     MGroupedContiguous, // each expert's okens are concatened into a single tensor and passed in
     MGroupedMasked, // used in decoding phase when CUDa graph is enabled and CPU doesn't know the number of tokens received, so set a max and provide a mask tensor
     Batched,
-  };
+};
+
+enum GDNType {
+    Recurrent = 0,
+    Chunked,
+    ChunkedUW,
+};
 
 enum Major {
     MN,

@@ -7,8 +7,8 @@
 #include <regex>
 class KernelRuntime {
 
-    public: 
-    static fs::path cuda_home;
+    public:
+    inline static fs::path cuda_home;
 
     KernelHandle kernel_handle;
     LibraryHandle library;
@@ -18,8 +18,8 @@ class KernelRuntime {
         HOST_ASSERT(!cuda_home.empty(), "");
         // the directory should now contain the kernel.cu and kernel.cubin files
         // we need to load in the kernel to the kernel_handle, and the libraryahndle
-        const fs::path& cubin_path = cached_dir / "kernel.cubin";
-        const fs::path& cuobjdump_path = cuda_home / "bin" / "cubojdump";
+        const fs::path cubin_path = cached_dir / "kernel.cubin";
+        const fs::path cuobjdump_path = cuda_home / "bin" / "cuobjdump";
         // need to extract the symbol name of the function that is the kernel entrypoint, and extract that        
         const std::vector<std::string> filters = {"vprintf", "__instantiate_kernel", "__internal", "__assertfail"};
         auto command = fmt::format("{} -symbols {}", cuobjdump_path.string(), cubin_path.string());
@@ -36,9 +36,9 @@ class KernelRuntime {
         // STO_ENTRY = __global__ function entrypoint
         for (std::string line; std::getline(stream, line);) {
             if (line.find("STT_FUNC") == 0 && line.find("STO_ENTRY") != std::string::npos &&
-            std::none_of(filters.begin(), filters.end(), [&](const auto& name) { 
-                // condition to check that none of the filters are inside the symbol name?
-                line.find(name) != std::string::npos;
+            std::none_of(filters.begin(), filters.end(), [&](const auto& name) {
+                // condition to check that none of the filters are inside the symbol name
+                return line.find(name) != std::string::npos;
             })) {
                 // find the symbol name (last column of space-delimited table)
                 auto pos = line.rfind(" ");
@@ -82,7 +82,7 @@ class LaunchRuntime {
             // construct launch_config here
             // construct the launch config here
            
-            LaunchConfigHandle& launch_handle = create_launch_config(kernel_runtime->kernel_handle, args.launch_config.smem_size,
+            LaunchConfigHandle launch_handle = create_launch_config(kernel_runtime->kernel_handle, args.launch_config.smem_size,
                 args.launch_config.blockDim, args.launch_config.gridDim, args.launch_config.num_multicast, args.launch_config.stream);
             Derived::launch_impl(kernel_runtime->kernel_handle, launch_handle, args);
         }

@@ -1,4 +1,4 @@
-#include "qwen3_next.h"
+#include <tiny_infer/model/qwen3_next.h>
 #include <fstream>
 #include <filesystem>
 #include <nlohmann/json.hpp>

@@ -1,5 +1,5 @@
 #include <tiny_infer/training/tokenizer.h>
-#include "model/qwen2.h"
+#include <tiny_infer/model/qwen2.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>

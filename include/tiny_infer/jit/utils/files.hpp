@@ -37,7 +37,7 @@ static std::vector<fs::path> all_files_in_dir(
     return files;
 }
 
-fs::path make_dir(const fs::path & file_path) {
+inline fs::path make_dir(const fs::path & file_path) {
     std::error_code ec;
     bool created = fs::create_directories(file_path, ec);
 
@@ -54,13 +54,16 @@ static dtype_t get_env(const std::string& name, dtype_t default_val = dtype_t())
     if (env_var == NULL) {
         return default_val;
     }
-    if (std::is_same_v<dtype_t, std::string>) {
+    if constexpr (std::is_same_v<dtype_t, std::string>) {
         return std::string(env_var);
     }
-    else if (std::is_same_v<dtype_t, int>) {
+    else if constexpr (std::is_same_v<dtype_t, int>) {
         return std::atoi(env_var);
     }
-    HOST_ASSERT(false, "Invalid dtype for env variable");
+    else {
+        HOST_ASSERT(false, "Invalid dtype for env variable");
+        return default_val; // unreachable
+    }
 }
 
 static std::string get_uuid() {

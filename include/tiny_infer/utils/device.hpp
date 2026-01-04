@@ -50,7 +50,7 @@ struct CublasHolder {
     CublasHolder() {};
 
     std::shared_ptr<cublasLtHandle_t> get_handle() {
-        if (handle_ptr == nullptr) {
+        if (handle_ptr == nullptr || cublas_workspace == nullptr) {
             void * workspace = nullptr;
             CUDA_CHECK(cudaMalloc(&workspace, cublaslt_workspace_size));
             cublas_workspace = workspace;

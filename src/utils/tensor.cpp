@@ -1,5 +1,5 @@
 #include <tiny_infer/utils/tensor.h>
-#include <tiny_infer/kernels.h>
+#include <tiny_infer/kernels_api.h>
 namespace custom {
 Tensor custom::Tensor::to(int device) {
     if (device == this->device) {
@@ -21,7 +21,7 @@ Tensor custom::Tensor::to(int device) {
         }
         else {
             // GPU to GPU
-            CUDA_CHECK(cudaMemcpyPeerAsync(new_tensor.data, device, this->data, this->device, this->nbytes()))
+            CUDA_CHECK(cudaMemcpyPeerAsync(new_tensor.data, device, this->data, this->device, this->nbytes()));
         }
         owns_memory = true;
     }
@@ -63,23 +63,10 @@ Tensor custom::Tensor::to(TensorDType dtype) {
         }
     }
     else {
-        cast(*this, new_tensor, std::nullopt, nullptr);
+        kernel_api::cast(*this, new_tensor, std::nullopt, nullptr);
     }
     return std::move(new_tensor);
 };
-
-
-std::pair<custom::Tensor, custom::Tensor> custom::Tensor::to_quantize(TensorDType dtype) {
-    if (dtype != TensorDType::FP8) {
-        HOST_ERROR("dtype argument should be a quantized data type");
-    }
-
-
-
-    // this one is harder because we need to actually calculate nelem manually
-    custom::Tensor new_tensor({this->shape.begin(), this->shape.begin() + this->ndim}, dtype, this->device);
-    custom::Tensor scale_tensor()
-}
 
 
 
@@ -223,7 +210,7 @@ custom::Tensor repeat_interleave (custom::Tensor& self, int dim, size_t num_repe
             size_t start_ind = i * self.strides[dim] * get_type_size(self.dtype);
             
             for (int rp = 0; rp < num_repeats; ++rp) {
-                CUDA_CHECK(cudaMemcpyAsync(new_data + rp * self.strides[dim] * get_type_size(self.dtype), self.data + start_ind, self.strides[dim] * get_type_size(self.dtype), cudaMemcpyDeviceToDevice, stream))
+                CUDA_CHECK(cudaMemcpyAsync(new_data + rp * self.strides[dim] * get_type_size(self.dtype), self.data + start_ind, self.strides[dim] * get_type_size(self.dtype), cudaMemcpyDeviceToDevice, stream));
             }
             new_data += num_repeats * self.strides[dim] * get_type_size(self.dtype);
             
@@ -1157,7 +1144,7 @@ custom::Tensor custom::Tensor::operator+(custom::Tensor &other) {
     HOST_ASSERT(this->dtype == other.dtype, "tensor.cpp: Cannot add tensors with different data types");
     HOST_ASSERT(this->shape == other.shape, "tensor.cpp: Cannot add tensors with different shapes");
     custom::Tensor result = custom::empty_like(*this);
-    add(*this, other, result, nullptr);
+    kernel_api::add(*this, other, result, nullptr);
     return result;
 }
 

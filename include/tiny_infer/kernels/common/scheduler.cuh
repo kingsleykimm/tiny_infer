@@ -19,8 +19,8 @@ static constexpr uint32_t get_num_1d_blocks_per_group() {
 
     uint32_t usage =
         kIsMulticastOnA
-            ? (BLOCK_N * candidate + ceil_div(kNumSMs, candidate) * BLOCK_M) // candidate * num_m_blocks <= kNumSMs
-            : (BLOCK_M * candidate + ceil_div(kNumSMs, candidate) * BLOCK_N);
+            ? (BLOCK_N * candidate + ti_ceil_div(kNumSMs, candidate) * BLOCK_M) // candidate * num_m_blocks <= kNumSMs
+            : (BLOCK_M * candidate + ti_ceil_div(kNumSMs, candidate) * BLOCK_N);
     if (usage < min_usage) {
       min_usage = usage;
       num_best_blocks = candidate;
@@ -55,8 +55,8 @@ struct Scheduler {
   __device__ __forceinline__ explicit Scheduler(const uint32_t &global_m, const uint32_t &global_n,
                                                 const uint32_t &global_k, int *grouped_layout = nullptr) {
 
-    num_m_blocks = ceil_div(global_m, BLOCK_M);
-    num_n_blocks = ceil_div(global_n, BLOCK_N);
+    num_m_blocks = ti_ceil_div(global_m, BLOCK_M);
+    num_n_blocks = ti_ceil_div(global_n, BLOCK_N);
 
     if constexpr (kGemmType == GemmType::Normal || kGemmType == GemmType::Batched) {
       num_blocks = num_m_blocks * num_n_blocks;
@@ -126,7 +126,7 @@ struct Scheduler {
           return false;
 
         // check current group is where next_block_idx belongs
-        num_m_blocks = ceil_div((uint32_t)__ldg(grouped_layout + cur_group_idx), BLOCK_M);
+        num_m_blocks = ti_ceil_div((uint32_t)__ldg(grouped_layout + cur_group_idx), BLOCK_M);
         auto cur_cumsum_m_blocks = current_m_cumsum + num_m_blocks;
         if (cur_cumsum_m_blocks > blockIdx.x)
           break; // we break here since num_m_blocks has been updated for the
@@ -219,3 +219,82 @@ struct Scheduler {
     }
   }
 };
+
+template <uint32_t BLOCK_V, uint32_t kNumVHeads, uint32_t kNumBlocks, GDNType kGDNType> struct RecurrentGDNScheduler {
+
+  int shape_k, shape_v;
+  int cur_block_idx;
+  int current_iter = -1;
+  int num_blocks, num_heads, batch_size, num_v_blocks;
+
+  __device__ __forceinline__ RecurrentGDNScheduler(int shape_v, int batch_size) {
+    // calculate grid size and place them in a cluster together, so when writing partial sums it's easier to write
+    // through
+    shape_v = shape_v;
+    batch_size = batch_size;
+    num_v_blocks = ti_ceil_div(shape_v, BLOCK_V);
+    num_blocks = num_v_blocks * kNumVHeads * batch_size;
+  }
+
+  __device__ __forceinline__ bool get_next_block(int &v_block_idx, int &head_idx, int &batch_index) {
+    // kNumBlocks is the total number of blocks allocated for this persistent scheduler
+    cur_block_idx = (current_iter++) * kNumBlocks + blockIdx.x;
+
+    // grid where one dimension is the value dimension, and the other dimension is the head dimension. we keep the
+    // state matrix row major to match the cache format
+
+    // we don't use multicast for fused recurrent, and we set he grid structure
+    head_idx = cur_block_idx / num_v_blocks;
+    v_block_idx = cur_block_idx % num_v_blocks;
+    batch_index = head_idx / kNumVHeads;
+    return cur_block_idx < num_blocks;
+  }
+
+  __device__ __forceinline__ uint32_t get_global_idx(const uint32_t &block_idx, const uint32_t &block_size,
+                                                     const uint32_t &global_size) {
+
+    return block_idx * block_size;
+  }
+};
+
+// template <uint32_t BLOCK_M, uint32_t BLOCK_N, uint32_t kNumMulticast, bool kIsMulticastOnA, uint32_t kNumSMs,
+//           uint32_t kNumHeads,
+//           uint32_t kNum1DBlocksPerGroup =
+//               get_num_1d_blocks_per_group<GemmType::Normal, BLOCK_M, BLOCK_N, kNumSMs, kIsMulticastOnA>()>
+// struct ChunkGDNScheduler : Scheduler<GemmType::Normal, BLOCK_M, BLOCK_N, 1, kNumMulticast, kIsMulticastOnA, kNumSMs>
+// {
+
+//   int *chunk_indices;
+//   int cur_block_idx;
+
+//   __device__ __forceinline__ ChunkGDNScheduler(int batch_size, int shape_k, int shape_v, int chunk_indices_length,
+//                                                int *chunk_indices) {
+//     // what do we want in this part? we're chunking over sequence, so we need to use that to fetch
+//     // we're not chunking over V anymore, we're using the full dimension (as long it's less than 256)
+
+//     // but now we're chunking over the seq dimension as well - for varlen kernels, we need to
+//     // find the
+//     batch_size = batch_size;
+//     shape_k = shape_k;
+//     shape_v = shape_v;
+//     num_blocks = batch_size * kNumHeads * chunk_indices_length; // total number of blocks
+//     chunk_indices = chunk_indices;
+//   }
+
+//   __device__ __forceinline__ bool get_next_blocks(int &chunk_index, int &batch_index, int &head_idx) {
+//     cur_block_idx = (current_iter++) * kNumSMs + blockIdx.x;
+//     int global_chunk_idx = cur_block_idx / (kNumVHeads * batch_size);
+//     int2 load = __ldg(reinterpret_cast<int2 *>(chunk_indices + global_chunk_idx * 2));
+//     batch_index = load.x;
+//     chunk_index = load.y;
+//     return cur_block_idx < num_blocks;
+//   }
+
+//   template <bool isVIdx>
+//   __device__ __forceinline__ int get_global_idx(int &chunk_index, int &batch_index, int &head_index) {
+//     // for either K or V, we use this to index in
+//     if constexpr (isVIdx) {
+//       batch_index *kNumVHeads + head_index
+//     }
+//   }
+// };

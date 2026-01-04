@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cutlass/gemm/device/gemm_batched.h>
 #include <stdexcept>
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
 #include <tiny_infer/utils/cublas_common.h>
@@ -9,6 +8,10 @@
 #include <tiny_infer/utils/error.hpp>
 #include <tiny_infer/utils/utils.h>
 
+// Legacy CUTLASS 2.x API disabled - use cuBLASLt functions below instead
+// The GemmBatched device API is not compatible with CUTLASS 4.x
+#if 0
+#include <cutlass/gemm/device/gemm_batched.h>
 // swiglu impl
 // based off
 // https://github.com/NVIDIA/cutlass/blob/main/examples/05_batched_gemm/batched_gemm.cu
@@ -87,6 +90,7 @@ void cutlass_matmul(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C, cus
     HOST_ERROR("matmul.cu: Unsupported dtype combination for cutlass_matmul");
   }
 }
+#endif
 
 // make a common wrapper on the cublas_Ltmatmul method
 // we can assume these will be done in float32 / float16

@@ -46,20 +46,20 @@ class SM90_FP8_GEMM1D2D_Runtime : LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime> {
             >);
             }}
             )", 
-            args.num_groups, 
+            args.num_groups,
             get_compiled_dim(args.compiled_dims, 'm', args.M), get_compiled_dim(args.compiled_dims, 'n', args.N), get_compiled_dim(args.compiled_dims, 'k', args.K),
             args.gemm_config.block_m, args.gemm_config.block_n, args.gemm_config.block_k,
-            args.sfbMajor, 
-            args.gemm_config.num_math_threads, args.gemm_config.num_tma_threads, 
+            static_cast<int>(args.sfbMajor),
+            args.gemm_config.num_math_threads, args.gemm_config.num_tma_threads,
             args.gemm_config.tma_multicast_a, args.gemm_config.num_tma_multicast,
-            args.gemm_type, args.gemm_config.num_sms,
+            static_cast<int>(args.gemm_type), args.gemm_config.num_sms,
             args.gemm_config.smem_config.swizzle_a_mode, args.gemm_config.smem_config.swizzle_b_mode, args.gemm_config.smem_config.swizzle_cd_mode,
             args.gemm_config.num_stages
             );
             return code;
         }
 
-        static void launch_impl(KernelHandle& kernel, const LaunchConfigHandle& launch_config, Args& args) {
+        static void launch_impl(KernelHandle& kernel, const LaunchConfigHandle& launch_config, const Args& args) {
             CUDA_CHECK(launch_kernel(kernel, launch_config,
                 args.M, args.N, args.K,
                 args.a_tensor_map, args.sfa_tensor_map, args.b_tensor_map, args.d_tensor_map,
@@ -68,7 +68,7 @@ class SM90_FP8_GEMM1D2D_Runtime : LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime> {
 };
 
 // when calling any of these methods, it is assumed sfa and sfb are row-major
-void sm90_fp8_gemm_1d2d(custom::Tensor& A, custom::Tensor& B, custom::Tensor& sfa, custom::Tensor & sfb,
+inline void sm90_fp8_gemm_1d2d(custom::Tensor& A, custom::Tensor& B, custom::Tensor& sfa, custom::Tensor & sfb,
 custom::Tensor& D, GemmType& gemm_type, const std::string& compiled_dims, cudaStream_t& stream) {
     
     // for grouped gemms:
@@ -100,7 +100,7 @@ custom::Tensor& D, GemmType& gemm_type, const std::string& compiled_dims, cudaSt
     CUtensorMap d_tensor_map = make_tma_d_desc(D, D.major, 1, gemm_config.block_m, gemm_config.block_n,
          non_contig_D_stride, gemm_config.smem_config.swizzle_cd_mode);    
     CUtensorMap sfa_tensor_map = make_tma_sf_desc(sfa, sfa.major, 1, gemm_config.block_m, gemm_config.block_k);
-    uint32_t num_blocks = ceil_div(M, gemm_config.block_m) * ceil_div(N, gemm_config.block_n);
+    uint32_t num_blocks = ti_ceil_div(M, gemm_config.block_m) * ti_ceil_div(N, gemm_config.block_n);
     LaunchConfig launch_config = {
         dim3(gemm_config.num_math_threads + gemm_config.num_tma_threads, 1, 1),
         dim3(num_blocks),
@@ -126,7 +126,7 @@ custom::Tensor& D, GemmType& gemm_type, const std::string& compiled_dims, cudaSt
 }
 
 // for moe implementations, it is more efficient to use a permute operation to group ALL the tokens across ALL sequences under groups
-void sm90_fp8_grouped_gemm_1d2d_contiguous(custom::Tensor& A, custom::Tensor& B, custom::Tensor& sfa, custom::Tensor& sfb,
+inline void sm90_fp8_grouped_gemm_1d2d_contiguous(custom::Tensor& A, custom::Tensor& B, custom::Tensor& sfa, custom::Tensor& sfb,
     custom::Tensor& D, GemmType& gemm_type, std::string compiled_dims, int * grouped_layout, cudaStream_t&  stream) {
     HOST_ASSERT(grouped_layout != nullptr, "Need a group layout for grouped cases");
     uint32_t M = A.size(0); // == (batch_size * max_seq_length)
@@ -155,7 +155,7 @@ void sm90_fp8_grouped_gemm_1d2d_contiguous(custom::Tensor& A, custom::Tensor& B,
     CUtensorMap d_tensor_map = make_tma_d_desc(D, D.major, num_groups, gemm_config.block_m, gemm_config.block_n,
             non_contig_D_stride, gemm_config.smem_config.swizzle_cd_mode);    
     CUtensorMap sfa_tensor_map = make_tma_sf_desc(sfa, sfa.major, num_groups, gemm_config.block_m, gemm_config.block_k);
-    uint32_t num_blocks = ceil_div(M, gemm_config.block_m) * ceil_div(N, gemm_config.block_n);
+    uint32_t num_blocks = ti_ceil_div(M, gemm_config.block_m) * ti_ceil_div(N, gemm_config.block_n);
     LaunchConfig launch_config = {
         dim3(gemm_config.num_math_threads + gemm_config.num_tma_threads, 1, 1),
         dim3(num_blocks),
@@ -179,7 +179,7 @@ void sm90_fp8_grouped_gemm_1d2d_contiguous(custom::Tensor& A, custom::Tensor& B,
     std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_fp8_grouped_gemm_1d2d_contiguous", code);
     LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::launch(runtime, args, stream);
 }
-void sm90_fp8_grouped_gemm_1d2d_masked(custom::Tensor& A, custom::Tensor& B, custom::Tensor& sfa, custom::Tensor& sfb,
+inline void sm90_fp8_grouped_gemm_1d2d_masked(custom::Tensor& A, custom::Tensor& B, custom::Tensor& sfa, custom::Tensor& sfb,
     custom::Tensor& D, GemmType& gemm_type, std::string compiled_dims, int * grouped_layout, cudaStream_t& stream) {
         HOST_ASSERT(grouped_layout != nullptr, "Need a group layout for grouped cases");
         uint32_t M = A.size(0); // == (batch_size * max_seq_length)
@@ -208,7 +208,7 @@ void sm90_fp8_grouped_gemm_1d2d_masked(custom::Tensor& A, custom::Tensor& B, cus
         CUtensorMap d_tensor_map = make_tma_d_desc(D, D.major, num_groups, gemm_config.block_m, gemm_config.block_n,
                 non_contig_D_stride, gemm_config.smem_config.swizzle_cd_mode);    
         CUtensorMap sfa_tensor_map = make_tma_sf_desc(sfa, sfa.major, num_groups, gemm_config.block_m, gemm_config.block_k);
-        uint32_t num_blocks = ceil_div(M, gemm_config.block_m) * ceil_div(N, gemm_config.block_n);
+        uint32_t num_blocks = ti_ceil_div(M, gemm_config.block_m) * ti_ceil_div(N, gemm_config.block_n);
         LaunchConfig launch_config = {
             dim3(gemm_config.num_math_threads + gemm_config.num_tma_threads, 1, 1),
             dim3(num_blocks),

@@ -58,20 +58,19 @@ static GemmConfig search_configs(
     TensorDType AB_type, TensorDType CD_type,
     const uint32_t & num_sms
 ) {
-    GemmConfig config;
     // we need to determine smem and multicast config
     const uint32_t block_k = 128 /  get_type_size(AB_type);
 
     // first determine the best block_m and block_n
-    auto get_num_blocks = [=](const uint32_t block_m, const uint32_t block_n) {
-        return ceil_div(M, block_m) * ceil_div(N, block_n) * num_groups;
+    auto get_num_blocks = [&](const uint32_t block_m, const uint32_t block_n) -> uint32_t {
+        return ti_ceil_div(M, block_m) * ti_ceil_div(N, block_n) * num_groups;
     };
     // number of sm iterations in persistent kernel
-    auto get_num_sm_waves = [=](const uint32_t block_m, const uint32_t block_n, const uint32_t num_sms) {
-        return ceil_div(get_num_blocks(block_m, block_n), num_sms);
+    auto get_num_sm_waves = [&](const uint32_t block_m, const uint32_t block_n, const uint32_t num_sms_arg) -> uint32_t {
+        return ti_ceil_div(get_num_blocks(block_m, block_n), num_sms_arg);
     };
 
-    auto get_last_wave_util = [=](const uint32_t block_m, const uint32_t block_n) {
+    auto get_last_wave_util = [&](const uint32_t block_m, const uint32_t block_n) -> uint32_t {
         auto last_wave_blocks = get_num_blocks(block_m, block_n) % num_sms;
         return last_wave_blocks == 0 ? num_sms : last_wave_blocks;
     };
@@ -168,10 +167,10 @@ static GemmConfig search_configs(
 
     int min_sms = num_sms;
     if (Arch::should_minimize_sms()) {
-        min_sms = ceil_div(
-            ceil_div(M, best_block_m) * ceil_div(N, best_block_n) * num_groups, best_num_waves
+        min_sms = ti_ceil_div(
+            ti_ceil_div(M, best_block_m) * ti_ceil_div(N, best_block_n) * num_groups, best_num_waves
         );
-        min_sms = align(min_sms, num_tma_multicast);
+        min_sms = ti_align(min_sms, num_tma_multicast);
         if (min_sms > num_sms) {
             HOST_ERROR("While trying to minimize SMs in FP8 Heuristic");
         }
@@ -184,9 +183,9 @@ static GemmConfig search_configs(
         smem_config,
         num_tma_multicast,
         tma_multicast_a,
-        num_tma_threads,
-        num_math_threads,
-        min_sms,
+        static_cast<uint32_t>(num_tma_threads),
+        static_cast<uint32_t>(num_math_threads),
+        static_cast<uint32_t>(min_sms),
         best_num_stages
     };
 
@@ -195,7 +194,7 @@ static GemmConfig search_configs(
 
 // what do we need to account for in transpose? the two variables are the number of threads and the mn size
 // block_mn is kind of decided by the mn size - if mn is small, we can use a small block_n
-static std::tuple<int, int, int> get_transpose_config(
+inline std::tuple<int, int, int> get_transpose_config(
     int mn,
     int sf_k
 ) {
@@ -210,7 +209,7 @@ static std::tuple<int, int, int> get_transpose_config(
         int padded_sf_k = sf_k + (sf_k + 1) % 2;
         int smem_size = block_mn * padded_sf_k * sizeof(float);
         
-        int usage = ceil_div(mn, block_mn); // this is the number of blocks used
+        int usage = ti_ceil_div(mn, block_mn); // this is the number of blocks used
         // we want high intra-sm occupancy,
         // but also high grid occupancy
         
@@ -243,6 +242,13 @@ static std::tuple<int, int, int> get_transpose_config(
             }
         }
     }
-    HOST_ASSERT(best_block_mn != 0 && best_threads != 0, "Error in heuristic search");
+    HOST_ASSERT(best_block_mn > 0 && best_threads > 0, "Error in heuristic search");
     return std::make_tuple(best_block_mn, best_threads, best_smem_size);
+}
+
+template<class Arch = SM90Arch>
+inline GDNConfig get_gdn_config(
+    GDNType gdn_type
+) {
+    
 }

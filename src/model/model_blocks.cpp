@@ -1,5 +1,5 @@
 #include <tiny_infer/model/model_blocks.h>
-#include <tiny_infer/kernels.h>
+#include <tiny_infer/kernels_api.h>
 #include <cuda_runtime_api.h>
 
 /*
@@ -29,13 +29,13 @@ custom::Tensor Linear::forward(custom::Tensor & input,cublasLtContext* handle,
     if (this->bias.has_value()) {
         if (this->bias->storage.dtype == TensorDType::FP32) {
             // then we need to cast the C and D tensors to the same type a
-            matmul(handle, input, this->weight.storage, null_tensor, 
+            kernel_api::matmul(handle, input, this->weight.storage, null_tensor, 
                 output_tensor_accum, &alpha, 
               &beta, this->bias->storage.data, stream, 
               true, false, false, false,
                seq_len, out_dim, in_dim, batch_size_A, batch_size_B, workspace, workspace_size);
                if (cast_back) {
-                cast(output_tensor_accum, output_tensor, stream);
+                kernel_api::cast(output_tensor_accum, output_tensor, stream);
                }
                else {
                 output_tensor = std::move(output_tensor_accum);
@@ -49,7 +49,7 @@ custom::Tensor Linear::forward(custom::Tensor & input,cublasLtContext* handle,
                 
             }
             else {
-                matmul(handle, input, this->weight.storage, null_tensor, 
+                kernel_api::matmul(handle, input, this->weight.storage, null_tensor, 
                     output_tensor, &alpha, 
                     &beta, this->bias->storage.data, stream, 
                     true, false, false, false,
@@ -58,14 +58,14 @@ custom::Tensor Linear::forward(custom::Tensor & input,cublasLtContext* handle,
             }
         }
     else {
-        matmul(handle, input, this->weight.storage, null_tensor, 
+        kernel_api::matmul(handle, input, this->weight.storage, null_tensor, 
             output_tensor_accum, &alpha, 
             &beta, 
             nullptr, stream, 
             true, false, false, false,
             seq_len, out_dim, in_dim, batch_size_A, batch_size_B, workspace, workspace_size);
         if (cast_back) {
-            cast(output_tensor_accum, output_tensor, stream);
+            kernel_api::cast(output_tensor_accum, output_tensor, stream);
         }
         else {
             output_tensor = std::move(output_tensor_accum);
@@ -97,20 +97,20 @@ custom::Tensor Linear::forward(custom::Tensor & input, std::optional<custom::Ten
         beta = 1.0f;
         if (residual->dtype != TensorDType::FP32) {
             custom::Tensor residual_casted = custom::empty_like(residual.value(), TensorDType::FP32);
-            cast(residual.value(), residual_casted, stream);
+            kernel_api::cast(residual.value(), residual_casted, stream);
             residual_input = std::make_optional(std::move(residual_casted));
         }
         else {
             residual_input = std::move(residual);
         }
-        matmul(handle, input, this->weight.storage, residual_input, 
+        kernel_api::matmul(handle, input, this->weight.storage, residual_input, 
             output_tensor_accum, &alpha, 
             &beta, 
             nullptr, stream, 
             true, false,false, false, 
             seq_len, out_dim, in_dim, batch_size_A, batch_size_B, workspace, workspace_size);
         if (cast_back) {
-            cast(output_tensor_accum, output_tensor, stream);
+            kernel_api::cast(output_tensor_accum, output_tensor, stream);
         }
         else {
             output_tensor = std::move(output_tensor_accum);
@@ -118,14 +118,14 @@ custom::Tensor Linear::forward(custom::Tensor & input, std::optional<custom::Ten
     }
     else {
         residual_input = std::nullopt;
-        matmul(handle, input, this->weight.storage, residual_input, 
+        kernel_api::matmul(handle, input, this->weight.storage, residual_input, 
             output_tensor_accum, &alpha, 
             &beta, 
             nullptr, stream, 
             true, false,false, false, 
             seq_len, out_dim, in_dim, batch_size_A, batch_size_B, workspace, workspace_size);
         if (cast_back) {
-            cast(output_tensor_accum, output_tensor, stream);
+            kernel_api::cast(output_tensor_accum, output_tensor, stream);
         }
         else {
             output_tensor = std::move(output_tensor_accum);
@@ -144,13 +144,13 @@ custom::Tensor RMSNorm::forward(custom::Tensor & input, std::optional<custom::Te
     // if (residual.has_value()) {
     //     if (residual->dtype != TensorDType::FP32) {
     //     custom::Tensor residual_casted = custom::empty_like(residual.value(), TensorDType::FP32);
-    //     cast(residual.value(), residual_casted, stream);
+    //     kernel_api::cast(residual.value(), residual_casted, stream);
     //     residual = std::make_optional(std::move(residual_casted));
     //     }
     // }
     // pass in a deepcopy to RMSNorm because we almost always use a residual as well, and we mutate in-place so we want to make a deepcopy
     // printf("rms norm eps %f\n", eps);
-    rmsnorm(input, dim, stream, residual, affines, is_prenorm, eps); 
+    kernel_api::rmsnorm(input, dim, stream, residual, affines, is_prenorm, eps); 
     // CUDA_CHECK(cudaDeviceSynchronize());
     // if (!casted_input.is_finite()) {
     //     printf("casted input is not finite\n");
@@ -168,7 +168,7 @@ custom::Tensor MLP::forward(custom::Tensor & input, std::optional<custom::Tensor
         input.shape[0], input.shape[1], this->up_proj.out_dim
     }, input.dtype, input.device);
     std::optional<custom::Tensor> null_residual = std::nullopt;
-    swiglu(input, this->gate_proj.weight.storage, this->up_proj.weight.storage, output, null_residual, stream);
+    kernel_api::swiglu(input, this->gate_proj.weight.storage, this->up_proj.weight.storage, output, null_residual, stream);
     output = this->down_proj.forward(output, residual, handle, workspace, workspace_size, stream);
     output.name = this->name + "_mlp_output";
     // CUDA_CHECK(cudaGetLastError());
@@ -234,12 +234,12 @@ custom::Tensor Attention::forward(custom::Tensor & input, std::shared_ptr<CacheL
     //         q_permute = std::move(q);
     //         k_permute = std::move(k);
     //         v_permute = std::move(v);
-    //         RoPE(q_permute, rope_theta, this->interleaved, cache_layer->seq_ind, q_stream);
-    //         RoPE(k_permute, rope_theta, this->interleaved, cache_layer->seq_ind, k_stream);
+    //         kernel_api::RoPE(q_permute, rope_theta, this->interleaved, cache_layer->seq_ind, q_stream);
+    //         kernel_api::RoPE(k_permute, rope_theta, this->interleaved, cache_layer->seq_ind, k_stream);
     //         custom::Tensor q_permute_bf16 = custom::empty_like(q_permute, TensorDType::BF16, q_stream);
     //         custom::Tensor k_permute_bf16 = custom::empty_like(k_permute, TensorDType::BF16, k_stream);
-    //         cast(q_permute, q_permute_bf16, q_stream);
-    //         cast(k_permute, k_permute_bf16, k_stream);
+    //         kernel_api::cast(q_permute, q_permute_bf16, q_stream);
+    //         kernel_api::cast(k_permute, k_permute_bf16, k_stream);
     //         // ok at this point, q_perm and k_perm are bf16 tensors with shape (bs, num_q/k_heads, seq_len, head_dim), where it doesn't matter if seq_len > 1
     //         // now k_permute and v_permute are in bf16, attention-ready format
     //         cache_layer->update_cache(std::move(k_permute_bf16), std::move(v_permute), 2, k_stream, v_stream);
@@ -259,16 +259,16 @@ custom::Tensor Attention::forward(custom::Tensor & input, std::shared_ptr<CacheL
     //         CUDA_CHECK(cudaStreamWaitEvent(q_stream, v_event));
     //         streams.returnStream(k_stream_ind);
     //         streams.returnStream(v_stream_ind);
-    //         cutlass_attention_bf16_fp32(q_permute_bf16, k_permute_bf16, v_permute, output_permute, lse , q_stream);
+    //         kernel_api::cutlass_attention_bf16_fp32(q_permute_bf16, k_permute_bf16, v_permute, output_permute, lse , q_stream);
     //         output = custom::empty({batch_size, seq_len, num_q_heads, head_dim}, output_permute.dtype, output_permute.device);
     //         output.name = this->name + "_attention_output";
-    //         permute(output_permute, output, 1, 2, nullptr);
+    //         kernel_api::permute(output_permute, output, 1, 2, nullptr);
     //         output.reshape({batch_size, seq_len, num_q_heads * head_dim});
     //         output = this->o_proj.forward(output, handle, workspace, workspace_size, nullptr, false);
     //         custom::Tensor residual_casted = custom::empty_like(residual.value(), output.dtype);
     //         CUDA_CHECK(cudaEventRecord(deepcopy_event, q_stream));
     //         CUDA_CHECK(cudaStreamWaitEvent(deepcopy_stream, deepcopy_event));
-    //         cast(residual.value(), residual_casted, deepcopy_stream); // so this is forced to sychronize
+    //         kernel_api::cast(residual.value(), residual_casted, deepcopy_stream); // so this is forced to sychronize
     //         streams.returnStream(q_stream_ind);
     //         output = output + residual_casted;
     //         std::optional<custom::Tensor> post_mlp_residual = std::make_optional(custom::deepcopy(output, deepcopy_stream));
@@ -296,7 +296,7 @@ custom::Tensor Attention::forward(custom::Tensor & input, std::shared_ptr<CacheL
     std::optional<custom::Tensor> null_residual = std::nullopt;
     input = this->input_layernorm.forward(input, null_residual, false, input.ndim - 1, this->input_layernorm.eps, nullptr);
     // custom::Tensor input_bf16 = custom::empty_like(input, TensorDType::BF16);
-    // cast(input, input_bf16, nullptr);
+    // kernel_api::cast(input, input_bf16, nullptr);
     #ifdef DEBUG
     if (!input.is_finite()) {
         printf("input layernorm is not finite\n");
@@ -333,11 +333,11 @@ custom::Tensor Attention::forward(custom::Tensor & input, std::shared_ptr<CacheL
         q_permute = custom::empty({batch_size, num_q_heads, seq_len, head_dim}, q.dtype, q.device, q_stream);
         k_permute = custom::empty({batch_size, num_kv_heads, seq_len, head_dim}, k.dtype, k.device, k_stream);
         v_permute = custom::empty({batch_size, num_kv_heads, seq_len, head_dim}, v.dtype, v.device, v_stream);
-        permute(q, q_permute, 1, 2, q_stream); // size (bs, num-q_heads, seq_len, head_dim)
-        permute(k, k_permute, 1, 2, k_stream); // size (bs, num-kv_heads, seq_len, head_dim)
-        permute(v, v_permute, 1, 2, v_stream);   
-        RoPE(q_permute, rope_theta, this->interleaved, -1, q_stream);
-        RoPE(k_permute, rope_theta, this->interleaved, -1, k_stream);
+        kernel_api::permute(q, q_permute, 1, 2, q_stream); // size (bs, num-q_heads, seq_len, head_dim)
+        kernel_api::permute(k, k_permute, 1, 2, k_stream); // size (bs, num-kv_heads, seq_len, head_dim)
+        kernel_api::permute(v, v_permute, 1, 2, v_stream);   
+        kernel_api::RoPE(q_permute, rope_theta, this->interleaved, -1, q_stream);
+        kernel_api::RoPE(k_permute, rope_theta, this->interleaved, -1, k_stream);
     }
     else {
         q.reshape({batch_size, num_q_heads, seq_len, head_dim});
@@ -346,13 +346,13 @@ custom::Tensor Attention::forward(custom::Tensor & input, std::shared_ptr<CacheL
         q_permute = std::move(q);
         k_permute = std::move(k);
         v_permute = std::move(v);
-        RoPE(q_permute, rope_theta, this->interleaved, cache_layer->seq_ind, q_stream);
-        RoPE(k_permute, rope_theta, this->interleaved, cache_layer->seq_ind, k_stream);
+        kernel_api::RoPE(q_permute, rope_theta, this->interleaved, cache_layer->seq_ind, q_stream);
+        kernel_api::RoPE(k_permute, rope_theta, this->interleaved, cache_layer->seq_ind, k_stream);
     }
     custom::Tensor q_permute_bf16 = custom::empty_like(q_permute, TensorDType::BF16, q_stream);
     custom::Tensor k_permute_bf16 = custom::empty_like(k_permute, TensorDType::BF16, k_stream);
-    cast(q_permute, q_permute_bf16, q_stream);
-    cast(k_permute, k_permute_bf16, k_stream);
+    kernel_api::cast(q_permute, q_permute_bf16, q_stream);
+    kernel_api::cast(k_permute, k_permute_bf16, k_stream);
     if (cache_layer != nullptr) {
         bool is_prefill = cache_layer->prefill_stage;
         if (is_prefill) {
@@ -377,7 +377,7 @@ custom::Tensor Attention::forward(custom::Tensor & input, std::shared_ptr<CacheL
     CUDA_CHECK(cudaStreamWaitEvent(q_stream, v_event));
     streams.returnStream(k_stream_ind);
     streams.returnStream(v_stream_ind);
-    cutlass_attention_bf16_fp32(q_permute_bf16, k_permute_bf16, v_permute, output_permute, lse , q_stream);
+    kernel_api::cutlass_attention_bf16_fp32(q_permute_bf16, k_permute_bf16, v_permute, output_permute, lse , q_stream);
     streams.returnStream(q_stream_ind);
     #ifdef DEBUG
     if (!output_permute.is_finite()) {
@@ -386,7 +386,7 @@ custom::Tensor Attention::forward(custom::Tensor & input, std::shared_ptr<CacheL
     #endif
     custom::Tensor output = custom::empty({batch_size, seq_len, num_q_heads, head_dim}, output_permute.dtype, output_permute.device);
     output.name = this->name + "_attention_output";
-    permute(output_permute, output, 1, 2, nullptr);
+    kernel_api::permute(output_permute, output, 1, 2, nullptr);
     // return output;
     // // output multiply
     output.reshape({batch_size, seq_len, num_q_heads * head_dim});
@@ -397,7 +397,7 @@ custom::Tensor Attention::forward(custom::Tensor & input, std::shared_ptr<CacheL
     #endif
     output = this->o_proj.forward(output, handle, workspace, workspace_size, nullptr, false);
     custom::Tensor residual_casted = custom::empty_like(residual.value(), output.dtype);
-    cast(residual.value(), residual_casted, deepcopy_stream); // so this is forced to sychronize
+    kernel_api::cast(residual.value(), residual_casted, deepcopy_stream); // so this is forced to sychronize
     output = output + residual_casted;
     std::optional<custom::Tensor> post_mlp_residual = std::make_optional(custom::deepcopy(output, deepcopy_stream));
     #ifdef DEBUG
@@ -423,7 +423,7 @@ custom::Tensor Embedding::forward(custom::Tensor &input, cudaStream_t stream) {
     size_t hidden_dim = this->weight.storage.shape[1];
     custom::Tensor output = custom::empty({input.shape[0], input.shape[1], this->weight.storage.shape[1]}, this->weight.storage.dtype, this->weight.storage.device, stream);
     output.name = this->name + "_embedding_output";
-    embed_tokens(input, output, this->weight.storage, stream);
+    kernel_api::embed_tokens(input, output, this->weight.storage, stream);
     return std::move(output);
 }
 

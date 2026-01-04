@@ -1,4 +1,5 @@
 #include <tiny_infer/utils/dtype.h>
+#include <tiny_infer/utils/error.hpp>
 
 size_t get_type_size(TensorDType type) {
 

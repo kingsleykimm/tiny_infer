@@ -86,13 +86,13 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
   extern __shared__ __align__(1024) char sMem[];
 
   // we want to ensure 1024, since it is automatically divisible by 512 and 256
-  constexpr uint32_t smem_d_size = align(bM * bN * sizeof(__nv_bfloat16), 1024);
+  constexpr uint32_t smem_d_size = ti_align(bM * bN * sizeof(__nv_bfloat16), 1024);
   constexpr uint32_t WGMMA_A_SIZE_PER_STAGE = WGMMA::M * bK * sizeof(__nv_fp8_e4m3);
   constexpr uint32_t A_SIZE_PER_STAGE = bM * bK * sizeof(__nv_fp8_e4m3); // already aligned to 128
   constexpr uint32_t B_SIZE_PER_STAGE = bN * bK * sizeof(__nv_fp8_e4m3);
-  constexpr uint32_t SFA_SIZE_PER_STAGE = align(bM * sizeof(float), 128); // align to 128
+  constexpr uint32_t SFA_SIZE_PER_STAGE = ti_align(bM * sizeof(float), 128); // align to 128
   constexpr uint32_t SFB_SIZE_PER_STAGE =
-      align((kIsUniformBScales ? 2 : 1) * sizeof(float), 16); // need to align for barrier next
+      ti_align((kIsUniformBScales ? 2 : 1) * sizeof(float), 16); // need to align for barrier next
   CUTE_STATIC_ASSERT(WGMMA_A_SIZE_PER_STAGE <= A_SIZE_PER_STAGE + B_SIZE_PER_STAGE,
                      "WGMMA A size in shared memory is too large");
 
@@ -134,6 +134,7 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
       // arrive count for consumers is set up so that each warp issues one
     }
   }
+  cutlass::arch::fence_barrier_init();
   kNumTMAMulticast > 1 ? cute::cluster_sync() : __syncthreads();
 
   // setting up TMA and Math Warpgroups
@@ -320,8 +321,8 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
 
             // advance smem_addr of a_desc, b_desc to the current stage index
             const auto &a_desc_base_lo =
-                a_desc_lo + read_index * bM * bK * sizeof(__nv_fp8_e4m3) / 16; // gmma_desc requires shift by 4
-            const auto &b_desc_base_lo = b_desc_lo + read_index * bN * bK * sizeof(__nv_fp8_e4m3) / 16;
+                a_desc_lo + ((read_index * bM * bK * sizeof(__nv_fp8_e4m3)) >> 4); // gmma_desc requires shift by 4
+            const auto &b_desc_base_lo = b_desc_lo + ((read_index * bN * bK * sizeof(__nv_fp8_e4m3)) >> 4);
 
             // read b scales into rMem, we assume the sSFB is row-major,
             // with no swizzling.
@@ -357,9 +358,9 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
               cute::warpgroup_arrive();
               for (int wgmma_k_idx = 0; wgmma_k_idx < bK / WGMMA::K; wgmma_k_idx++) {
                 // move the start_addr of the gmma_desc
-                desc_a.reg32_[0] = a_desc_base_lo + wgmma_k_idx + WGMMA::K * m_offset / 16;
-                desc_b.reg32_[0] = b_desc_base_lo + WGMMA::K * wgmma_k_idx / 16;
-                WGMMA::wgmma(desc_a, desc_b, accum, true);
+                desc_a.reg32_[0] = a_desc_base_lo + (wgmma_k_idx * WGMMA::K * m_offset >> 4);
+                desc_b.reg32_[0] = b_desc_base_lo + (WGMMA::K * wgmma_k_idx >> 4);
+                WGMMA::wgmma(desc_a, desc_b, accum, 1);
               }
               cute::warpgroup_commit_batch();
 #pragma unroll
@@ -429,17 +430,29 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
           for (auto i = 0; i < WGMMA::kNumAccum / 4; i++) { // this is also in units of / 8 columns
             uint8_t *smem_ptr = nullptr;
             if constexpr (kSwizzleDMode > 0) {
-              constexpr uint32_t kNumBankGroupBytes = 16; // 8 x sizeof(bf16)
+              // a bank group is 4 smem banks, 4 * 4 = 16 bytes
+              constexpr uint32_t kNumBankGroupBytes = 16;
               // construct a new atom size that slices number of N elements into 8 column chunks
+              // TMA_D_BLOCK_N / 8 is the number of 8-column chunks in a swizzle atom
               auto atom_offset = i / (TMA_D_BLOCK_N / 8);
               auto in_atom_offset = i % (TMA_D_BLOCK_N / 8);
 
-              // linearized index of bank groups, with lane_idx corresponding to a row of banks
+              /*
+              so each thread is responsible for the outputs of 16 STSM 8 x 16 blocks (for bf16).
+              swizzle atoms are also structured in 8 x swizzle_mode blocks.
+              so for a given 8 column chunk that the thread is resp for calculates, we need to place it  inside the
+              appopriate atom atom_offset describes the actual atom it belongs to in a row, and in_atom_offset describes
+              the 8-column chunk it belongs to in an atom
+
+              kNumBankGroupBytes can be seen as the 8 elem (for bf16) payload that is used, which also
+              conveniently equals
+              */
+
+              // row-major linearized calc - each lane takes num banks inside a swizzle atom?
               auto bank_group_index = in_atom_offset + lane_idx * (kSwizzleDMode / kNumBankGroupBytes);
               // deepGEMM says here to reshape the atom into another view + swizzle
-              // shape goes from (bM, kSwizzleDMode / kNumBankGroupBytes) - this is the original swizzle atom shape with
-              // a swizzle size divided by the 8-column bf16 chunks then goes to (bM * kSwizzleDMode /
-              // kNumBankGroupBytes / 8, 8) - this enforces the N = 8 rule for STSM loads
+              // original : (BLOCK_M, kSwizzleDMode / kNumBankGroupBytes)
+              // new: (BLOCK_M * (kSwizzleDMode / kNumBankGroupBytes) / 8, 8)
 
               // 128 B swizzling, then the column dimension is already 8
               constexpr bool kHasShortcut = (kSwizzleDMode / kNumBankGroupBytes) == 8;
@@ -459,6 +472,7 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
                   reinterpret_cast<uint8_t *>(sD + (m_offset + warpIdx * WGMMA_M_PER_WARP + lane_idx) * bN + i * 8);
             }
             // copy register values to swizzled smem tile
+            // only the addresses of the first 16 lanes are used
             custom_SM90_U32x2_STSM_N<__nv_bfloat162>{}.copy(
                 __float22bfloat162_rn({shifted_accum[i * 4 + 0], shifted_accum[i * 4 + 1]}),
                 __float22bfloat162_rn({shifted_accum[i * 4 + 2], shifted_accum[i * 4 + 3]}), smem_ptr);
