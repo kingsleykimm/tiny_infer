@@ -47,7 +47,7 @@ class SM90_Transpose_SF_Runtime : LaunchRuntime<SM90_Transpose_SF_Runtime> {
 };
 
 // when calling any of these methods, it is assumed sfa and sfb are row-major
-void sm90_transpose_sf(custom::Tensor& sf, custom::Tensor& transposed_sf, cudaStream_t& stream) {
+inline void sm90_transpose_sf(custom::Tensor& sf, custom::Tensor& transposed_sf, cudaStream_t& stream) {
     // determine num_threads ,block_mn, sf_k
     HOST_ASSERT(sf.ndim < 3, "scale factor ndim should be less than 2 for GEMMs");
     size_t mn = sf.size(0);
@@ -62,9 +62,9 @@ void sm90_transpose_sf(custom::Tensor& sf, custom::Tensor& transposed_sf, cudaSt
         stream, smem_size, 1
     };
     SM90_Transpose_SF_Runtime::Args args = {
-        num_threads,
+        static_cast<uint32_t>(num_threads),
         (uint32_t)block_mn ,
-        k,
+        static_cast<uint32_t>(k),
         sf.get_data<float>(),
         transposed_sf.get_data<float>(),
         mn,
@@ -74,5 +74,5 @@ void sm90_transpose_sf(custom::Tensor& sf, custom::Tensor& transposed_sf, cudaSt
     };
     const std::string& code = LaunchRuntime<SM90_Transpose_SF_Runtime>::generate(args);
     std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_transpose_sf", code);
-    LaunchRuntime<SM90_Transpose_SF_Runtime>::launch(runtime, args, stream);
+    LaunchRuntime<SM90_Transpose_SF_Runtime>::launch(runtime, args);
 }

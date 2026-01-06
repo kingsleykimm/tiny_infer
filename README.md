@@ -7,16 +7,19 @@ I started this project after learning how to write CUDA kernels - I wanted to ge
 
 
 To-Do today:
-- [ ] Finish up implementing the api side of the sm90_fp8_gemm
-- [ ] Understand the gemm and finishg writing the blog
-- [ ] Write fp8 tests, with test_util functions
+- [ ] Finish writing the jit setups for recurrent and chunked uw, bf16 gdn
+- [ ] Test the sf transpose, chunked uw, and recurrent bf16 gdn kernels (with jit)
+    - [ ] fix the persistent sm scheduler for recurrent bf16 (might not even be needed)
+- [ ] Begin writing the sequential state passing kernel
 
 ---
 
 ## 📝 Roadmap
 - [ ] Implement GDN forward pass
-    - [ ] Look at flash linear attention library, but probably can fuse the 1D Conv on QK with L2 Norm
     - [ ] Then need to implement Gated Delta Rule kernel
+    
+
+    - [ ] Look at flash linear attention library, but probably can fuse the 1D Conv on QK with L2 Norm
 - [ ] Implement MoE
     - [ ] Write the top-k softmax routing -> MLP.forward()
     - [ ] Include shared-expert formulation

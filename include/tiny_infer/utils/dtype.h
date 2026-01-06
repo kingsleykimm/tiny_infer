@@ -1,13 +1,10 @@
-#ifndef QWEN2C_DTYPE_H
-#define QWEN2C_DTYPE_H
-
+#pragma once
 // utilities for cuda / cpu dtypes
-
 
 #include "cuda_common.h"
 #include <cstddef>
 #include <string>
-#include <c10/core/ScalarType.h>
+
 enum class TensorDType : int {
     FP32,
     FP16,
@@ -19,10 +16,42 @@ enum class TensorDType : int {
     BOOL,
     FP8,
 };
-size_t get_type_size(TensorDType type);
-std::string type_to_string(TensorDType type);
-TensorDType from_torch_type(c10::ScalarType type);
-c10::ScalarType to_torch_type(TensorDType type);
+
+inline size_t get_type_size(TensorDType type) {
+    switch (type) {
+        case TensorDType::INT64:
+            return 8;
+        case TensorDType::FP32:
+        case TensorDType::INT32:
+            return 4;
+        case TensorDType::FP16:
+        case TensorDType::BF16:
+        case TensorDType::INT16:
+            return 2;
+        case TensorDType::INT8:
+        case TensorDType::FP8:
+        case TensorDType::BOOL:
+            return 1;
+    }
+    return 0;
+}
+
+inline std::string type_to_string(TensorDType type) {
+    switch (type) {
+        case TensorDType::INT64: return "INT64";
+        case TensorDType::FP32: return "FP32";
+        case TensorDType::INT32: return "INT32";
+        case TensorDType::FP16: return "FP16";
+        case TensorDType::BF16: return "BF16";
+        case TensorDType::INT16: return "INT16";
+        case TensorDType::INT8: return "INT8";
+        case TensorDType::BOOL: return "BOOL";
+        case TensorDType::FP8: return "FP8";
+    }
+    return "";
+}
+
+// Torch type conversion functions are in dtype_torch.h to avoid c10 dependency
 // Table of finfo attributes for FP32 and BF16
 // These are the same as torch.finfo(torch.float32) and torch.finfo(torch.bfloat16)
 struct DTypeFInfo {
@@ -114,7 +143,31 @@ inline bool tensordtype_match(TensorDType dtype) {
     }
 }
 
-void * dtype_cast_ptr(TensorDType dtype, void * data);
+inline void * dtype_cast_ptr(TensorDType dtype, void * data) {
+    switch (dtype) {
+        case TensorDType::FP32:
+            return reinterpret_cast<float *>(data);
+        case TensorDType::BF16:
+            return reinterpret_cast<__nv_bfloat16 *>(data);
+        case TensorDType::FP16:
+            return reinterpret_cast<__half *>(data);
+        case TensorDType::INT64:
+            return reinterpret_cast<int64_t *>(data);
+        case TensorDType::INT32:
+            return reinterpret_cast<int32_t *>(data);
+        case TensorDType::INT16:
+            return reinterpret_cast<int16_t *>(data);
+        case TensorDType::INT8:
+            return reinterpret_cast<int8_t *>(data);
+        case TensorDType::BOOL:
+            return reinterpret_cast<bool *>(data);
+        case TensorDType::FP8:
+            return reinterpret_cast<__nv_fp8_e4m3 *>(data);
+        default:
+            return reinterpret_cast<float *>(data);
+    }
+}
+
 inline cudaDataType_t tensorDType_to_cudaDType(
     TensorDType type
 ) {
@@ -203,4 +256,3 @@ inline typename tDType_t<T>::type from_tensordtype() {
     }
 
 }
-#endif  // QWEN2C_DTYPE_H

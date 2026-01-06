@@ -1,5 +1,8 @@
 #include "../jit/impls/sm90_fp8_gemm_1d2d.hpp"
+#include "../jit/impls/sm90_bf16_compute_u_w.hpp"
+#include "../jit/impls/sm90_bf16_gdn_recurrent.hpp"
 #include <tiny_infer/utils/tensor.h>
+#include <tiny_infer/jit/impls/sm90_bf16_compute_u_w.hpp>
 #include "utils/layout.hpp"
 
 // API functions to access underlying jit kernels. 
@@ -9,19 +12,20 @@
 // for non-MOE, batch dimensions can be absorbed into the M dimension anyways
 
 // activation is expected to come already concatenated, need to write a kernel for that
-void fp8_gemm(std::pair<custom::Tensor&, custom::Tensor&> act,
+inline void fp8_gemm(std::pair<custom::Tensor&, custom::Tensor&> act,
             std::pair<custom::Tensor&, custom::Tensor&> weight, 
             custom::Tensor& output,
             GemmType gemm_type,
             const std::string& compiled_dims, 
             int * grouped_layout,
-            cudaStream_t& stream1, cudaStream_t & stream2) {
+            cudaStream_t& stream1) {
 
         HOST_ASSERT(act.first.ndim < 3, "A tensor for FP8 GEMM must have less than three dims");
 
-        custom::Tensor sfa_mn_major = transform_sf_layout(act.second, stream1);
+        custom::Tensor sfa_mn_major = transform_sf_layout_mn(act.second, stream1);
         // weight is persistent
-        weight.second = transform_sf_layout(weight.second, stream2);
+        // if we want, we can transform it to MN
+        // weight.second = transform_sf_layout(weight.second, stream2);
         
         if (gemm_type == GemmType::Normal) {
             sm90_fp8_gemm_1d2d(act.first, weight.first, 
@@ -43,3 +47,38 @@ void fp8_gemm(std::pair<custom::Tensor&, custom::Tensor&> act,
                 gemm_type, compiled_dims, grouped_layout, stream1);
         }
 }
+
+
+inline void bf16_gdn_compute_u_w(
+    custom::Tensor& k, 
+    custom::Tensor& v, 
+    custom::Tensor& beta,
+    const std::string& compiled_dims, 
+    cudaStream_t& stream,
+    std::vector<int> cu_seqlens = {}) {
+
+        custom::Tensor u = custom::empty_like(v, TensorDType::BF16);
+        custom::Tensor w = custom::empty_like(k, TensorDType::BF16);
+        int major = device_prop.get_major_minor().first;
+        if (major == 9) {
+            sm90_bf16_compute_u_w(k, v, u, w, beta, compiled_dims, stream, cu_seqlens);
+        }
+    }
+
+inline void sm90_bf16_gdn_recurrent(
+    custom::Tensor& q,
+    custom::Tensor& k,
+    custom::Tensor& v,
+    custom::Tensor& state,     // [batch, num_v_heads, shape_k, shape_v] hidden state
+    custom::Tensor& out,       // [batch, num_v_heads, shape_v] output
+    custom::Tensor& beta,
+    const std::string& compiled_dims,
+    cudaStream_t stream,
+    std::vector<int> cu_seqlens,
+    bool is_initial_state,
+    bool is_qk_norm
+);
+    /*
+    q has shape (B, T, H_K, D)
+    k : (B, T, H_K, D)
+    */

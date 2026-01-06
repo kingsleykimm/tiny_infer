@@ -1,5 +1,4 @@
-#ifndef MODULE_BLOCKS_H
-#define MODULE_BLOCKS_H
+#pragma once
 
 #include "../utils/tensor.h"
 #include "kv_cache.h"
@@ -225,6 +224,3 @@ struct GatedDeltaNet : Block {
         size_t workspace_size, 
         StreamPool& streams);
 };
-
-
-#endif

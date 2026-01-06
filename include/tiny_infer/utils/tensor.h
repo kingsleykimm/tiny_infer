@@ -1,5 +1,4 @@
-#ifndef QWEN2C_TENSOR_H
-#define QWEN2C_TENSOR_H
+#pragma once
 
 #include "error.hpp"
 #include "dtype.h"
@@ -550,4 +549,3 @@ Tensor pad_sequence(std::vector<custom::Tensor*> sequences, bool batch_first, T 
         }
   };
 }
-  #endif // QWEN2C_TENSOR_H

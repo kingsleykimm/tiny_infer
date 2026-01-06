@@ -1,5 +1,4 @@
-#ifndef QWEN2C_DATALOADER_H
-#define QWEN2C_DATALOADER_H
+#pragma once
 
 #include "../utils/tensor.h"
 #include <random>
@@ -18,5 +17,3 @@ class DataLoader {
         custom::Tensor load_batch(int batch_size, bool move_to_device);
         
 };
-
-#endif  // QWEN2C_DATALOADER_H

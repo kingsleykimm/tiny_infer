@@ -26,25 +26,24 @@ inline LaunchConfigHandle create_launch_config(
     cudaStream_t stream
 ) {
     if (smem_size > 0) {
-        CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_size));
+        CUDA_CHECK(cuFuncSetAttribute(kernel, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem_size));
     }
     LaunchConfigHandle launch_handle;
+    std::memset(&launch_handle, 0, sizeof(launch_handle));
     launch_handle.blockDimX = blockDim.x;
     launch_handle.blockDimY = blockDim.y;
     launch_handle.blockDimZ = blockDim.z;
     launch_handle.gridDimX = gridDim.x;
     launch_handle.gridDimY = gridDim.y;
     launch_handle.gridDimZ = gridDim.z;
-    launch_handle.hStream= stream;
+    launch_handle.hStream= (CUstream)stream;
     launch_handle.sharedMemBytes = smem_size;
+    static CUlaunchAttribute attr;
     if (num_multicast > 1) {
+        attr.id = CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION;
+        attr.value.clusterDim = {num_multicast, 1, 1};
+        launch_handle.attrs = &attr;
         launch_handle.numAttrs = 1;
-        CUlaunchAttribute attr[1];
-        attr[0].id = CU_LAUNCH_ATTRIBUTE_PREFERRED_CLUSTER_DIMENSION;
-        auto clusterValue = CUlaunchAttributeValue();
-        clusterValue.clusterDim = {num_multicast, 1, 1};
-        attr[0].value = clusterValue;
-        launch_handle.attrs = attr;
     }   
     return launch_handle;
 }

@@ -1,4 +1,1 @@
-#ifndef QWEN2C_OPTIMIZER_CUH
-#define QWEN2C_OPTIMIZER_CUH
-
-#endif  // QWEN2C_OPTIMIZER_CUH
+#pragma once

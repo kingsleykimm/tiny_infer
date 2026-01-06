@@ -1,8 +1,6 @@
 #pragma once
-#include <cuda.h>
-#include <cuda_runtime.h>
+#include <cuda_runtime.h>  // includes cuda_runtime_api.h
 #include "error.hpp"
-#include <cuda_runtime_api.h>
 #include <memory>
 #include "cublas_common.h"
 
@@ -65,5 +63,5 @@ struct CublasHolder {
     }
 };
 
-static auto device_prop = DeviceProps();
-static auto cublas_holder = CublasHolder();
+static DeviceProps device_prop;
+static CublasHolder cublas_holder;

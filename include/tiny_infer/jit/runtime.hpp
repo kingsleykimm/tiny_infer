@@ -2,6 +2,7 @@
 #include <tiny_infer/jit/utils/culib.hpp>
 #include <tiny_infer/jit/utils/files.hpp>
 #include <cuda.h>
+#include <fmt/format.h>
 #include <string>
 #include <memory>
 #include <regex>
@@ -22,7 +23,7 @@ class KernelRuntime {
         const fs::path cuobjdump_path = cuda_home / "bin" / "cuobjdump";
         // need to extract the symbol name of the function that is the kernel entrypoint, and extract that        
         const std::vector<std::string> filters = {"vprintf", "__instantiate_kernel", "__internal", "__assertfail"};
-        auto command = fmt::format("{} -symbols {}", cuobjdump_path.string(), cubin_path.string());
+        auto command = fmt::format("{} -symbols {}", cuobjdump_path.string().c_str(), cubin_path.string().c_str());
         const auto& [exit_code, symbols] = run_command(command);
         if (exit_code != 0) {
             printf("Error in cuobjdump for file %s", cubin_path.string().c_str());
@@ -35,14 +36,16 @@ class KernelRuntime {
         // STT_FUNC = function
         // STO_ENTRY = __global__ function entrypoint
         for (std::string line; std::getline(stream, line);) {
-            if (line.find("STT_FUNC") == 0 && line.find("STO_ENTRY") != std::string::npos &&
+            if (line.find("STT_FUNC") != std::string::npos && line.find("STO_ENTRY") != std::string::npos &&
             std::none_of(filters.begin(), filters.end(), [&](const auto& name) {
                 // condition to check that none of the filters are inside the symbol name
                 return line.find(name) != std::string::npos;
             })) {
                 // find the symbol name (last column of space-delimited table)
                 auto pos = line.rfind(" ");
-                symbol_names.push_back(line.substr(pos + 1));
+                if (pos != std::string::npos) {
+                    symbol_names.push_back(line.substr(pos + 1));
+                }
             }
         }
         HOST_ASSERT(symbol_names.size() > 0, "Symbol names were not found in cuobjdump");
@@ -76,8 +79,7 @@ class LaunchRuntime {
         template<typename Args>
         static void launch(
             std::shared_ptr<KernelRuntime>& kernel_runtime,
-            const Args& args,
-            cudaStream_t stream
+            const Args& args
         ) {
             // construct launch_config here
             // construct the launch config here

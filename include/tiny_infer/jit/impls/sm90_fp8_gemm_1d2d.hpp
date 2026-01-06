@@ -80,7 +80,7 @@ custom::Tensor& D, GemmType& gemm_type, const std::string& compiled_dims, cudaSt
     uint32_t N = B.size(0);
     uint32_t K = B.size(-1);
 
-    GemmConfig gemm_config = search_configs<SM90Arch>(
+    GemmConfig gemm_config = search_configs(
         gemm_type, 
         M, N, K, 
         1,
@@ -100,10 +100,9 @@ custom::Tensor& D, GemmType& gemm_type, const std::string& compiled_dims, cudaSt
     CUtensorMap d_tensor_map = make_tma_d_desc(D, D.major, 1, gemm_config.block_m, gemm_config.block_n,
          non_contig_D_stride, gemm_config.smem_config.swizzle_cd_mode);    
     CUtensorMap sfa_tensor_map = make_tma_sf_desc(sfa, sfa.major, 1, gemm_config.block_m, gemm_config.block_k);
-    uint32_t num_blocks = ti_ceil_div(M, gemm_config.block_m) * ti_ceil_div(N, gemm_config.block_n);
     LaunchConfig launch_config = {
         dim3(gemm_config.num_math_threads + gemm_config.num_tma_threads, 1, 1),
-        dim3(num_blocks),
+        dim3(gemm_config.num_sms),
         stream,
         gemm_config.smem_config.smem_size,
         gemm_config.num_tma_multicast
@@ -122,7 +121,7 @@ custom::Tensor& D, GemmType& gemm_type, const std::string& compiled_dims, cudaSt
     // set up launch config shape
     const std::string& code = LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::generate(args);
     std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_fp8_gemm_1d2d_normal", code);
-    LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::launch(runtime, args, stream);
+    LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::launch(runtime, args);
 }
 
 // for moe implementations, it is more efficient to use a permute operation to group ALL the tokens across ALL sequences under groups
@@ -135,7 +134,7 @@ inline void sm90_fp8_grouped_gemm_1d2d_contiguous(custom::Tensor& A, custom::Ten
 
     uint32_t num_groups = B.size(0);
 
-    GemmConfig gemm_config = search_configs<SM90Arch>(
+    GemmConfig gemm_config = search_configs(
         gemm_type, 
         M, N, K, 
         num_groups,
@@ -177,7 +176,7 @@ inline void sm90_fp8_grouped_gemm_1d2d_contiguous(custom::Tensor& A, custom::Ten
     // set up launch config shape
     const std::string& code = LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::generate(args);
     std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_fp8_grouped_gemm_1d2d_contiguous", code);
-    LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::launch(runtime, args, stream);
+    LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::launch(runtime, args);
 }
 inline void sm90_fp8_grouped_gemm_1d2d_masked(custom::Tensor& A, custom::Tensor& B, custom::Tensor& sfa, custom::Tensor& sfb,
     custom::Tensor& D, GemmType& gemm_type, std::string compiled_dims, int * grouped_layout, cudaStream_t& stream) {
@@ -188,7 +187,7 @@ inline void sm90_fp8_grouped_gemm_1d2d_masked(custom::Tensor& A, custom::Tensor&
     
         uint32_t num_groups = B.size(0);
     
-        GemmConfig gemm_config = search_configs<SM90Arch>(
+        GemmConfig gemm_config = search_configs(
             gemm_type, 
             M, N, K, 
             num_groups,
@@ -230,6 +229,6 @@ inline void sm90_fp8_grouped_gemm_1d2d_masked(custom::Tensor& A, custom::Tensor&
         // set up launch config shape
         const std::string& code = LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::generate(args);    
         std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_fp8_grouped_gemm_1d2d_masked", code);
-        LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::launch(runtime, args, stream);
+        LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::launch(runtime, args);
 }
 

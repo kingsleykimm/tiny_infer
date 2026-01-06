@@ -220,6 +220,83 @@ template <int N, Major kMajorA = Major::K, Major kMajorB = Major::K> struct BF16
   using type = decltype(select_type());
 };
 
+template <int N, Major kMajorB = Major::K> struct BF16MMASelectorRS {
+
+  static constexpr auto select_mma() {
+    using namespace cute::SM90::GMMA;
+    constexpr auto kGMMAMajorA = cute::SM90::GMMA::Major::K; // RS atoms require A to be K-major
+    constexpr auto kGMMAMajorB = to_sm90_major<kMajorB>();
+    if constexpr (N == 8)
+      return MMA_64x8x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 16)
+      return MMA_64x16x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 24)
+      return MMA_64x24x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 32)
+      return MMA_64x32x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 40)
+      return MMA_64x40x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 48)
+      return MMA_64x48x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 56)
+      return MMA_64x56x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 64)
+      return MMA_64x64x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 72)
+      return MMA_64x72x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 80)
+      return MMA_64x80x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 88)
+      return MMA_64x88x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 96)
+      return MMA_64x96x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 104)
+      return MMA_64x104x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 112)
+      return MMA_64x112x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 120)
+      return MMA_64x120x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 128)
+      return MMA_64x128x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 136)
+      return MMA_64x136x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 144)
+      return MMA_64x144x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 152)
+      return MMA_64x152x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 160)
+      return MMA_64x160x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 168)
+      return MMA_64x168x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 176)
+      return MMA_64x176x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 184)
+      return MMA_64x184x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 192)
+      return MMA_64x192x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 200)
+      return MMA_64x200x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 208)
+      return MMA_64x208x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 216)
+      return MMA_64x216x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 224)
+      return MMA_64x224x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 232)
+      return MMA_64x232x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 240)
+      return MMA_64x240x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 248)
+      return MMA_64x248x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+    if constexpr (N == 256)
+      return MMA_64x256x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
+  }
+
+  static constexpr auto select_type() { return BF16MMA<N, decltype(select_mma())>(); }
+
+  using type = decltype(select_type());
+};
+
 template <class ClusterShape>
 CUTLASS_DEVICE bool is_same_row_or_col(int dst_block_id, dim3 block_id, ClusterShape cluster_shape) {
   return (((dst_block_id % cute::size<0>(cluster_shape)) == block_id.x) ||
@@ -343,6 +420,19 @@ CUTE_DEVICE void st_shared(const float *ptr, float val) {
   asm volatile("st.shared.f32 [%0], %1;" ::"l"(__cvta_generic_to_shared(ptr)), "f"(val));
 }
 
+CUTE_DEVICE void st_shared(const uint *ptr, uint val) {
+  asm volatile("st.shared.u32 [%0], %1;" ::"l"(__cvta_generic_to_shared(ptr)), "r"(val));
+}
+
+CUTE_DEVICE void st_shared(const uint2 *ptr, uint2 val) {
+  asm volatile("st.shared.v2.u32 [%0], {%1, %2};" ::"l"(__cvta_generic_to_shared(ptr)), "r"(val.x), "r"(val.y));
+}
+
+CUTE_DEVICE void st_shared(const uint4 *ptr, uint4 val) {
+  asm volatile("st.shared.v4.u32 [%0], {%1, %2, %3, %4};" ::"l"(__cvta_generic_to_shared(ptr)), "r"(val.x), "r"(val.y),
+               "r"(val.z), "r"(val.w));
+}
+
 CUTE_DEVICE float ld_shared(const float *ptr) {
   float ret;
   asm volatile("ld.shared.f32 %0, [%1];" : "=f"(ret) : "l"(__cvta_generic_to_shared(ptr)));
@@ -357,15 +447,22 @@ CUTE_DEVICE float2 ld_shared(const float2 *ptr) {
 
 CUTE_DEVICE float4 ld_shared(const float4 *ptr) {
   float ret1, ret2, ret3, ret4;
-  asm volatile("ld.shared.v2.f32 {%0, %1, %2, %3}, [%4];"
+  asm volatile("ld.shared.v4.f32 {%0, %1, %2, %3}, [%4];"
                : "=f"(ret1), "=f"(ret2), "=f"(ret3), "=f"(ret4)
                : "l"(__cvta_generic_to_shared(ptr)));
   return make_float4(ret1, ret2, ret3, ret4);
 }
 
+CUTE_DEVICE __nv_bfloat162 ld_sharedbf16x2(const __nv_bfloat16 *ptr) {
+  uint32_t ret;
+  asm volatile("ld.shared.u32 %0, [%1];" : "=r"(ret) : "l"(__cvta_generic_to_shared(ptr)));
+  return *reinterpret_cast<__nv_bfloat162 *>(&ret);
+}
+
 CUTE_DEVICE uint32_t ld_shared(const uint32_t *ptr) {
   uint32_t ret;
   asm volatile("ld.shared.u32 %0, [%1];" : "=r"(ret) : "l"(__cvta_generic_to_shared(ptr)));
+  return ret;
 }
 
 CUTE_DEVICE uint2 ld_shared(const uint2 *ptr) {

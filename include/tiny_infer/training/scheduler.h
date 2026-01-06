@@ -1,4 +1,1 @@
-#ifndef QWEN2C_SCHEDULER_H
-#define QWEN2C_SCHEDULER_H
-
-#endif  // QWEN2C_SCHEDULER_H
+#pragma once

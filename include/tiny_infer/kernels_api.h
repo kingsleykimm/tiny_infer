@@ -82,4 +82,6 @@ void cutlass_attention_bf16_fp32(custom::Tensor &Query, custom::Tensor &Key, cus
 // ============================================================================
 void permute(custom::Tensor &inp, custom::Tensor &out, int dim1, int dim2, cudaStream_t stream);
 
+
+
 } // namespace kernel_api

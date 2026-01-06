@@ -130,8 +130,10 @@ inline bool check_tensor_close(torch::Tensor& tensor1, custom::Tensor& tensor2, 
 }
 
 inline custom::Tensor from_torch_tensor(const torch::Tensor &tensor) {
-    std::vector<size_t> shape_ref_vec(tensor.sizes().vec().begin(), tensor.sizes().vec().begin() + tensor.ndimension());
-    std::vector<size_t> strides_vec(tensor.strides().vec().begin(), tensor.strides().vec().begin() + tensor.ndimension());
+    auto sizes = tensor.sizes();
+    std::vector<size_t> shape_ref_vec(sizes.begin(), sizes.end());
+    auto strides = tensor.strides();
+    std::vector<size_t> strides_ref_vec(strides.begin(), strides.end());
 
     TensorDType dtype;
 
@@ -158,8 +160,11 @@ inline custom::Tensor from_torch_tensor(const torch::Tensor &tensor) {
             break;
     }
 
-
     custom::Tensor custom_tensor(shape_ref_vec, static_cast<int>(shape_ref_vec.size()), reinterpret_cast<std::byte *>(tensor.data_ptr()), false, device, device, dtype);
+
+    for (int i = 0; i < custom_tensor.ndim; i++){ 
+        custom_tensor.strides[i] = strides_ref_vec[i];
+    }
     return std::move(custom_tensor);
 }
 

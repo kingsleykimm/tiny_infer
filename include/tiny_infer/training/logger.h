@@ -1,4 +1,1 @@
-#ifndef QWEN2C_LOGGER_H
-#define QWEN2C_LOGGER_H
-
-#endif  // QWEN2C_LOGGER_H
+#pragma once

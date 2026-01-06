@@ -35,8 +35,9 @@ class Compiler {
             fs::path library_root_path,
             fs::path cuda_home 
         ) {
-            library_root_path = library_root_path;
-            cuda_home = cuda_home;
+            Compiler::library_root_path = library_root_path;
+            Compiler::cuda_home = cuda_home;
+            KernelRuntime::cuda_home = cuda_home;
             library_include_path = library_root_path / "include";
             library_version = get_library_version();
         }
@@ -144,8 +145,8 @@ class NVCC_Compiler : public Compiler {
         const auto arch = device_prop.get_major_minor();
 
         // append to base compiler flags
-        flags = fmt::format("{} -I{} -arch={} --fPIC"
-                                "--compiler-options=-fPIC,-O3,-fconcepts,-Wno-abi"
+        flags = fmt::format("{} -I{} -arch={} --fPIC "
+                                "--compiler-options=-fPIC,-O3,-fconcepts,-Wno-abi "
                                 "-cubin -O3 --expt-related-constexpr --expt-extended-lambda", 
                                 flags, library_include_path.c_str(), device_prop.get_arch(true));
     };

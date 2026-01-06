@@ -1,0 +1,263 @@
+
+/*
+
+some quick notes - remember that threads must be at least warpgroup-sized for tma loads and stores
+
+remember that the minimum tma payload size is 128 bytes - this should be accounted for when loading any of the QKV
+1d vectors which are small and may not fit that requirement - this also plays in tandem with the shared memory size
+*/
+
+#pragma once
+#include "tiny_infer/jit/utils/sm90_arch.hpp"
+#include <fmt/format.h>
+#include <cute/tensor.hpp>
+#include <tiny_infer/utils/device.hpp>
+#include <tiny_infer/jit/runtime.hpp>
+#include <tiny_infer/jit/compiler.hpp>
+#include <tiny_infer/jit/utils/common.hpp>
+#include <tiny_infer/utils/tensor.h>
+#include <tiny_infer/jit/utils/heuristics.hpp>
+#include <tiny_infer/jit/utils/culib.hpp>
+
+
+class SM90_BF16_GDN_Chunked_Runtime : LaunchRuntime<SM90_BF16_GDN_Chunked_Runtime> {
+
+    public:
+        struct Args {
+            uint32_t shape_k, shape_v, batch_size;
+            uint32_t chunk_size;
+            uint32_t num_k_heads, num_v_heads;
+            uint32_t block_k;
+            uint32_t num_sms;
+            uint32_t num_math_threads, num_tma_threads;
+            uint32_t swizzle_k_mode, swizzle_v_mode, swizzle_a_mode;
+            uint32_t seq_len;
+
+            bool is_var_len;
+
+            CUtensorMap k_tensor_map;
+            CUtensorMap v_tensor_map;
+            CUtensorMap u_tensor_map;
+            CUtensorMap w_tensor_map;
+
+            uint32_t shape_T;
+
+            int chunk_indices_length;
+            int * chunk_indices;
+            int * cu_seqlens;
+
+            __nv_bfloat16 * beta;
+            std::string compiled_dims;
+            LaunchConfig launch_config;
+        };
+
+        static std::string generate_impl(const Args& args) {
+            const std::string code = fmt::format(R"(
+#include <tiny_infer/kernels/sm90_bf16_gdn_chunked.cuh>
+
+static void __instantiate_kernel() {{
+    auto kernel_ptr = reinterpret_cast<void *>(&sm90_bf16_compute_u_w<
+        {}, {}, {}, {},
+        {}, {}, {},
+        {}, {}, {},
+        {}, {}, {},
+        {}, {}
+    >);
+}}
+            )",
+            get_compiled_dim(args.compiled_dims, 'k', args.shape_k),
+            get_compiled_dim(args.compiled_dims, 'v', args.shape_v),
+            get_compiled_dim(args.compiled_dims, 'b', args.batch_size),
+            args.chunk_size,
+            args.num_v_heads, args.num_k_heads, args.block_k,
+            args.num_sms, args.num_tma_threads, args.num_math_threads,
+            args.swizzle_k_mode, args.swizzle_v_mode, args.swizzle_a_mode,
+            get_compiled_dim(args.compiled_dims, 't', args.seq_len),
+            args.is_var_len
+            );
+            return code;
+        }
+
+        static void launch_impl(KernelHandle& kernel, const LaunchConfigHandle& launch_config, const Args& args) {
+            CUDA_CHECK(launch_kernel(kernel, launch_config,
+                args.k_tensor_map, args.v_tensor_map, args.u_tensor_map, args.w_tensor_map,
+                args.batch_size, args.shape_T,
+                args.chunk_indices_length, args.chunk_indices, args.cu_seqlens, args.beta));
+        }
+};
+
+inline void sm90_bf16_compute_u_w(
+    custom::Tensor& k,
+    custom::Tensor& v,
+    custom::Tensor& u,
+    custom::Tensor& w,
+    custom::Tensor& beta,
+    const std::string& compiled_dims,
+    cudaStream_t stream,
+    std::vector<int> cu_seqlens,
+    const uint32_t chunk_size = 64
+) {
+    bool is_var_len = cu_seqlens.size() > 0;
+
+    if (is_var_len) {
+        // Variable length sequences: tensors are (total_seq_len, num_heads, head_dim)
+        HOST_ASSERT(k.ndim == 3 && v.ndim == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
+
+        const uint32_t batch_size = static_cast<uint32_t>(cu_seqlens.size() - 1);
+        const uint32_t total_seq_len = static_cast<uint32_t>(k.size(0));
+        const uint32_t num_k_heads = static_cast<uint32_t>(k.size(1));
+        const uint32_t num_v_heads = static_cast<uint32_t>(v.size(1));
+        const uint32_t k_head_dim = static_cast<uint32_t>(k.size(2));
+        const uint32_t v_head_dim = static_cast<uint32_t>(v.size(2));
+
+        // Prepare chunk indices for varlen scheduling
+        std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens, chunk_size);
+
+        // Get kernel configuration from heuristics
+        GDNConfig gdn_config = get_uw_config(k_head_dim, v_head_dim, total_seq_len, num_v_heads, chunk_size);
+
+        // Create TMA descriptors for all tensors
+        // K tensor: (total_seq_len, num_k_heads, k_head_dim)
+        CUtensorMap k_tensor_map = make_tma_3d_desc(k, k_head_dim, num_k_heads, total_seq_len,
+            k.stride(1), k.stride(0), gdn_config.block_k, chunk_size, 1, gdn_config.swizzle_k_mode);
+        // V tensor: (total_seq_len, num_v_heads, v_head_dim)
+        CUtensorMap v_tensor_map = make_tma_3d_desc(v, v_head_dim, num_v_heads, total_seq_len,
+            v.stride(1), v.stride(0), gdn_config.block_v, chunk_size, 1, gdn_config.swizzle_v_mode);
+        // U tensor: same layout as V (output)
+        CUtensorMap u_tensor_map = make_tma_3d_desc(u, v_head_dim, num_v_heads, total_seq_len,
+            u.stride(1), u.stride(0), gdn_config.block_v, chunk_size, 1, gdn_config.swizzle_v_mode);
+        // W tensor: same layout as K (output)
+        CUtensorMap w_tensor_map = make_tma_3d_desc(w, k_head_dim, num_k_heads, total_seq_len,
+            w.stride(1), w.stride(0), gdn_config.block_k, chunk_size, 1, gdn_config.swizzle_k_mode);
+
+        // Set up launch configuration - persistent scheduler uses num_sms as grid size
+        LaunchConfig launch_config = {
+            dim3(gdn_config.num_math_threads + gdn_config.num_tma_threads, 1, 1),
+            dim3(gdn_config.num_sms, 1, 1),
+            stream,
+            static_cast<int>(gdn_config.smem_size),
+            1  // num_multicast
+        };
+
+        // Copy chunk indices to device
+        int* d_chunk_indices = nullptr;
+        int* d_cu_seqlens = nullptr;
+        CUDA_CHECK(cudaMallocAsync(&d_chunk_indices, chunk_indices.size() * sizeof(int), stream));
+        CUDA_CHECK(cudaMallocAsync(&d_cu_seqlens, cu_seqlens.size() * sizeof(int), stream));
+        CUDA_CHECK(cudaMemcpyAsync(d_chunk_indices, chunk_indices.data(),
+            chunk_indices.size() * sizeof(int), cudaMemcpyHostToDevice, stream));
+        CUDA_CHECK(cudaMemcpyAsync(d_cu_seqlens, cu_seqlens.data(),
+            cu_seqlens.size() * sizeof(int), cudaMemcpyHostToDevice, stream));
+
+        // Build Args struct
+        SM90_BF16_GDN_Chunked_Runtime::Args args;
+        args.shape_k = k_head_dim;
+        args.shape_v = v_head_dim;
+        args.batch_size = batch_size;
+        args.chunk_size = chunk_size;
+        args.num_k_heads = num_k_heads;
+        args.num_v_heads = num_v_heads;
+        args.block_k = gdn_config.block_k;
+        args.num_sms = gdn_config.num_sms;
+        args.num_math_threads = gdn_config.num_math_threads;
+        args.num_tma_threads = gdn_config.num_tma_threads;
+        args.swizzle_k_mode = gdn_config.swizzle_k_mode;
+        args.swizzle_v_mode = gdn_config.swizzle_v_mode;
+        args.swizzle_a_mode = gdn_config.swizzle_a_mode;
+        args.seq_len = 0;  // varlen doesn't use fixed seq_len
+        args.is_var_len = true;
+        args.k_tensor_map = k_tensor_map;
+        args.v_tensor_map = v_tensor_map;
+        args.u_tensor_map = u_tensor_map;
+        args.w_tensor_map = w_tensor_map;
+        args.shape_T = total_seq_len;
+        args.chunk_indices_length = static_cast<int>(chunk_indices.size());
+        args.chunk_indices = d_chunk_indices;
+        args.cu_seqlens = d_cu_seqlens;
+        args.beta = beta.get_data<__nv_bfloat16>();
+        args.compiled_dims = compiled_dims;
+        args.launch_config = launch_config;
+
+        // Generate, build, and launch kernel
+        const std::string code = LaunchRuntime<SM90_BF16_GDN_Chunked_Runtime>::generate(args);
+        std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_bf16_compute_u_w_varlen", code);
+        LaunchRuntime<SM90_BF16_GDN_Chunked_Runtime>::launch(runtime, args);
+
+        // Free device memory after kernel completes
+        CUDA_CHECK(cudaFreeAsync(d_chunk_indices, stream));
+        CUDA_CHECK(cudaFreeAsync(d_cu_seqlens, stream));
+    }
+    else {
+        // Fixed length sequences: tensors are (batch_size, seq_len, num_heads, head_dim)
+        HOST_ASSERT(k.ndim == 4 && v.ndim == 4, "Fixed length expects 4D tensors (batch, seq, heads, dim)");
+
+        const uint32_t batch_size = static_cast<uint32_t>(k.size(0));
+        const uint32_t seq_len = static_cast<uint32_t>(k.size(1));
+        const uint32_t num_k_heads = static_cast<uint32_t>(k.size(2));
+        const uint32_t num_v_heads = static_cast<uint32_t>(v.size(2));
+        const uint32_t k_head_dim = static_cast<uint32_t>(k.size(3));
+        const uint32_t v_head_dim = static_cast<uint32_t>(v.size(3));
+
+        const uint32_t total_seq_len = batch_size * seq_len;
+
+        // Get kernel configuration from heuristics
+        GDNConfig gdn_config = get_uw_config(k_head_dim, v_head_dim, total_seq_len, num_v_heads, chunk_size);
+
+        // Create TMA descriptors - reshape 4D to 3D view for TMA
+        // K tensor: viewed as (batch*seq, num_k_heads, k_head_dim)
+        CUtensorMap k_tensor_map = make_tma_3d_desc(k, k_head_dim, num_k_heads, total_seq_len,
+            k.stride(2), k.stride(1), gdn_config.block_k, chunk_size, 1, gdn_config.swizzle_k_mode);
+        // V tensor: viewed as (batch*seq, num_v_heads, v_head_dim)
+        CUtensorMap v_tensor_map = make_tma_3d_desc(v, v_head_dim, num_v_heads, total_seq_len,
+            v.stride(2), v.stride(1), gdn_config.block_v, chunk_size, 1, gdn_config.swizzle_v_mode);
+        // U tensor: same layout as V (output)
+        CUtensorMap u_tensor_map = make_tma_3d_desc(u, v_head_dim, num_v_heads, total_seq_len,
+            u.stride(2), u.stride(1), gdn_config.block_v, chunk_size, 1, gdn_config.swizzle_v_mode);
+        // W tensor: same layout as K (output)
+        CUtensorMap w_tensor_map = make_tma_3d_desc(w, k_head_dim, num_k_heads, total_seq_len,
+            w.stride(2), w.stride(1), gdn_config.block_k, chunk_size, 1, gdn_config.swizzle_k_mode);
+
+        // Set up launch configuration - persistent scheduler uses num_sms as grid size
+        LaunchConfig launch_config = {
+            dim3(gdn_config.num_math_threads + gdn_config.num_tma_threads, 1, 1),
+            dim3(gdn_config.num_sms, 1, 1),
+            stream,
+            static_cast<int>(gdn_config.smem_size),
+            1  // num_multicast
+        };
+
+        // Build Args struct
+        SM90_BF16_GDN_Chunked_Runtime::Args args;
+        args.shape_k = k_head_dim;
+        args.shape_v = v_head_dim;
+        args.batch_size = batch_size;
+        args.chunk_size = chunk_size;
+        args.num_k_heads = num_k_heads;
+        args.num_v_heads = num_v_heads;
+        args.block_k = gdn_config.block_k;
+        args.num_sms = gdn_config.num_sms;
+        args.num_math_threads = gdn_config.num_math_threads;
+        args.num_tma_threads = gdn_config.num_tma_threads;
+        args.swizzle_k_mode = gdn_config.swizzle_k_mode;
+        args.swizzle_v_mode = gdn_config.swizzle_v_mode;
+        args.swizzle_a_mode = gdn_config.swizzle_a_mode;
+        args.seq_len = seq_len;
+        args.is_var_len = false;
+        args.k_tensor_map = k_tensor_map;
+        args.v_tensor_map = v_tensor_map;
+        args.u_tensor_map = u_tensor_map;
+        args.w_tensor_map = w_tensor_map;
+        args.shape_T = seq_len;
+        args.chunk_indices_length = 0;
+        args.chunk_indices = nullptr;
+        args.cu_seqlens = nullptr;
+        args.beta = beta.get_data<__nv_bfloat16>();
+        args.compiled_dims = compiled_dims;
+        args.launch_config = launch_config;
+
+        // Generate, build, and launch kernel
+        const std::string code = LaunchRuntime<SM90_BF16_GDN_Chunked_Runtime>::generate(args);
+        std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_bf16_compute_u_w_padded", code);
+        LaunchRuntime<SM90_BF16_GDN_Chunked_Runtime>::launch(runtime, args);
+    }
+}

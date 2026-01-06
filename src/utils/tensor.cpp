@@ -1,5 +1,7 @@
 #include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/kernels_api.h>
+#include <tiny_infer/utils/dtype.h>
+#include <tiny_infer/utils/dtype_torch.h>
 namespace custom {
 Tensor custom::Tensor::to(int device) {
     if (device == this->device) {

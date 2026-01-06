@@ -18,6 +18,7 @@ struct SM90Arch {
   static constexpr uint32_t kWarpSize = 32;
   static constexpr uint32_t kMaxThreadsPerBlock = 1024;
   static constexpr uint32_t kMaxRegistersPerThread = 255;
+  static constexpr uint32_t kMaxThreadsPerSM = 2048;
 
   static std::vector<int> get_block_m_candidates(uint32_t& m, Major major) {
 

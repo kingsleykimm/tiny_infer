@@ -392,10 +392,17 @@ foreach(TEST_SOURCE ${TEST_SOURCES})
     
     # Add executable with CUDA support
     add_executable(${TEST_NAME} ${TEST_SOURCE})
-    if(TEST_SOURCE MATCHES "\\.cu$")
-    set_target_properties(${TEST_NAME} PROPERTIES
-    CUDA_SEPARABLE_COMPILATION ON
-    CUDA_RESOLVE_DEVICE_SYMBOLS ON)
+
+    # Force CUDA compilation for test_cpp/*.cpp files since they include CUDA headers
+    if(TEST_SOURCE MATCHES "test_cpp/.*\\.cpp$")
+        set_source_files_properties(${TEST_SOURCE} PROPERTIES LANGUAGE CUDA)
+        set_target_properties(${TEST_NAME} PROPERTIES
+            CUDA_SEPARABLE_COMPILATION ON
+            CUDA_RESOLVE_DEVICE_SYMBOLS ON)
+    elseif(TEST_SOURCE MATCHES "\\.cu$")
+        set_target_properties(${TEST_NAME} PROPERTIES
+            CUDA_SEPARABLE_COMPILATION ON
+            CUDA_RESOLVE_DEVICE_SYMBOLS ON)
     endif()
 
     # Add include directories for test utilities

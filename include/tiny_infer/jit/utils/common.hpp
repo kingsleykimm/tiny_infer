@@ -33,10 +33,18 @@ struct GemmConfig {
 struct GDNConfig {
   GDNType gdn_type;
   uint32_t block_v;
+  uint32_t block_k;
   uint32_t swizzle_state_mode;
   uint32_t num_tma_threads;
   uint32_t num_math_threads;
   uint32_t num_blocks;
+  // for UW compute kernel
+  uint32_t swizzle_k_mode;
+  uint32_t swizzle_v_mode;
+  uint32_t swizzle_a_mode;
+  uint32_t smem_size;
+  uint32_t num_sms;
+  uint32_t num_tma_multicast;
 };
 
 struct LaunchConfig {
@@ -257,3 +265,26 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
                                 num_groups, // always multiply by num_groups on the outer dim
                             global_mn, block_mn, 1, 0);
   }
+
+// prepare chunk indices for chunked varlen kernels
+inline std::vector<int> prepare_chunk_indices(
+    std::vector<int> cu_seqlens,
+    int chunk_size = 64
+) {
+    // find diffs first
+    std::vector<int> chunks(cu_seqlens.size() - 1);
+    for (int i = 1; i < cu_seqlens.size(); i++) {
+        int length = cu_seqlens[i] - cu_seqlens[i-1];
+        chunks[i] = ti_ceil_div(length, chunk_size);
+    }
+    std::vector<int> chunk_indices;
+
+    for (int i = 0; i < chunks.size(); i++) {
+        int num_chunks = chunks[i];
+        for (int j = 0; j < num_chunks; j++) {
+            chunk_indices.push_back(i); // batch_index
+            chunk_indices.push_back(j); // chunk_index
+        }
+    }
+    return chunk_indices;
+}

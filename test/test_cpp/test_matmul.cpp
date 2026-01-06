@@ -1,9 +1,10 @@
 
-#include <c10/core/ScalarType.h>
-#include <c10/core/TensorOptions.h>
 #include <tiny_infer/model/model_blocks.h>
 #include "test_utils.h"
 #include <tiny_infer/utils/cublas_common.h>
+#include <tiny_infer/utils/dtype.h>
+#include <tiny_infer/utils/dtype_torch.h>
+
 
 std::vector<std::vector<int64_t>> mnk_shapes = {
 

@@ -220,7 +220,8 @@ struct Scheduler {
   }
 };
 
-template <uint32_t BLOCK_V, uint32_t kNumVHeads, uint32_t kNumBlocks, GDNType kGDNType> struct RecurrentGDNScheduler {
+template <uint32_t BLOCK_V, uint32_t kNumVHeads, uint32_t kNumKHeads, uint32_t kNumBlocks>
+struct RecurrentGDNScheduler {
 
   int shape_k, shape_v;
   int cur_block_idx;
@@ -236,17 +237,16 @@ template <uint32_t BLOCK_V, uint32_t kNumVHeads, uint32_t kNumBlocks, GDNType kG
     num_blocks = num_v_blocks * kNumVHeads * batch_size;
   }
 
-  __device__ __forceinline__ bool get_next_block(int &v_block_idx, int &head_idx, int &batch_index) {
+  __device__ __forceinline__ bool get_next_block(int &v_block_idx, int &v_head_idx, int &k_head_idx, int &batch_index) {
     // kNumBlocks is the total number of blocks allocated for this persistent scheduler
+    // however, we can pack multiple head indices into the same SM
     cur_block_idx = (current_iter++) * kNumBlocks + blockIdx.x;
 
-    // grid where one dimension is the value dimension, and the other dimension is the head dimension. we keep the
-    // state matrix row major to match the cache format
-
     // we don't use multicast for fused recurrent, and we set he grid structure
-    head_idx = cur_block_idx / num_v_blocks;
+    v_head_idx = cur_block_idx / num_v_blocks;
     v_block_idx = cur_block_idx % num_v_blocks;
-    batch_index = head_idx / kNumVHeads;
+    batch_index = v_head_idx / kNumVHeads;
+    k_head_idx = v_head_idx / (kNumVHeads / kNumKHeads);
     return cur_block_idx < num_blocks;
   }
 
@@ -257,44 +257,155 @@ template <uint32_t BLOCK_V, uint32_t kNumVHeads, uint32_t kNumBlocks, GDNType kG
   }
 };
 
-// template <uint32_t BLOCK_M, uint32_t BLOCK_N, uint32_t kNumMulticast, bool kIsMulticastOnA, uint32_t kNumSMs,
-//           uint32_t kNumHeads,
-//           uint32_t kNum1DBlocksPerGroup =
-//               get_num_1d_blocks_per_group<GemmType::Normal, BLOCK_M, BLOCK_N, kNumSMs, kIsMulticastOnA>()>
-// struct ChunkGDNScheduler : Scheduler<GemmType::Normal, BLOCK_M, BLOCK_N, 1, kNumMulticast, kIsMulticastOnA, kNumSMs>
-// {
+// ChunkGDNScheduler - Persistent scheduler for chunked GDN (Gated Delta Networks)
+// Handles both varlen (packed sequences) and fixed padded settings
+// BLOCK_M = chunk size (always 64)
+// kNumHeads = number of query heads
+// kNumSMs = number of SMs for persistent scheduling
+// kIsVarLen = compile-time flag for varlen vs padded mode
+template <uint32_t BLOCK_M, uint32_t kNumHeads, uint32_t kNumSMs, bool kIsVarLen = false> struct ChunkGDNScheduler {
 
-//   int *chunk_indices;
-//   int cur_block_idx;
+  // Runtime parameters
+  int batch_size;
+  int num_chunks;     // total number of chunks across all batches
+  int *cu_seqlens;    // cumulative sequence lengths [batch_size + 1], only used in varlen mode
+  int *chunk_indices; // shape (num_chunks, 2) linearized - pairs of [batch_idx, chunk_idx]
 
-//   __device__ __forceinline__ ChunkGDNScheduler(int batch_size, int shape_k, int shape_v, int chunk_indices_length,
-//                                                int *chunk_indices) {
-//     // what do we want in this part? we're chunking over sequence, so we need to use that to fetch
-//     // we're not chunking over V anymore, we're using the full dimension (as long it's less than 256)
+  // For padded mode
+  int max_seq_len;
 
-//     // but now we're chunking over the seq dimension as well - for varlen kernels, we need to
-//     // find the
-//     batch_size = batch_size;
-//     shape_k = shape_k;
-//     shape_v = shape_v;
-//     num_blocks = batch_size * kNumHeads * chunk_indices_length; // total number of blocks
-//     chunk_indices = chunk_indices;
-//   }
+  // Scheduler state
+  int current_iter = -1;
+  int num_blocks; // total blocks = num_chunks * kNumHeads
 
-//   __device__ __forceinline__ bool get_next_blocks(int &chunk_index, int &batch_index, int &head_idx) {
-//     cur_block_idx = (current_iter++) * kNumSMs + blockIdx.x;
-//     int global_chunk_idx = cur_block_idx / (kNumVHeads * batch_size);
-//     int2 load = __ldg(reinterpret_cast<int2 *>(chunk_indices + global_chunk_idx * 2));
-//     batch_index = load.x;
-//     chunk_index = load.y;
-//     return cur_block_idx < num_blocks;
-//   }
+  // Varlen mode constructor
+  __device__ __forceinline__ ChunkGDNScheduler(int batch_size, int num_chunks, int *cu_seqlens, int *chunk_indices)
+      : batch_size(batch_size), num_chunks(num_chunks), cu_seqlens(cu_seqlens), chunk_indices(chunk_indices),
+        max_seq_len(0) {
+    num_blocks = num_chunks * kNumHeads;
+  }
 
-//   template <bool isVIdx>
-//   __device__ __forceinline__ int get_global_idx(int &chunk_index, int &batch_index, int &head_index) {
-//     // for either K or V, we use this to index in
-//     if constexpr (isVIdx) {
-//       batch_index *kNumVHeads + head_index
-//     }
-//   }
-// };
+  // Padded mode constructor
+  __device__ __forceinline__ ChunkGDNScheduler(int batch_size, int max_seq_len)
+      : batch_size(batch_size), num_chunks(0), cu_seqlens(nullptr), chunk_indices(nullptr), max_seq_len(max_seq_len) {
+    // For padded mode, calculate num_chunks from batch_size and max_seq_len
+    int chunks_per_batch = ti_ceil_div(max_seq_len, (int)BLOCK_M);
+    num_chunks = batch_size * chunks_per_batch;
+    num_blocks = num_chunks * kNumHeads;
+  }
+
+  // Returns true if there's more work, false otherwise
+  // Sets chunk_idx, batch_idx, head_idx for the current work item
+  // Sets seq_end_in_chunk to the row index (0 to BLOCK_M-1) where sequence ends within this chunk,
+  // or -1 if no sequence boundary exists in this chunk
+  __device__ __forceinline__ bool get_next_block(int &chunk_idx, int &batch_idx, int &head_idx, int &seq_end_in_chunk) {
+    const int next_block_idx = (++current_iter) * kNumSMs + blockIdx.x;
+
+    if (next_block_idx >= num_blocks) {
+      return false;
+    }
+
+    // Layout: iterate over heads within each chunk
+    // This keeps chunks that share the same KV data close together
+    int global_chunk_idx = next_block_idx / kNumHeads;
+    head_idx = next_block_idx % kNumHeads;
+
+    if constexpr (kIsVarLen) {
+      // Load batch_idx and chunk_idx from precomputed chunk_indices
+      // chunk_indices is linearized as [batch_idx_0, chunk_idx_0, batch_idx_1, chunk_idx_1, ...]
+      int2 indices = __ldg(reinterpret_cast<int2 *>(chunk_indices + global_chunk_idx * 2));
+      batch_idx = indices.x;
+      chunk_idx = indices.y;
+
+      // Compute sequence boundary for masking in varlen mode
+      // Get sequence length for this batch
+      int seq_start = __ldg(cu_seqlens + batch_idx);
+      int seq_end = __ldg(cu_seqlens + batch_idx + 1);
+      int seq_len = seq_end - seq_start;
+
+      // Chunk covers rows [chunk_idx * BLOCK_M, (chunk_idx + 1) * BLOCK_M) relative to sequence start
+      int chunk_start_row = chunk_idx * BLOCK_M;
+      int chunk_end_row = chunk_start_row + BLOCK_M;
+
+      // Check if sequence ends within this chunk
+      if (seq_len > chunk_start_row && seq_len < chunk_end_row) {
+        // seq_end_in_chunk is the last valid row index (0-indexed within chunk)
+        seq_end_in_chunk = (seq_len - chunk_start_row) - 1;
+      } else {
+        seq_end_in_chunk = -1; // no boundary in this chunk, or chunk is fully valid
+      }
+    } else {
+      // Padded mode: derive batch_idx and chunk_idx from linear index
+      int chunks_per_batch = ti_ceil_div(max_seq_len, (int)BLOCK_M);
+      batch_idx = global_chunk_idx / chunks_per_batch;
+      chunk_idx = global_chunk_idx % chunks_per_batch;
+
+      // In padded mode, sequence boundary is at max_seq_len for all batches
+      int chunk_start_row = chunk_idx * BLOCK_M;
+      int chunk_end_row = chunk_start_row + BLOCK_M;
+
+      if (max_seq_len > chunk_start_row && max_seq_len < chunk_end_row) {
+        seq_end_in_chunk = (max_seq_len - chunk_start_row) - 1;
+      } else {
+        seq_end_in_chunk = -1;
+      }
+    }
+
+    return true;
+  }
+
+  // Get the row offset into the global tensor for the start of this chunk
+  // For Q tensor: shape (batch_size, seq_len, num_heads, head_dim) or (total_tokens, num_heads, head_dim)
+  // For KV tensor: shape (batch_size, seq_len, num_kv_heads, head_dim) or (total_tokens, num_kv_heads, head_dim)
+  // Returns offset in units of elements (not bytes)
+  template <bool kIsKV>
+  __device__ __forceinline__ int get_row_offset(int batch_idx, int chunk_idx, int head_idx, int num_kv_heads,
+                                                int head_dim) {
+    if constexpr (kIsVarLen) {
+      // Varlen: tensor is (total_tokens, num_heads, head_dim)
+      int seq_start = __ldg(cu_seqlens + batch_idx);
+      int row_in_global = seq_start + chunk_idx * BLOCK_M;
+
+      if constexpr (kIsKV) {
+        // For grouped-query attention, KV has fewer heads
+        int kv_head_idx = head_idx / (kNumHeads / num_kv_heads);
+        return row_in_global * num_kv_heads * head_dim + kv_head_idx * head_dim;
+      } else {
+        return row_in_global * kNumHeads * head_dim + head_idx * head_dim;
+      }
+    } else {
+      // Padded: tensor is (batch_size, seq_len, num_heads, head_dim)
+      int row_in_batch = chunk_idx * BLOCK_M;
+      int global_row = batch_idx * max_seq_len + row_in_batch;
+
+      if constexpr (kIsKV) {
+        int kv_head_idx = head_idx / (kNumHeads / num_kv_heads);
+        return global_row * num_kv_heads * head_dim + kv_head_idx * head_dim;
+      } else {
+        return global_row * kNumHeads * head_dim + head_idx * head_dim;
+      }
+    }
+  }
+
+  // Get just the sequence-local row offset for this chunk (without head/batch stride)
+  // Useful for computing masks or local indexing
+  __device__ __forceinline__ int get_chunk_row_offset(int chunk_idx) { return chunk_idx * BLOCK_M; }
+
+  // Get the sequence length for the current batch (useful for mask computation)
+  __device__ __forceinline__ int get_seq_len(int batch_idx) {
+    if constexpr (kIsVarLen) {
+      int seq_start = __ldg(cu_seqlens + batch_idx);
+      int seq_end = __ldg(cu_seqlens + batch_idx + 1);
+      return seq_end - seq_start;
+    } else {
+      return max_seq_len;
+    }
+  }
+
+  // Check if a row within the current chunk is valid (not past sequence end)
+  __device__ __forceinline__ bool is_row_valid(int batch_idx, int chunk_idx, int row_in_chunk) {
+    int seq_len = get_seq_len(batch_idx);
+    int global_row = chunk_idx * BLOCK_M + row_in_chunk;
+    return global_row < seq_len;
+  }
+};

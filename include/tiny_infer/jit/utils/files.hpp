@@ -32,6 +32,8 @@ static std::vector<fs::path> all_files_in_dir(
         }
     };
 
+    collect(directory_path);
+
     // consistent ordering, since it's mostly used for hashing
     std::sort(files.begin(), files.end());
     return files;
@@ -51,6 +53,7 @@ inline fs::path make_dir(const fs::path & file_path) {
 template<typename dtype_t>
 static dtype_t get_env(const std::string& name, dtype_t default_val = dtype_t()) {
     auto env_var = std::getenv(name.c_str());
+
     if (env_var == NULL) {
         return default_val;
     }
@@ -79,10 +82,10 @@ static std::string get_uuid() {
 
 // we run command and get capture output + exit codes
 static std::pair<int, std::string> run_command(
-    std::string& command
+    std::string command
 ) {
     // combine stderr and stdout first, stderr > &stdout
-    command += "2>&1";
+    command += " 2>&1";
     // pipe cleanup function
     const auto& cleanup = [&](FILE* f) {if (f) pclose(f); };
     std::unique_ptr<FILE, decltype(cleanup)> command_pipe(popen(command.c_str(), "r"), cleanup);

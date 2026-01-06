@@ -12,19 +12,20 @@ class KernelRuntimeCache {
         KernelRuntimeCache() = default;
 
         std::shared_ptr<KernelRuntime> get_runtime(const fs::path key) {
+            std::lock_guard<std::mutex> lock(cache_mutex);
             const auto found = cache.find(key);
-            if (cache.find(key) != cache.end()) {
+            if (found != cache.end()) {
                 return found->second;
             }
             return nullptr;
         }
 
         void store_runtime(const fs::path key, std::shared_ptr<KernelRuntime>& kernel_runtime) {
+            std::lock_guard<std::mutex> lock(cache_mutex);
             if (cache.find(key) != cache.end()) {
                 return;
             }
             if (KernelRuntime::contains_files(key)) {
-                std::lock_guard<std::mutex> lock(cache_mutex);
                 cache[key] = kernel_runtime;
             }
         }

@@ -1,11 +1,11 @@
 #pragma once
 #include "tiny_infer/utils/device.hpp"
 #include <vector>
+#include <string>
 #include <tiny_infer/jit/utils/sm90_arch.hpp>
 
 
-template<typename Arch = SM90Arch>
-static SharedMemoryConfig get_smem_config(const GemmType& gemm_type, TensorDType AB_type,
+inline SharedMemoryConfig get_smem_config(const GemmType& gemm_type, TensorDType AB_type,
 TensorDType CD_type, const int & m, const int & n, const int &k,
 const int& block_m, const int& block_n, const int & block_k,
 Major major_a, Major major_b, const int & num_stages) {
@@ -13,22 +13,22 @@ Major major_a, Major major_b, const int & num_stages) {
     const size_t& ab_size = get_type_size(AB_type);
     const size_t& cd_size = get_type_size(CD_type);
 
-    const int& load_block_m = Arch::get_a_load_m(block_m);
-    const int& load_block_n = Arch::get_b_load_n(block_n);
+    const int& load_block_m = SM90Arch::get_a_load_m(block_m);
+    const int& load_block_n = SM90Arch::get_b_load_n(block_n);
     const int& load_block_k = 128;
 
     // swizzle modes
     const int& swizzle_a_mode = get_swizzle_mode(major_a == Major::K ? block_k : block_m, ab_size);
     const int& swizzle_b_mode = get_swizzle_mode(major_b == Major::K ? block_k : block_n, cd_size);
-    const int& swizzle_cd_mode = Arch::should_cd_swizzle(CD_type) ? get_swizzle_mode(block_n, cd_size) : 0;
+    const int& swizzle_cd_mode = SM90Arch::should_cd_swizzle(CD_type) ? get_swizzle_mode(block_n, cd_size) : 0;
 
-    const int& smem_cd_size = Arch::get_smem_cd_size(block_m, block_n, CD_type);
+    const int& smem_cd_size = SM90Arch::get_smem_cd_size(block_m, block_n, CD_type);
     const int& smem_a_size_per_stage = load_block_m * load_block_k * ab_size;
     const int& smem_b_size_per_stage = load_block_n * load_block_k * ab_size;
 
-    const int& smem_sf_size_per_stage = Arch::get_sf_smem_size(block_m, block_n, block_k);
+    const int& smem_sf_size_per_stage = SM90Arch::get_sf_smem_size(block_m, block_n, block_k);
 
-    const int& smem_barrier_size_per_stage = Arch::get_barrier_size();
+    const int& smem_barrier_size_per_stage = SM90Arch::get_barrier_size();
 
     int smem_size = 0;
     smem_size += smem_cd_size;
@@ -45,8 +45,7 @@ Major major_a, Major major_b, const int & num_stages) {
     };
 }
 
-template <typename Arch = SM90Arch>
-static GemmConfig search_configs(
+inline GemmConfig search_configs(
     GemmType gemm_type,
     uint32_t M,
     uint32_t N,
@@ -75,24 +74,24 @@ static GemmConfig search_configs(
         return last_wave_blocks == 0 ? num_sms : last_wave_blocks;
     };
 
-    std::vector<int> block_m_candidates = Arch::get_block_m_candidates(M, AMajor);
+    std::vector<int> block_m_candidates = SM90Arch::get_block_m_candidates(M, AMajor);
     if (gemm_type == GemmType::MGroupedContiguous) {
         block_m_candidates = {128};
     }
     else if (gemm_type == GemmType::MGroupedMasked) {
         block_m_candidates = {64, 128};
     }
-    std::vector<int> block_n_candidates = Arch::get_block_n_candidates(N, BMajor);
+    std::vector<int> block_n_candidates = SM90Arch::get_block_n_candidates(N, BMajor);
 
     uint32_t best_block_m = 0, best_block_n = 0;
     int best_num_waves = 0, best_last_util = 0;
 
     for (auto block_m : block_m_candidates) {
         for (auto block_n : block_n_candidates) {
-            uint32_t num_waves = get_num_sm_waves(block_m, block_n, Arch::kMaxSMs);
+            uint32_t num_waves = get_num_sm_waves(block_m, block_n, SM90Arch::kMaxSMs);
             uint32_t last_wave_util = get_last_wave_util(block_m, block_n);
 
-            if (!Arch::is_block_legal(
+            if (!SM90Arch::is_block_legal(
                 AMajor, BMajor, AB_type, CD_type,
                 block_m, block_n, block_k, M, N, K
               )) continue;
@@ -125,7 +124,7 @@ static GemmConfig search_configs(
     HOST_ASSERT(best_block_m != 0 && best_block_n != 0, "Error: BLOCK_M, BLOCK_N search yielded no results");
     bool tma_multicast_a = false;
     uint32_t num_tma_multicast = 1;
-    const auto& [a_legal_multicast, b_legal_multicast] = Arch::get_multicast_legality(gemm_type, num_groups, M, N, best_block_m, best_block_n, num_sms);
+    const auto& [a_legal_multicast, b_legal_multicast] = SM90Arch::get_multicast_legality(gemm_type, num_groups, M, N, best_block_m, best_block_n, num_sms);
     const bool is_legal[2] = {b_legal_multicast, a_legal_multicast};
     // {down m dimension, down n dimension}
     bool order[2] = {false, true};
@@ -145,14 +144,14 @@ static GemmConfig search_configs(
     }
 
     // multicast config is complete, move to shared
-    const auto& [num_tma_threads, num_math_threads] = Arch::get_num_threads(best_block_m);
+    const auto& [num_tma_threads, num_math_threads] = SM90Arch::get_num_threads(best_block_m);
 
     // Shared Memory Config
-    constexpr int smem_capacity = Arch::kMaxSharedMemoryPerBlock;
+    constexpr int smem_capacity = SM90Arch::kMaxSharedMemoryPerBlock;
     SharedMemoryConfig smem_config;
     int best_num_stages = 0;
     for (int num_stages = 32; num_stages > 0; num_stages--) {
-        if (!Arch::is_num_stages_legal(AB_type, num_stages, best_block_n, 128))
+        if (!SM90Arch::is_num_stages_legal(AB_type, num_stages, best_block_n, 128))
             continue;
 
         smem_config = get_smem_config(gemm_type, AB_type, CD_type, M, N,
@@ -166,7 +165,7 @@ static GemmConfig search_configs(
     }
 
     int min_sms = num_sms;
-    if (Arch::should_minimize_sms()) {
+    if (SM90Arch::should_minimize_sms()) {
         min_sms = ti_ceil_div(
             ti_ceil_div(M, best_block_m) * ti_ceil_div(N, best_block_n) * num_groups, best_num_waves
         );
@@ -246,9 +245,72 @@ inline std::tuple<int, int, int> get_transpose_config(
     return std::make_tuple(best_block_mn, best_threads, best_smem_size);
 }
 
-template<class Arch = SM90Arch>
-inline GDNConfig get_gdn_config(
-    GDNType gdn_type
+inline GDNConfig get_uw_config(
+    const uint32_t & shape_k,
+    const uint32_t & shape_v,
+    const uint32_t & total_seq_len,
+    const uint32_t & num_v_heads,
+    const uint32_t & chunk_size = 64,
+    const uint32_t & num_sms = SM90Arch::kMaxSMs
 ) {
-    
+    constexpr size_t bf16_size = 2; // sizeof(__nv_bfloat16)
+    constexpr int smem_capacity = SM90Arch::kMaxSharedMemoryPerBlock;
+    const uint32_t block_k = std::min(shape_k, (uint32_t)64);
+    // Calculate swizzle modes for K, V, and A tensors
+
+    // for UW, because of the KK^T matmul, the first contracting dimension is SHAPE_K, which can get large,
+    // so it's better to chunk it
+    const int swizzle_k_mode = get_swizzle_mode(block_k, bf16_size);
+    // V tensor: kChunkSize x SHAPE_V, contiguous dimension is SHAPE_V
+    const int swizzle_v_mode = get_swizzle_mode(shape_v, bf16_size);
+    // A tensor: kChunkSize x kChunkSize, contiguous dimension is chunk_size
+    const int swizzle_a_mode = get_swizzle_mode(chunk_size, bf16_size);
+
+    // Calculate shared memory size matching recompute_u_w kernel layout
+    const uint32_t smem_k_size = ti_align(bf16_size * chunk_size * shape_k, 1024);
+    const uint32_t smem_v_size = ti_align(bf16_size * chunk_size * shape_v, 1024);
+    const uint32_t smem_a_size = ti_align(bf16_size * chunk_size * chunk_size, 128);
+    const uint32_t smem_beta_size = ti_align(bf16_size * chunk_size, 128);
+    const uint32_t smem_barrier_size = ti_align(SM90Arch::get_barrier_size(), 128);
+
+    const uint32_t total_smem_size = smem_k_size + smem_v_size + smem_a_size +
+                                     smem_beta_size + smem_barrier_size;
+
+    // Validate shared memory usage
+    if (total_smem_size > static_cast<uint32_t>(smem_capacity)) {
+        std::string msg = "GDN UW kernel shared memory usage exceeds capacity: " +
+            std::to_string(total_smem_size) + " > " + std::to_string(smem_capacity) +
+            " (shape_k=" + std::to_string(shape_k) +
+            ", shape_v=" + std::to_string(shape_v) +
+            ", chunk_size=" + std::to_string(chunk_size) + ")";
+        HOST_ERROR(msg.c_str());
+    }
+
+    uint32_t min_sms = num_sms;
+    if (SM90Arch::should_minimize_sms()) {
+        uint32_t total_blocks = ti_ceil_div(total_seq_len, chunk_size) * num_v_heads;
+        if (total_blocks < num_sms) min_sms = total_blocks;
+    }
+
+    // Thread configuration - default to 128 for both math and TMA threads
+    // Math threads need at least one warpgroup (128 threads) for WGMMA
+    // TMA threads need at least one warp (32 threads)
+    constexpr uint32_t default_num_math_threads = 128;
+    constexpr uint32_t default_num_tma_threads = 128;
+
+    GDNConfig config;
+    config.gdn_type = GDNType::Chunked;
+    config.block_v = shape_v;
+    config.block_k = block_k;
+    config.swizzle_state_mode = 0;
+    config.num_tma_threads = default_num_tma_threads;
+    config.num_math_threads = default_num_math_threads;
+    config.num_blocks = 0; // determined at runtime based on sequence length
+    config.swizzle_k_mode = static_cast<uint32_t>(swizzle_k_mode);
+    config.swizzle_v_mode = static_cast<uint32_t>(swizzle_v_mode);
+    config.swizzle_a_mode = static_cast<uint32_t>(swizzle_a_mode);
+    config.smem_size = total_smem_size;
+    config.num_sms = min_sms;
+    config.num_tma_multicast = 1; // no multicast for GDN kernel
+    return config;
 }
