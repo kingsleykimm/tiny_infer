@@ -24,3 +24,6 @@ build_cmake/
 compile_commands.json
 .clangd*
 .cache*
+# Auto-generated CUTLASS/CUTE headers for JIT compilation
+include/tiny_infer/cute/*
+include/tiny_infer/cutlass/*

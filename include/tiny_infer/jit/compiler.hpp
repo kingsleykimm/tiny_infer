@@ -1,7 +1,7 @@
 #pragma once
 // JIT compiler
-#include <fmt/base.h>
-#include <fmt/format.h>
+#include <tiny_infer/utils/format.hpp>
+#include <nvrtc.h>
 #include <tiny_infer/utils/error.hpp>
 #include <tiny_infer/jit/utils/files.hpp>
 #include <tiny_infer/jit/utils/math.hpp>
@@ -22,7 +22,7 @@ class Compiler {
         static std::string get_library_version() {
             std::vector<char> buffer;
 
-            for (const auto entry : all_files_in_dir(library_include_path / "tiny_infer")) {
+            for (const auto& entry : all_files_in_dir(library_include_path / "tiny_infer")) {
                 std::ifstream stream(entry, std::ios::binary);
                 HOST_ASSERT(stream.is_open(), "file not open");
                 buffer.insert(buffer.end(), 
@@ -45,7 +45,7 @@ class Compiler {
         // compiler specific variables
         std::string signature; // overriden in subclasses, ex: 'nvcc'
         std::string flags;
-        fs::path cache_dir_path;
+    fs::path cache_dir_path;
         Compiler() {
             HOST_ASSERT(!library_root_path.empty(), "");
             HOST_ASSERT(!library_include_path.empty(), "");
@@ -57,8 +57,9 @@ class Compiler {
                 cache_dir_path = manual_cache_dir;
             }
             signature = "unknown";
-            flags = fmt::format("-std=c++{}, --ptxas-options=--register-usage-level=10",
+            flags = fmt::format("-std=c++{} --diag-suppress=177 --ptxas-options=--register-usage-level=10",
                                         get_env<int>("JIT_CPP_STD", 17));
+            // flags += " -Xcompiler -rdynamic -lineinfo";
         };
 
         virtual ~Compiler() = default;
@@ -77,13 +78,18 @@ class Compiler {
 
         // write to a file
         void write_file(const fs::path& file_name, const std::string& data) const {
-            const fs::path& tmp_file_path = make_tmp_path();
+            const fs::path tmp_file_path = make_tmp_path();
 
-            std::fstream out(tmp_file_path, std::ios::binary);
+            std::ofstream out(tmp_file_path, std::ios::binary);
+            HOST_ASSERT(out.is_open(), fmt::format("Failed to open temporary file for writing: {}", tmp_file_path.string()).c_str());
 
-            HOST_ASSERT(out.write(data.data(), data.size()), "");
+            out.write(data.data(), data.size());
+            HOST_ASSERT(out.good(), fmt::format("Failed to write data to temporary file: {}. Stream state: fail={}, bad={}", 
+                                                 tmp_file_path.string(), out.fail(), out.bad()).c_str());
             out.close();
-            fs::rename(tmp_file_path, file_name);
+
+            std::error_code ec;
+            fs::rename(tmp_file_path, file_name, ec);
         }
 
         std::shared_ptr<KernelRuntime> build(
@@ -93,7 +99,7 @@ class Compiler {
             const auto kernel_signature = fmt::format("{}$${}$${}$${}$${}",
                 name, library_version, signature, flags, code);
             const auto kernel_dir = fmt::format("kernel.{}.{}", 
-                name, kernel_signature);
+                name, get_hex_digest(kernel_signature));
             
             const fs::path full_path = cache_dir_path / "cache" / kernel_dir;
 
@@ -142,13 +148,13 @@ class NVCC_Compiler : public Compiler {
         std::sscanf(match[1].str().c_str(), "%d.%d", &major, &minor);
         HOST_WARNING(major == 12 && minor >= 9, "Warning: tiny_infer was built with NVCC 12.9, use 12.9 for better performance");
         signature = fmt::format("NVCC-{}-{}", major, minor);
-        const auto arch = device_prop.get_major_minor();
+        const auto arch = device_prop->get_major_minor();
 
         // append to base compiler flags
-        flags = fmt::format("{} -I{} -arch={} --fPIC "
+        flags = fmt::format("{} -I{} -arch=sm_{} --fPIC "
                                 "--compiler-options=-fPIC,-O3,-fconcepts,-Wno-abi "
                                 "-cubin -O3 --expt-related-constexpr --expt-extended-lambda", 
-                                flags, library_include_path.c_str(), device_prop.get_arch(true));
+                                flags, library_include_path.c_str(), device_prop->get_arch(true));
     };
 
     void compile(const std::string& code, const fs::path kernel_dir_path, const fs::path tmp_cubin_path) const override {
@@ -165,10 +171,98 @@ class NVCC_Compiler : public Compiler {
             printf("NVCC compilation for file %s failed, with output: %s", code_path.string().c_str(), output.c_str());
             HOST_ASSERT(false, "");
         }
+
+        if (get_env("JIT_DEBUG", 0)) {
+            printf("%s", output.c_str());
+        }
+    }
+};
+
+class NVRTCCompiler final : public Compiler {
+public:
+    NVRTCCompiler () {
+        int major, minor;
+        NVRTC_CHECK(nvrtcVersion(&major, &minor));
+        signature = fmt::format("NVRTC{}.{}", major, minor);
+        HOST_ASSERT( (major > 12) || (major == 12 && minor >= 3), "NVRTC version must be at least 12.3");
+
+        std::string include_dirs;
+        include_dirs += fmt::format("-I{} ", library_include_path.string());
+        include_dirs += fmt::format("-I{} ", (cuda_home / "include").string());
+
+        // Add PCH support for 12.8 and above
+        std::string pch_flags;
+        // DISABLED: PCH compilation hangs - investigate later
+        if ((major > 12) || (major == 12 && minor >= 8)) {
+            pch_flags = "--pch ";
+            if (get_env<int>("JIT_DEBUG", 0)) {
+                pch_flags += "--pch-verbose=true ";
+            }
+        }
+
+        flags = fmt::format("{} {} --gpu-architecture=sm_{} -default-device {}", flags, include_dirs, 
+            device_prop->get_arch(major > 12 || minor >= 9), pch_flags);
+    }
+    
+    void compile(const std::string& code, const fs::path kernel_dir_path, const fs::path tmp_cubin_path) const override{
+        const fs::path code_path = kernel_dir_path / "kernel.cu";
+        write_file(code_path, code);
+        
+        std::istringstream iss(flags);
+        std::vector<std::string> options;
+        std::string option;
+        while (iss >> option) options.push_back(option);
+
+        std::vector<const char *> option_cstrs;
+
+        for (const auto& o : options) {
+            option_cstrs.push_back(o.c_str());
+        }
+
+        if (get_env<int>("JIT_DEBUG", 0)) {
+            printf("Compiling JIT runtime with NVRTC options: ");
+            for (const auto& opt : option_cstrs) {
+                printf("%s ", opt);
+            }
+            printf("\n");
+        }
+
+        nvrtcProgram program;
+        NVRTC_CHECK(nvrtcCreateProgram(&program, code.c_str(), "kernel.cu", 0, nullptr, nullptr));
+        const auto& compile_result = 
+            nvrtcCompileProgram(program, static_cast<int>(option_cstrs.size()), option_cstrs.data());
+        
+        size_t log_size;
+        NVRTC_CHECK(nvrtcGetProgramLogSize(program, &log_size));
+        if (get_env("JIT_DEBUG", 0) || compile_result != NVRTC_SUCCESS) {
+            if (compile_result != NVRTC_SUCCESS) {
+                HOST_ASSERT(log_size > 1, "Log must be meaningful on errors");
+            }
+            if (log_size > 1) {
+                // preallocate with log_size null characters
+                std::string compilation_log(log_size, '\0');
+                NVRTC_CHECK(nvrtcGetProgramLog(program, compilation_log.data()));
+                printf("NVRTC log: %s", compilation_log.c_str());
+            }
+        }
+        size_t cubin_size;
+        NVRTC_CHECK(nvrtcGetCUBINSize(program, &cubin_size));
+      
+        std::string cubin(cubin_size, '\0');
+        NVRTC_CHECK(nvrtcGetCUBIN(program, cubin.data()));
+        write_file(tmp_cubin_path, cubin);
+      
+        NVRTC_CHECK(nvrtcDestroyProgram(&program));
     }
 };
 
 // init compiler
 
-static auto compiler = LazyInit<NVCC_Compiler>( 
-    []() -> std::shared_ptr<NVCC_Compiler> {return std::make_shared<NVCC_Compiler>();});
+static auto compiler = LazyInit<Compiler> ([]() -> std::shared_ptr<Compiler> {
+    if (get_env<int>("JIT_USE_NVRTC", 0)) {
+        return std::make_shared<NVRTCCompiler>();
+    }
+    else {
+        return std::make_shared<NVCC_Compiler>();
+    }
+});

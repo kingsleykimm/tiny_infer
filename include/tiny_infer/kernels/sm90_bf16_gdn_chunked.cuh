@@ -1,17 +1,15 @@
-#include "cute/arch/copy_sm90_desc.hpp"
-#include "cute/arch/copy_sm90_tma.hpp"
-#include "cute/arch/mma_sm90_gmma.hpp"
-#include "cute/config.hpp"
-#include "cutlass/arch/reg_reconfig.h"
-#include "tiny_infer/utils/error.hpp"
-#include <__clang_cuda_runtime_wrapper.h>
+#include "cute/atom/copy_traits_sm90_tma.hpp"
+#include "cute/tensor_impl.hpp"
+#include <cute/arch/copy_sm90_desc.hpp>
+#include <cute/arch/copy_sm90_tma.hpp>
+#include <cute/arch/mma_sm90_gmma.hpp>
+#include <cute/config.hpp>
 #include <cute/swizzle.hpp>
 #include <cutlass/arch/barrier.h>
-#include <tiny_infer/jit/utils/culib.hpp>
+#include <cutlass/arch/reg_reconfig.h>
 #include <tiny_infer/kernels/common/common.hpp>
 #include <tiny_infer/kernels/common/scheduler.cuh>
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
-#include <type_traits>
 
 // helper functions
 
@@ -142,8 +140,9 @@ for large key_value head dims, exploring splitting the head dimension is worthwh
 // gridDims (num_seq_chunks, batch_size * num_heads)
 
 template <uint32_t SHAPE_K, uint32_t SHAPE_V, uint32_t kBatchSize, uint32_t kChunkSize, uint32_t kNumVHeads,
-          uint32_t kNumKHeads, uint32_t BLOCK_K, uint32_t kNumSMs, uint32_t kNumTMAThreads, uint32_t kNumMathThreads,
-          uint32_t kSwizzleKMode, uint32_t kSwizzleVMode, uint32_t kSwizzleAMode, uint32_t kSeqLen, bool kIsVarLen>
+          uint32_t kNumKHeads, uint32_t BLOCK_K, uint32_t kNumBlocks, uint32_t kNumTMAMulticast,
+          uint32_t kNumTMAThreads, uint32_t kNumMathThreads, uint32_t kSwizzleKMode, uint32_t kSwizzleVMode,
+          uint32_t kSwizzleAMode, uint32_t kSeqLen, bool kIsVarLen>
 __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
     sm90_bf16_compute_u_w(CUTE_GRID_CONSTANT cute::TmaDescriptor k_tensor_map,
                           CUTE_GRID_CONSTANT cute::TmaDescriptor v_tensor_map,
@@ -160,12 +159,13 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
   CUTE_STATIC_ASSERT(kNumTMAThreads >= 32, "We need at least one warp for TMA");
   CUTE_STATIC_ASSERT(SHAPE_K <= 256 && SHAPE_V <= 256,
                      "N dimension of W and U is too large for WGMMA atom, use Split-N atom instead");
+  CUTE_STATIC_ASSERT(kNumKHeads <= kNumVHeads, "kNumKHeads must be less than or equal to kNumVHeads");
 
   // set up compiled dims if needed
   batch_size = kBatchSize != 0 ? kBatchSize : batch_size;
   shape_T = kSeqLen != 0 ? kSeqLen : shape_T;
 
-  DEVICE_ASSERT(shape_T % kChunkSize == 0); // we need this to ensure no sequence mixing
+  // DEVICE_ASSERT(shape_T % kChunkSize == 0); // we need this to ensure no sequence mixing
 
   using KKTMMA = typename BF16MMASelector<kChunkSize, Major::K, Major::MN>::type;
   using UMMA = typename BF16MMASelector<SHAPE_V, Major::K>::type; // U = sA * sV, N = SHAPE_V
@@ -211,17 +211,17 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
     math_barrier->init(kNumMathThreads / 32); // TMA warp signals math threads when loads complete
   }
   cutlass::arch::fence_barrier_init();
-  __syncthreads();
+  (kNumTMAMulticast > 1) ? cute::cluster_sync() : __syncthreads();
 
   // Create chunk scheduler - handles both varlen and fixed padded modes
   // For varlen: uses chunk_indices to map global chunk index -> (batch_idx, chunk_idx)
   // For fixed: derives batch_idx and chunk_idx from linear index
   auto scheduler = [&]() {
     if constexpr (kIsVarLen) {
-      return ChunkGDNScheduler<kChunkSize, kNumKHeads, kNumSMs, true>(batch_size, chunk_indices_length, cu_seqlens,
-                                                                      chunk_indices);
+      return ChunkGDNScheduler<kChunkSize, kNumKHeads, kNumBlocks, true>(batch_size, chunk_indices_length, cu_seqlens,
+                                                                         chunk_indices);
     } else {
-      return ChunkGDNScheduler<kChunkSize, kNumKHeads, kNumSMs, false>(batch_size, shape_T);
+      return ChunkGDNScheduler<kChunkSize, kNumKHeads, kNumBlocks, false>(batch_size, shape_T);
     }
   }();
 
@@ -232,8 +232,8 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
   constexpr uint32_t kTMATransactionBytes = SMEM_K_SIZE + SMEM_V_SIZE;
   constexpr uint32_t num_k_blocks = cute::ceil_div(SHAPE_K, BLOCK_K);
 
-  auto tma_state = cutlass::PipelineState<1>();
-  auto math_state = cutlass::PipelineState<1>();
+  int phase = 0;
+  auto advance_pipeline = [&]() { phase ^= 1; };
   // Scheduler outputs
   int chunk_idx, batch_idx, head_idx, seq_end_in_chunk;
 
@@ -251,6 +251,7 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
 
     while (scheduler.get_next_block(chunk_idx, batch_idx, head_idx, seq_end_in_chunk)) {
       // Calculate global row offset for TMA loads
+      advance_pipeline();
       int global_row_offset;
       if constexpr (kIsVarLen) {
         int seq_start = __ldg(cu_seqlens + batch_idx);
@@ -261,7 +262,7 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
       int k_head_idx = head_idx / (kNumVHeads / kNumKHeads);
 
       // Issue TMA loads for current iteration into sK/sV
-      math_barrier->wait(math_state.phase());
+      math_barrier->wait(phase ^ 1);
       if (warpIdx == kNumMathThreads / 32 && lane_predicate) {
         // Load all K blocks
 
@@ -277,7 +278,6 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
       }
 
       // ensures tma stores are ordered with a memory fence
-      cute::tma_store_fence();
       cutlass::arch::NamedBarrier::arrive_and_wait(kNumMathThreads + kNumTMAThreads, 3);
 
       if (warpIdx == kNumMathThreads / 32 && tma_lane < num_u_tma_blocks) {
@@ -293,10 +293,18 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
                                       k_head_idx, global_row_offset);
         cute::tma_store_arrive();
       }
-      ++math_state;
     }
 
   } else {
+
+    auto math_barrier_arrive = [&]() {
+      if constexpr (kNumTMAMulticast == 1) {
+        lane_predicate ? math_barrier->arrive() : void();
+      } else {
+        (lane_idx < kNumTMAMulticast) ? math_barrier->arrive() : void();
+      }
+    };
+
     // Math threads - wait for TMA then do WGMMA
     auto smem_k_desc = make_smem_desc(sK);
     cutlass::arch::warpgroup_reg_alloc<kNumMathRegisters>();
@@ -304,11 +312,12 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
     int math_barrier_phase = 0;
 
     while (scheduler.get_next_block(chunk_idx, batch_idx, head_idx, seq_end_in_chunk)) {
+      advance_pipeline();
       // seq_end_in_chunk indicates where sequence boundary is within chunk (-1 if none)
       // This can be used for masking in the math operations if needed
 
       // Wait for TMA loads to complete (both tma_barrier for data and math_barrier for TMA thread signal)
-      tma_barrier->wait(tma_state.phase());
+      tma_barrier->wait(phase);
 
       // KKT multiplication - iterate over all K blocks
       float accum[KKTMMA::kNumAccum] = {0};
@@ -483,14 +492,64 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
       // Ensure all STSM writes to sU and sW are visible
       // Signal TMA threads that both U and W are ready for store
       cutlass::arch::NamedBarrier::arrive(kNumMathThreads + kNumTMAThreads, 4);
-      if (lane_predicate) {
-        math_barrier->arrive();
-      }
-      ++tma_state;
+      math_barrier_arrive();
     }
   }
 }
 
+// kSeqLen is either the padded amount or the concatenated tensor, depending on varlen
+template <typename dtype_t, bool kIsVarLen, int kBatchSize, int kSeqLen, int kNumHeads, int kChunkSize,
+          uint32_t kHeadDim>
+__device__ __forceinline__ auto create_chunk_head_tensor(dtype_t *ptr) {
+
+  if constexpr (kIsVarLen) {
+    return cute::make_tensor(cute::make_gmem_ptr(ptr), cute::make_shape(kSeqLen, kNumHeads, kHeadDim));
+  } else {
+    return cute::make_tensor(cute::make_gmem_ptr(ptr), cute::make_shape(kBatchSize, kSeqLen, kNumHeads, kHeadDim));
+  }
+};
+
 // now we do the sequential stae passing
 
 // format for the sequential state passing - i'm going to use cutlass/cute here because this one is not as specialized
+// assume all row major here for strides
+template <uint32_t kBatchSize, uint32_t kChunkSize, uint32_t kNumKHeads, uint32_t kNumVHeads, uint32_t SHAPE_K,
+          uint32_t BLOCK_K, uint32_t SHAPE_V, uint32_t BLOCK_V, uint32_t kNumMathThreads, uint32_t kNumTMAThreads,
+          uint32_t kNumSMs, uint32_t kNumStages, uint32_t kIsVarLen, uint32_t kSeqLen>
+CUTE_DEVICE void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
+    sm90_bf16_chunked_delta_rule(__nv_bfloat16 *state, __nv_bfloat16 *k, __nv_bfloat16 *w, __nv_bfloat16 *u,
+                                 int *cu_seqlens, int *chunk_indices, int *chunk_indices_length) {
+  CUTE_STATIC_ASSERT(SHAPE_V <= 256 && SHAPE_K <= 256, "Head dim too large");
+
+  cute::Tensor mK =
+      create_chunk_head_tensor<__nv_bfloat16, kIsVarLen, kBatchSize, kSeqLen, kNumKHeads, kChunkSize, SHAPE_K>(k);
+  cute::Tensor mU =
+      create_chunk_head_tensor<__nv_bfloat16, kIsVarLen, kBatchSize, kSeqLen, kNumKHeads, kChunkSize, SHAPE_V>(u);
+  cute::Tensor mW =
+      create_chunk_head_tensor<__nv_bfloat16, kIsVarLen, kBatchSize, kSeqLen, kNumKHeads, kChunkSize, SHAPE_V>(k);
+
+  // for state, it is of shape (num_chunks, num_v_heads, shape_v, shape_k) if varlen is on, other wise batcH_size is the
+  // fifth dimension
+
+  // first matmul is WS^T, second one is the (U - WS^T)^TK.
+  // the full equation is S_{i+1} = S_i + (U^T-SW^T_i)K_i = S_i + (U^T / K * K-(S1W1 + S2W2 + .. SKWK))K_i
+  // if we load in a row tile chunk of S and U, then the SW^T is a SS matmul
+  // we partition the U^T into registers, align with results and subtract U^T - SW^T in registers
+  // perform RS matmul for outer matmul, then add to S_i, we get the new state which we store and move to next chunk
+  // we can pipeline W/U/K tma loads with the S_{i+1} store and the gmma
+
+  // make a 2D accumulator loop - the first index tiles across the contract dimension of first matmul, and the second
+  // one tiles across the columns of the A operand in the second matmul. So if we have B * C * D, we're tililng C into a
+  // 2d tile of (i, j) coordinates and summing
+
+  auto scheduler = ChunkGDNScheduler<BLOCK_V, kNumVHeads, kNumSMs>();
+
+  auto sLayoutK = cute::make_layout(cute::make_shape(kChunkSize, SHAPE_K, kNumStages));
+  auto sLayoutU = cute::make_layout(cute::make_shape(kChunkSize, SHAPE_V, kNumStages));
+  auto sLayoutW = cute::make_layout(cute::make_shape(kChunkSize, BLOCK_K, kNumStages));
+  auto sLayoutS = cute::make_layout(cute::make_shape(BLOCK_V, SHAPE_K));
+
+  using Copy_Atom = cute::SM90_TMA_LOAD_3D;
+  // no multicast for this kernel, since we are doing 1-1 mappings between Heads and SMs, multicasting would mix results
+  // cute::make_tma_copy_B_sm90(Copy_Atom{}, mK, sLayoutK, const CTA_Tiler &cta_tiler, const Cluster_Size &cluster_size)
+}

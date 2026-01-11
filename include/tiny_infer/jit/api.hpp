@@ -59,7 +59,7 @@ inline void bf16_gdn_compute_u_w(
 
         custom::Tensor u = custom::empty_like(v, TensorDType::BF16);
         custom::Tensor w = custom::empty_like(k, TensorDType::BF16);
-        int major = device_prop.get_major_minor().first;
+        int major = device_prop->get_major_minor().first;
         if (major == 9) {
             sm90_bf16_compute_u_w(k, v, u, w, beta, compiled_dims, stream, cu_seqlens);
         }

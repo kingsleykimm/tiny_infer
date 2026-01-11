@@ -229,7 +229,7 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
 
             for (int64_t h = 0; h < num_v_heads; h++) {
                 // Map K head index for GQA
-                int64_t k_head = h * (num_k_heads / num_v_heads);
+                int64_t k_head = (h * num_k_heads) / num_v_heads;
 
                 for (int64_t c = 0; c < num_chunks; c++) {
                     int64_t chunk_start = seq_start + c * chunk_size;
@@ -264,7 +264,7 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
         for (int64_t b = 0; b < batch_size; b++) {
             for (int64_t h = 0; h < num_v_heads; h++) {
                 // Map K head index for GQA
-                int64_t k_head = h * (num_k_heads / num_v_heads);
+                int64_t k_head = (h * num_k_heads) / num_v_heads;
 
                 for (int64_t c = 0; c < num_chunks; c++) {
                     int64_t chunk_start = c * chunk_size;
@@ -383,8 +383,8 @@ static const std::vector<VarlenTestShape> varlen_test_shapes = {
     {32, 1, 4, 4, 4, 128, 128, 64, "Many short jagged (32 seqs, 1-4 chunks)"},
 
     // GQA with jagged
-    {8, 1, 5, 8, 2, 128, 128, 64, "GQA 4:1 jagged (8 seqs)"},
-    {12, 2, 6, 16, 4, 128, 128, 64, "GQA 4:1 jagged (12 seqs, 2-6 chunks)"},
+    {8, 1, 5, 8, 16, 128, 128, 64, "GQA 4:1 jagged (8 seqs)"},
+    {12, 2, 6, 16, 32, 128, 128, 64, "GQA 4:1 jagged (12 seqs, 2-6 chunks)"},
 
     // Stress test with many sequences
     {64, 1, 3, 4, 4, 128, 128, 64, "Stress test (64 seqs, 1-3 chunks)"},

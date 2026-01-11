@@ -417,7 +417,7 @@ namespace custom {
           full.data = (std::byte *) tmp;
       }
       else {
-          CUDA_CHECK(cudaMalloc(&full.data, full.nbytes()));
+          CUDA_CHECK(cudaMalloc((void **)&full.data, full.nbytes()));
           CUDA_CHECK(cudaMemcpy(full.data, tmp, full.nbytes(), cudaMemcpyHostToDevice));
           free(tmp);
       }

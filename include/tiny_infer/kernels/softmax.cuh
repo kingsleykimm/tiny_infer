@@ -4,16 +4,11 @@
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
-#include <cute/tensor.hpp>
-#include <cutlass/cutlass.h>
 #include <random>
 #include <tiny_infer/utils/dtype.h>
 #include <tiny_infer/utils/error.hpp>
 #include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/utils/utils.h>
-
-using namespace cute;
-using namespace cutlass;
 
 #define MAX_K 32
 
@@ -645,7 +640,7 @@ void softmax(T *A, int dim, int ndim, const size_t *shape, const size_t *strides
     }
     const size_t D = shape[ndim - 1];
     const size_t BB = std::min<size_t>(B, static_cast<size_t>(16));
-    const size_t BD = std::min<size_t>(D, static_cast<size_t>(32));  // warpSize is always 32
+    const size_t BD = std::min<size_t>(D, static_cast<size_t>(32)); // warpSize is always 32
     size_t sMemSize = BB * 2 * sizeof(compute_t_t<T>);
     dim3 block(BB * BD);
     dim3 grid((B + BB - 1) / BB);
@@ -699,7 +694,8 @@ void vocab_softmax(T *input, uint32_t *output, bool *seen_tokens, int C, int tot
   CUDA_CHECK(cudaMemcpyAsync(rng_sequences_d, rng_sequences.data(), total_batch_size * sizeof(float),
                              cudaMemcpyHostToDevice, stream));
   auto kernel_ptr = &softmax_argmax_kernel<T>;
-  CUDA_CHECK(cudaFuncSetAttribute(reinterpret_cast<const void*>(kernel_ptr), cudaFuncAttributeMaxDynamicSharedMemorySize, sMemSize));
+  CUDA_CHECK(cudaFuncSetAttribute(reinterpret_cast<const void *>(kernel_ptr),
+                                  cudaFuncAttributeMaxDynamicSharedMemorySize, sMemSize));
   softmax_argmax_kernel<T><<<grid, block, sMemSize, stream>>>(input, output, seen_tokens, rng_sequences_d, C,
                                                               total_batch_size, cur_token, total_tokens, logprobs,
                                                               temperature, top_k, top_p, recip_repetition_penalty);

@@ -9,8 +9,7 @@ remember that the minimum tma payload size is 128 bytes - this should be account
 
 #pragma once
 #include "tiny_infer/jit/utils/sm90_arch.hpp"
-#include <fmt/format.h>
-#include <cute/tensor.hpp>
+#include <tiny_infer/utils/format.hpp>
 #include <tiny_infer/utils/device.hpp>
 #include <tiny_infer/jit/runtime.hpp>
 #include <tiny_infer/jit/compiler.hpp>
@@ -20,80 +19,6 @@ remember that the minimum tma payload size is 128 bytes - this should be account
 #include <tiny_infer/jit/utils/culib.hpp>
 
 // Heuristic for recurrent GDN kernel configuration
-inline GDNConfig get_recurrent_config(
-    const uint32_t& shape_k,
-    const uint32_t& shape_v,
-    const uint32_t& num_v_heads,
-    const uint32_t& batch_size,
-    const uint32_t& num_sms = SM90Arch::kMaxSMs
-) {
-    constexpr size_t bf16_size = 2;
-    constexpr int smem_capacity = SM90Arch::kMaxSharedMemoryPerBlock;
-
-    // Block V should tile the V dimension - use full shape_v if it fits
-    HOST_ASSERT(shape_v >= 64 && shape_v % 64 == 0, "Shape_v doesn't fit minimum TMA load requirements");
-    HOST_ASSERT(shape_k >= 64 && shape_k % 64 == 0, "Shape_k doesn't fit minimum TMA load requirements");
-    const uint32_t block_v = std::min(shape_v, (uint32_t)64);
-    const uint32_t num_blocks = ti_ceil_div(shape_v, block_v);
-
-    // Calculate shared memory requirements matching kernel layout:
-    // state: SHAPE_K * BLOCK_V
-    // query: SHAPE_K
-    // key: SHAPE_K
-    // value: BLOCK_V
-    // output: BLOCK_V
-    // barriers
-    const uint32_t smem_hidden_size = ti_align(bf16_size * shape_k * block_v, 128);
-    const uint32_t smem_q_size = ti_align(bf16_size * shape_k, 128);
-    const uint32_t smem_k_size = ti_align(bf16_size * shape_k, 128);
-    const uint32_t smem_v_size = ti_align(bf16_size * block_v, 128);
-    const uint32_t smem_o_size = ti_align(bf16_size * block_v, 128);
-    const uint32_t smem_barrier_size = ti_align(SM90Arch::get_barrier_size() * 2, 128);
-
-    const uint32_t total_smem_size = smem_hidden_size + smem_q_size + smem_k_size +
-                                     smem_v_size + smem_o_size + smem_barrier_size;
-
-    if (total_smem_size > static_cast<uint32_t>(smem_capacity)) {
-        std::string msg = "GDN recurrent kernel shared memory exceeds capacity: " +
-            std::to_string(total_smem_size) + " > " + std::to_string(smem_capacity);
-        HOST_ERROR(msg.c_str());
-    }
-
-    // Thread configuration: TMA threads for loading, math threads for compute
-    // Math warps should equal BLOCK_V for 1-warp-per-row processing
-    const uint32_t num_math_warps = std::min(block_v, (uint32_t)8); // up to 8 warps = 256 threads
-    const uint32_t num_math_threads = num_math_warps * 32;
-    const uint32_t num_tma_threads = 128; // One wg for TMA
-
-    const uint32_t smem_constrained_blocks = smem_capacity / total_smem_size;
-    const uint32_t thread_constrained_num_blocks = SM90Arch::kMaxThreadsPerSM / (num_math_threads + num_tma_threads);
-    uint32_t total_blocks = num_blocks * num_v_heads * batch_size;
-
-    const uint32_t per_sm_blocks = std::min(smem_constrained_blocks, thread_constrained_num_blocks);
-    const uint32_t total_waves = ti_ceil_div(total_blocks, per_sm_blocks * num_sms);
-    uint32_t min_sms = num_sms;
-    if (SM90Arch::should_minimize_sms()) {
-        if (total_waves == 1) {
-            min_sms = cute::min(min_sms, total_blocks / per_sm_blocks);
-        }
-    }
-
-    GDNConfig config;
-    config.gdn_type = GDNType::Recurrent;
-    config.block_v = block_v;
-    config.block_k = shape_k;  // For recurrent, we use full SHAPE_K
-    config.swizzle_state_mode = 0;  // No swizzle for recurrent kernel
-    config.num_tma_threads = num_tma_threads;
-    config.num_math_threads = num_math_threads;
-    config.num_blocks = num_blocks;
-    config.swizzle_k_mode = 0;  // Q/K are 1D vectors, no swizzle needed
-    config.swizzle_v_mode = 0;  // V is 1D vector, no swizzle needed
-    config.swizzle_a_mode = 0;
-    config.smem_size = total_smem_size;
-    config.num_sms = min_sms;
-    config.num_tma_multicast = 1;
-    return config;
-}
 
 class SM90_BF16_GDN_Recurrent_Runtime : public LaunchRuntime<SM90_BF16_GDN_Recurrent_Runtime> {
 
@@ -138,7 +63,7 @@ static void __instantiate_kernel() {{
         {}, {}, {}, {},
         {}, {},
         {}, {}, {},
-        {}, {}, {}
+        {}, {}, {}, {}
     >);
 }}
             )",
@@ -148,6 +73,7 @@ static void __instantiate_kernel() {{
                 args.num_k_heads,
                 args.block_v,
                 args.num_blocks,
+                args.launch_config.num_multicast,
                 args.num_tma_threads,
                 args.num_math_threads,
                 get_compiled_dim(args.compiled_dims, 't', args.seq_len),
@@ -158,6 +84,7 @@ static void __instantiate_kernel() {{
         }
 
         static void launch_impl(KernelHandle& kernel, const LaunchConfigHandle& launch_config, const Args& args) {
+            printf("Launching kernel\n"); fflush(stdout);
             CUDA_CHECK(launch_kernel(kernel, launch_config,
                 args.q_tensor_map,
                 args.k_tensor_map,
@@ -169,11 +96,13 @@ static void __instantiate_kernel() {{
                 static_cast<int>(args.shape_k),
                 static_cast<int>(args.shape_v),
                 args.cu_seqlens));
+            CUDA_CHECK(cudaDeviceSynchronize());
+            printf("Kernel launched successfully\n"); fflush(stdout);
         }
 };
 
 inline void sm90_bf16_gdn_recurrent(
-    custom::Tensor& q,
+    custom::Tensor& q,          // [batch, seq_len, num_k_heads, shape_v]
     custom::Tensor& k,
     custom::Tensor& v,
     custom::Tensor& state,     // [batch, num_v_heads, shape_k, shape_v] hidden state
@@ -186,7 +115,6 @@ inline void sm90_bf16_gdn_recurrent(
     bool is_qk_norm = false
 ) {
     bool is_var_len = cu_seqlens.size() > 0;
-
     if (is_var_len) {
         // Variable length: tensors are (total_seq_len, num_heads, head_dim)
         HOST_ASSERT(q.ndim == 3 && k.ndim == 3 && v.ndim == 3,
@@ -201,21 +129,21 @@ inline void sm90_bf16_gdn_recurrent(
         const uint32_t shape_v = static_cast<uint32_t>(v.size(2));
 
         // Get kernel configuration
-        GDNConfig gdn_config = get_recurrent_config(shape_k, shape_v, num_v_heads, batch_size);
+        GDNConfig gdn_config = get_recurrent_config(shape_k, shape_v, num_v_heads, num_k_heads, batch_size);
 
         // Create TMA descriptors
         // Q: (total_seq_len, num_k_heads, shape_k) - load 1D vectors of shape_k
         CUtensorMap q_tensor_map = make_tma_2d_desc(q, shape_k, num_k_heads * total_seq_len,
-            q.stride(1), shape_k, 1, 0);
+            q.stride(1), shape_k, 1, 0, 0);
         // K: (total_seq_len, num_k_heads, shape_k)
         CUtensorMap k_tensor_map = make_tma_2d_desc(k, shape_k, num_k_heads * total_seq_len,
-            k.stride(1), shape_k, 1, 0);
+            k.stride(1), shape_k, 1, 0, ti_align(shape_k * 2, 64));
         // V: (total_seq_len, num_v_heads, shape_v) - load 1D vectors of block_v
         CUtensorMap v_tensor_map = make_tma_2d_desc(v, shape_v, num_v_heads * total_seq_len,
-            v.stride(1), gdn_config.block_v, 1, 0);
+            v.stride(1), gdn_config.block_v, 1, 0, ti_align(gdn_config.block_v * 2, 64));
         // State: (batch, num_v_heads, shape_v, shape_k) - load 2D blocks, no swizzle
         CUtensorMap state_tensor_map = make_tma_2d_desc(state, shape_k, shape_v * num_v_heads * batch_size,
-            state.stride(2), shape_k, gdn_config.block_v, 0);
+            state.stride(2), shape_k, gdn_config.block_v, 0, ti_align(shape_k * 2, 64));
 
         // Launch configuration
         LaunchConfig launch_config;
@@ -223,7 +151,7 @@ inline void sm90_bf16_gdn_recurrent(
         launch_config.gridDim = dim3(gdn_config.num_blocks, 1, 1);
         launch_config.stream = stream;
         launch_config.smem_size = static_cast<int>(gdn_config.smem_size);
-        launch_config.num_multicast = 1;
+        launch_config.num_multicast = gdn_config.num_tma_multicast;
 
         // Copy cu_seqlens to device
         int* d_cu_seqlens = nullptr;
@@ -280,29 +208,30 @@ inline void sm90_bf16_gdn_recurrent(
         const uint32_t total_seq_len = batch_size * seq_len;
 
         // Get kernel configuration
-        GDNConfig gdn_config = get_recurrent_config(shape_k, shape_v, num_v_heads, batch_size);
+
+        GDNConfig gdn_config = get_recurrent_config(shape_k, shape_v, num_v_heads, num_k_heads, batch_size);
 
         // Create TMA descriptors - reshape 4D to 3D view for TMA
         // Q: viewed as (batch*seq, num_k_heads, shape_k)
         CUtensorMap q_tensor_map = make_tma_2d_desc(q, shape_k, num_k_heads * total_seq_len,
-            q.stride(1), shape_k, 1, 0);
+            q.stride(2), shape_k, 1, 0, 0);
         // K: (total_seq_len, num_k_heads, shape_k)
         CUtensorMap k_tensor_map = make_tma_2d_desc(k, shape_k, num_k_heads * total_seq_len,
-            k.stride(1), shape_k, 1, 0);
+            k.stride(2), shape_k, 1, 0, ti_align(shape_k * 2, 64));
         // V: (total_seq_len, num_v_heads, shape_v) - load 1D vectors of block_v
         CUtensorMap v_tensor_map = make_tma_2d_desc(v, shape_v, num_v_heads * total_seq_len,
-            v.stride(1), gdn_config.block_v, 1, 0);
+            v.stride(2), gdn_config.block_v, 1, 0, ti_align(gdn_config.block_v * 2, 64));
         // State: (batch, num_v_heads, shape_v, shape_k) - load 2D blocks, no swizzle
         CUtensorMap state_tensor_map = make_tma_2d_desc(state, shape_k, shape_v * num_v_heads * batch_size,
-            state.stride(2), shape_k, gdn_config.block_v, 0);
+            state.stride(2), shape_k, gdn_config.block_v, 0, ti_align(shape_k * 2, 64));
 
         // Launch configuration
         LaunchConfig launch_config;
         launch_config.blockDim = dim3(gdn_config.num_math_threads + gdn_config.num_tma_threads, 1, 1);
-        launch_config.gridDim = dim3(gdn_config.num_sms, 1, 1);
+        launch_config.gridDim = dim3(gdn_config.num_blocks, 1, 1);
         launch_config.stream = stream;
         launch_config.smem_size = static_cast<int>(gdn_config.smem_size);
-        launch_config.num_multicast = 1;
+        launch_config.num_multicast = gdn_config.num_tma_multicast;
 
         // Build Args
         SM90_BF16_GDN_Recurrent_Runtime::Args args;

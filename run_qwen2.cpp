@@ -52,7 +52,7 @@ void single_batch_inference_testing(
     //     printf("token[%d]: %d, logit[%d]: %f\n", i, indices[i].item<int>(), i, values[i].item<float>());
     // }
     
-    custom::Tensor output = model->generate(tokens_tensor, *cublas_holder.handle_ptr, (std::byte *) cublas_holder.cublas_workspace,
+    custom::Tensor output = model->generate(tokens_tensor, *cublas_holder->handle_ptr, (std::byte *) cublas_holder->cublas_workspace,
         cublaslt_workspace_size, streams, -1, true);
     printf("output shape: %s\n", output.shape_to_string().c_str());
     custom::Tensor output_tensor = output.to(-1);

@@ -1,6 +1,5 @@
 #pragma once
-#include <fmt/format.h>
-#include <cute/tensor.hpp>
+#include <tiny_infer/utils/format.hpp>
 #include <tiny_infer/utils/device.hpp>
 #include <tiny_infer/jit/runtime.hpp>
 #include <tiny_infer/jit/compiler.hpp>

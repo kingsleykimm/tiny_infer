@@ -12,8 +12,7 @@ https://github.com/deepseek-ai/DeepGEMM/blob/main/deep_gemm/include/deep_gemm/co
 #include <cute/numeric/integer_sequence.hpp>
 #include <cutlass/numeric_types.h>
 #include <cutlass/pipeline/sm90_pipeline.hpp>
-#include <tiny_infer/utils/dtype.h>
-#include <tiny_infer/utils/tensor.h>
+
 #include <tiny_infer/utils/types.h>
 
 // Use ti_ prefix to avoid conflict with cutlass::ceil_div
@@ -21,6 +20,15 @@ template <typename TA, typename TB> CUTE_HOST_DEVICE int ti_ceil_div(TA a, TB b)
 
 // align a to b
 template <typename TA, typename TB> CUTE_HOST_DEVICE int ti_align(TA a, TB b) { return ti_ceil_div(a, b) * b; }
+
+template <typename TA, typename TB> CUTE_HOST_DEVICE constexpr int constexpr_ti_ceil_div(TA a, TB b) {
+  return (a + b - 1) / b;
+}
+
+// align a to b
+template <typename TA, typename TB> CUTE_HOST_DEVICE constexpr int constexpr_ti_align(TA a, TB b) {
+  return constexpr_ti_ceil_div(a, b) * b;
+}
 
 template <int N_, typename MMA> struct FP8MMA {
   template <size_t... Idx>
@@ -315,10 +323,11 @@ CUTLASS_DEVICE void setup_multicast_wgmma_threads(bool &signalling_thread, uint3
 
 // following DeepGEMM, custom TMA copy dispatch - only one thread should call in
 // a single CTA
+// Use void const* instead of CUtensorMap* to avoid cuda.h dependency
 template <int BLOCK_INNER, int BLOCK_OUTER, size_t SWIZZLE_SIZE, typename tdtype_t, int NDIM = 2>
-CUTE_DEVICE void tma_copy(CUtensorMap *tensor_map, cutlass::arch::ClusterTransactionBarrier *barrier,
-                          tdtype_t *smem_addr, uint32_t inner_idx, uint32_t outer_idx, int num_multicast,
-                          uint32_t batch_idx = 0) {
+__device__ __forceinline__ void tma_copy(void const *tensor_map, cutlass::arch::ClusterTransactionBarrier *barrier,
+                                         tdtype_t *smem_addr, uint32_t inner_idx, uint32_t outer_idx, int num_multicast,
+                                         uint32_t batch_idx = 0) {
   int swizzle_atom_size = BLOCK_INNER;
   if (SWIZZLE_SIZE > 0) {
     swizzle_atom_size = SWIZZLE_SIZE / cutlass::bits_to_bytes(cutlass::sizeof_bits<tdtype_t>::value);
@@ -344,10 +353,12 @@ CUTE_DEVICE void tma_copy(CUtensorMap *tensor_map, cutlass::arch::ClusterTransac
   if constexpr (NDIM == 1) {
     if (num_multicast == 1) {
       for (int i = 0; i < BLOCK_INNER / swizzle_atom_size; i++) {
-        cute::SM90_TMA_LOAD_MULTICAST_1D::copy(tensor_map, reinterpret_cast<uint64_t *>(barrier),
-                                               (1 << num_multicast) - 1,
-                                               static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL),
-                                               smem_addr + i + swizzle_atom_size, inner_idx + i * swizzle_atom_size);
+        if (cute::block_rank_in_cluster() == 0) {
+          cute::SM90_TMA_LOAD_MULTICAST_1D::copy(tensor_map, reinterpret_cast<uint64_t *>(barrier),
+                                                 (1 << num_multicast) - 1,
+                                                 static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL),
+                                                 smem_addr + i + swizzle_atom_size, inner_idx + i * swizzle_atom_size);
+        }
       }
     } else {
       for (int i = 0; i < BLOCK_INNER / swizzle_atom_size; i++) {
@@ -417,10 +428,10 @@ CUTE_DEVICE cute::GmmaDescriptor make_smem_desc(PointerType smem_ptr, const int 
 // inline ptx
 // store into shared, "l" = long, "f" = float
 CUTE_DEVICE void st_shared(const float *ptr, float val) {
-  asm volatile("st.shared.f32 [%0], %1;" ::"l"(__cvta_generic_to_shared(ptr)), "f"(val));
+  asm volatile("st.shared.f32 [%0], %1;" : : "l"(__cvta_generic_to_shared(ptr)), "f"(val) :);
 }
 
-CUTE_DEVICE void st_shared(const uint *ptr, uint val) {
+CUTE_DEVICE void st_shared(const uint32_t *ptr, uint32_t val) {
   asm volatile("st.shared.u32 [%0], %1;" ::"l"(__cvta_generic_to_shared(ptr)), "r"(val));
 }
 
@@ -433,49 +444,57 @@ CUTE_DEVICE void st_shared(const uint4 *ptr, uint4 val) {
                "r"(val.z), "r"(val.w));
 }
 
-CUTE_DEVICE float ld_shared(const float *ptr) {
+CUTE_DEVICE float ld_shared(float *ptr) {
   float ret;
-  asm volatile("ld.shared.f32 %0, [%1];" : "=f"(ret) : "l"(__cvta_generic_to_shared(ptr)));
+  asm volatile("ld.shared.f32 %0, [%1];" : "=f"(ret) : "l"(__cvta_generic_to_shared(ptr)) : "memory");
   return ret;
 }
 
-CUTE_DEVICE float2 ld_shared(const float2 *ptr) {
+CUTE_DEVICE float2 ld_shared(float2 *ptr) {
   float ret1, ret2;
-  asm volatile("ld.shared.v2.f32 {%0, %1}, [%2];" : "=f"(ret1), "=f"(ret2) : "l"(__cvta_generic_to_shared(ptr)));
+  asm volatile("ld.shared.v2.f32 {%0, %1}, [%2];"
+               : "=f"(ret1), "=f"(ret2)
+               : "l"(__cvta_generic_to_shared(ptr))
+               : "memory");
   return make_float2(ret1, ret2);
 }
 
-CUTE_DEVICE float4 ld_shared(const float4 *ptr) {
+CUTE_DEVICE float4 ld_shared(float4 *ptr) {
   float ret1, ret2, ret3, ret4;
   asm volatile("ld.shared.v4.f32 {%0, %1, %2, %3}, [%4];"
                : "=f"(ret1), "=f"(ret2), "=f"(ret3), "=f"(ret4)
-               : "l"(__cvta_generic_to_shared(ptr)));
+               : "l"(__cvta_generic_to_shared(ptr))
+               : "memory");
   return make_float4(ret1, ret2, ret3, ret4);
 }
 
-CUTE_DEVICE __nv_bfloat162 ld_sharedbf16x2(const __nv_bfloat16 *ptr) {
+CUTE_DEVICE __nv_bfloat162 ld_sharedbf16x2(__nv_bfloat16 *ptr) {
   uint32_t ret;
-  asm volatile("ld.shared.u32 %0, [%1];" : "=r"(ret) : "l"(__cvta_generic_to_shared(ptr)));
+  asm volatile("ld.shared.u32 %0, [%1];" : "=r"(ret) : "l"(__cvta_generic_to_shared(ptr)) : "memory");
   return *reinterpret_cast<__nv_bfloat162 *>(&ret);
 }
 
-CUTE_DEVICE uint32_t ld_shared(const uint32_t *ptr) {
+CUTE_DEVICE uint32_t ld_shared(uint32_t *ptr) {
   uint32_t ret;
-  asm volatile("ld.shared.u32 %0, [%1];" : "=r"(ret) : "l"(__cvta_generic_to_shared(ptr)));
+  asm volatile("ld.shared.u32 %0, [%1];" : "=r"(ret) : "l"(__cvta_generic_to_shared(ptr)) : "memory");
   return ret;
 }
 
-CUTE_DEVICE uint2 ld_shared(const uint2 *ptr) {
-  uint ret1, ret2;
-  asm volatile("ld.shared.v2.u32 {%0, %1}, [%2]" : "=r"(ret1), "=r"(ret2) : "l"(__cvta_generic_to_shared(ptr)));
+CUTE_DEVICE uint2 ld_shared(uint2 *ptr) {
+  uint32_t ret1, ret2;
+  asm volatile("ld.shared.v2.u32 {%0, %1}, [%2];"
+               : "=r"(ret1), "=r"(ret2)
+               : "l"(__cvta_generic_to_shared(ptr))
+               : "memory");
   return make_uint2(ret1, ret2);
 }
 
-CUTE_DEVICE uint4 ld_shared(const uint4 *ptr) {
-  uint ret1, ret2, ret3, ret4;
+CUTE_DEVICE uint4 ld_shared(uint4 *ptr) {
+  uint32_t ret1, ret2, ret3, ret4;
   asm volatile("ld.shared.v4.u32 {%0, %1, %2, %3}, [%4];"
                : "=r"(ret1), "=r"(ret2), "=r"(ret3), "=r"(ret4)
-               : "l"(__cvta_generic_to_shared(ptr)));
+               : "l"(__cvta_generic_to_shared(ptr))
+               : "memory");
   return make_uint4(ret1, ret2, ret3, ret4);
 }
 

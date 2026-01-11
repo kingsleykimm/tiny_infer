@@ -2,6 +2,7 @@
 #include <driver_types.h>
 #include <tiny_infer/utils/error.hpp>
 #include <tiny_infer/jit/utils/common.hpp>
+#include <tiny_infer/utils/device.hpp>
 #include <cuda.h>
 
 
@@ -44,6 +45,6 @@ inline LaunchConfigHandle create_launch_config(
         attr.value.clusterDim = {num_multicast, 1, 1};
         launch_handle.attrs = &attr;
         launch_handle.numAttrs = 1;
-    }   
+    }
     return launch_handle;
 }

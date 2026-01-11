@@ -11,9 +11,9 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <cute/arch/copy_sm90_desc.hpp>
-#include <cute/tensor.hpp>
+#include <cute/container/array_aligned.hpp>
+#include <cute/layout.hpp>
 #include <cutlass/arch/barrier.h>
-#include <cutlass/cutlass.h>
 
 template <class SMemLayoutA> struct RMSNormSharedStorage {
   cute::array_aligned<float, cute::cosize_v<SMemLayoutA>, 128> A_arr;

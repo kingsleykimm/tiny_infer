@@ -1,6 +1,7 @@
 #pragma once
 #include <cuda.h>
 #include <cuda_runtime_api.h>
+#include <nvrtc.h>
 #include <iostream>
 
 static void HOST_WARNING_(const char * msg, const char * file, int line)
@@ -38,6 +39,14 @@ static void cuda_check_error_(CUresult result, const char * file, int line)
     }
 }
 
+static void nvrtc_check_error_(nvrtcResult result, const char * file, int line) {
+    if (result != NVRTC_SUCCESS) {
+        const char * error_string = nvrtcGetErrorString(result);
+        printf("NVRTC ERROR: %s in %s:%d\n", error_string, file, line);
+        exit (EXIT_FAILURE);
+    }
+}
+
 #define CUDA_CHECK(error) cuda_check_error_(error, __FILE__, __LINE__)
 
 // Debug synchronization - only active when CUDA_DEBUG_SYNC is defined
@@ -54,12 +63,6 @@ static void cuda_check_error_(CUresult result, const char * file, int line)
     #define CUDA_SYNC_DEBUG() ((void)0)
 #endif
 
-#ifndef DEVICE_ASSERT
-#define DEVICE_ASSERT(cond) \
-do { \
-    if (not (cond)) { \
-        printf("Assertion failed: %s:%d, condition: %s\n", __FILE__, __LINE__, #cond); \
-        asm("trap;"); \
-    } \
-} while (0)
-#endif
+
+
+#define NVRTC_CHECK(error) nvrtc_check_error_(error, __FILE__, __LINE__);

@@ -117,8 +117,8 @@ inline void cast(custom::Tensor &inp, custom::Tensor &out, std::optional<custom:
   size_t nelem = inp.nelem();
 
   // Get number of SMs for grid limiting
-  int num_sms = device_prop.get_num_sms();
-  int maxThreadsPerSM = device_prop.get_prop()->maxThreadsPerMultiProcessor;
+  int num_sms = device_prop->get_num_sms();
+  int maxThreadsPerSM = device_prop->get_prop()->maxThreadsPerMultiProcessor;
 
   // Calculate grid size, capped to avoid launching too many blocks
   int max_blocks = num_sms * maxThreadsPerSM / block_size; // 512

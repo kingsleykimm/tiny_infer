@@ -7,7 +7,7 @@ source .env
 
 # === Load required modules ===
 source /etc/profile.d/lmod.sh 2>/dev/null || true
-module load gcc/11.4.0 rust 2>/dev/null || true
+module load gcc/14.2.0
 
 # === Force CUDA 12.9 - override any module system variables ===
 export CUDA_HOME=/localtmp/cuda-12.9

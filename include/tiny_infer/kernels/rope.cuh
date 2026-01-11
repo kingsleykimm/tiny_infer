@@ -3,11 +3,11 @@
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
+#include <tiny_infer/utils/device.hpp>
 #include <tiny_infer/utils/dtype.h>
 #include <tiny_infer/utils/error.hpp>
 #include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/utils/utils.h>
-#include <tiny_infer/utils/device.hpp>
 
 // =============================================================================
 // INTERLEAVED RoPE kernels (original RoFormer style)
@@ -188,7 +188,7 @@ inline void RoPE_impl(T *A, float rope_theta, size_t batch_size, size_t num_head
 
   if (seq_len > 1) {
     int total_num_blocks = batch_size * num_heads * seq_len;
-    auto prop = device_prop.get_prop();
+    auto prop = device_prop->get_prop();
     int num_device_blocks = prop->maxBlocksPerMultiProcessor * prop->multiProcessorCount;
 
     if (total_num_blocks > num_device_blocks) {

@@ -3,6 +3,7 @@
 #include "error.hpp"
 #include <memory>
 #include "cublas_common.h"
+#include <tiny_infer/jit/utils/lazy_init.hpp>
 
 
 struct DeviceProps {
@@ -39,6 +40,7 @@ struct DeviceProps {
         size_t get_smem_size() {
             return get_prop()->sharedMemPerBlock;
         }
+    
 };
 
 struct CublasHolder {
@@ -63,5 +65,9 @@ struct CublasHolder {
     }
 };
 
-static DeviceProps device_prop;
-static CublasHolder cublas_holder;
+static auto device_prop = LazyInit<DeviceProps>( []() ->std::shared_ptr<DeviceProps> {
+    return std::make_shared<DeviceProps>();
+});
+static auto cublas_holder = LazyInit<CublasHolder>( []() ->std::shared_ptr<CublasHolder> {
+    return std::make_shared<CublasHolder>();
+});

@@ -2,7 +2,7 @@
 #include <tiny_infer/jit/utils/culib.hpp>
 #include <tiny_infer/jit/utils/files.hpp>
 #include <cuda.h>
-#include <fmt/format.h>
+#include <tiny_infer/utils/format.hpp>
 #include <string>
 #include <memory>
 #include <regex>

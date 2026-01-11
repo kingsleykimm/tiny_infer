@@ -1,6 +1,5 @@
 #pragma once
-#include <fmt/base.h>
-#include <fmt/format.h>
+#include <tiny_infer/utils/format.hpp>
 #include <chrono>
 #include <filesystem>
 #include <random>

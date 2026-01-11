@@ -9,8 +9,7 @@ remember that the minimum tma payload size is 128 bytes - this should be account
 
 #pragma once
 #include "tiny_infer/jit/utils/sm90_arch.hpp"
-#include <fmt/format.h>
-#include <cute/tensor.hpp>
+#include <tiny_infer/utils/format.hpp>
 #include <tiny_infer/utils/device.hpp>
 #include <tiny_infer/jit/runtime.hpp>
 #include <tiny_infer/jit/compiler.hpp>
@@ -28,7 +27,7 @@ class SM90_BF16_GDN_Chunked_Runtime : LaunchRuntime<SM90_BF16_GDN_Chunked_Runtim
             uint32_t chunk_size;
             uint32_t num_k_heads, num_v_heads;
             uint32_t block_k;
-            uint32_t num_sms;
+            uint32_t num_blocks;
             uint32_t num_math_threads, num_tma_threads;
             uint32_t swizzle_k_mode, swizzle_v_mode, swizzle_a_mode;
             uint32_t seq_len;
@@ -59,7 +58,7 @@ static void __instantiate_kernel() {{
     auto kernel_ptr = reinterpret_cast<void *>(&sm90_bf16_compute_u_w<
         {}, {}, {}, {},
         {}, {}, {},
-        {}, {}, {},
+        {}, {}, {}, {},
         {}, {}, {},
         {}, {}
     >);
@@ -70,7 +69,7 @@ static void __instantiate_kernel() {{
             get_compiled_dim(args.compiled_dims, 'b', args.batch_size),
             args.chunk_size,
             args.num_v_heads, args.num_k_heads, args.block_k,
-            args.num_sms, args.num_tma_threads, args.num_math_threads,
+            args.num_blocks, args.launch_config.num_multicast, args.num_tma_threads, args.num_math_threads,
             args.swizzle_k_mode, args.swizzle_v_mode, args.swizzle_a_mode,
             get_compiled_dim(args.compiled_dims, 't', args.seq_len),
             args.is_var_len
@@ -79,6 +78,7 @@ static void __instantiate_kernel() {{
         }
 
         static void launch_impl(KernelHandle& kernel, const LaunchConfigHandle& launch_config, const Args& args) {
+            printf("Launching kernel\n"); fflush(stdout);
             CUDA_CHECK(launch_kernel(kernel, launch_config,
                 args.k_tensor_map, args.v_tensor_map, args.u_tensor_map, args.w_tensor_map,
                 args.batch_size, args.shape_T,
@@ -102,7 +102,7 @@ inline void sm90_bf16_compute_u_w(
     if (is_var_len) {
         // Variable length sequences: tensors are (total_seq_len, num_heads, head_dim)
         HOST_ASSERT(k.ndim == 3 && v.ndim == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
-
+        
         const uint32_t batch_size = static_cast<uint32_t>(cu_seqlens.size() - 1);
         const uint32_t total_seq_len = static_cast<uint32_t>(k.size(0));
         const uint32_t num_k_heads = static_cast<uint32_t>(k.size(1));
@@ -114,26 +114,27 @@ inline void sm90_bf16_compute_u_w(
         std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens, chunk_size);
 
         // Get kernel configuration from heuristics
-        GDNConfig gdn_config = get_uw_config(k_head_dim, v_head_dim, total_seq_len, num_v_heads, chunk_size);
+        GDNConfig gdn_config = get_uw_config<true>(k_head_dim, v_head_dim, 1, 0, chunk_indices.size(), num_v_heads, chunk_size);
 
         // Create TMA descriptors for all tensors
         // K tensor: (total_seq_len, num_k_heads, k_head_dim)
+        // remember to revise these l2 promotion sizes - 
         CUtensorMap k_tensor_map = make_tma_3d_desc(k, k_head_dim, num_k_heads, total_seq_len,
-            k.stride(1), k.stride(0), gdn_config.block_k, chunk_size, 1, gdn_config.swizzle_k_mode);
+            k.stride(1), k.stride(0), gdn_config.block_k, chunk_size, 1, gdn_config.swizzle_k_mode, ti_align(k_head_dim * 2, 64));
         // V tensor: (total_seq_len, num_v_heads, v_head_dim)
         CUtensorMap v_tensor_map = make_tma_3d_desc(v, v_head_dim, num_v_heads, total_seq_len,
-            v.stride(1), v.stride(0), gdn_config.block_v, chunk_size, 1, gdn_config.swizzle_v_mode);
+            v.stride(1), v.stride(0), gdn_config.block_v, chunk_size, 1, gdn_config.swizzle_v_mode, ti_align(v_head_dim * 2, 64));
         // U tensor: same layout as V (output)
         CUtensorMap u_tensor_map = make_tma_3d_desc(u, v_head_dim, num_v_heads, total_seq_len,
-            u.stride(1), u.stride(0), gdn_config.block_v, chunk_size, 1, gdn_config.swizzle_v_mode);
+            u.stride(1), u.stride(0), gdn_config.block_v, chunk_size, 1, gdn_config.swizzle_v_mode, ti_align(v_head_dim * 2, 64));
         // W tensor: same layout as K (output)
         CUtensorMap w_tensor_map = make_tma_3d_desc(w, k_head_dim, num_k_heads, total_seq_len,
-            w.stride(1), w.stride(0), gdn_config.block_k, chunk_size, 1, gdn_config.swizzle_k_mode);
+            w.stride(1), w.stride(0), gdn_config.block_k, chunk_size, 1, gdn_config.swizzle_k_mode, ti_align(k_head_dim * 2, 64));
 
         // Set up launch configuration - persistent scheduler uses num_sms as grid size
         LaunchConfig launch_config = {
             dim3(gdn_config.num_math_threads + gdn_config.num_tma_threads, 1, 1),
-            dim3(gdn_config.num_sms, 1, 1),
+            dim3(gdn_config.num_blocks, 1, 1),
             stream,
             static_cast<int>(gdn_config.smem_size),
             1  // num_multicast
@@ -158,7 +159,7 @@ inline void sm90_bf16_compute_u_w(
         args.num_k_heads = num_k_heads;
         args.num_v_heads = num_v_heads;
         args.block_k = gdn_config.block_k;
-        args.num_sms = gdn_config.num_sms;
+        args.num_blocks = gdn_config.num_blocks;
         args.num_math_threads = gdn_config.num_math_threads;
         args.num_tma_threads = gdn_config.num_tma_threads;
         args.swizzle_k_mode = gdn_config.swizzle_k_mode;
@@ -190,7 +191,7 @@ inline void sm90_bf16_compute_u_w(
     else {
         // Fixed length sequences: tensors are (batch_size, seq_len, num_heads, head_dim)
         HOST_ASSERT(k.ndim == 4 && v.ndim == 4, "Fixed length expects 4D tensors (batch, seq, heads, dim)");
-
+        HOST_ASSERT(beta.ndim == 3 && beta.size(0) == k.size(0) && beta.size(1) == k.size(1) && beta.size(2) == k.size(2), "Beta must be 3D and match k and v dimensions");
         const uint32_t batch_size = static_cast<uint32_t>(k.size(0));
         const uint32_t seq_len = static_cast<uint32_t>(k.size(1));
         const uint32_t num_k_heads = static_cast<uint32_t>(k.size(2));
@@ -201,21 +202,21 @@ inline void sm90_bf16_compute_u_w(
         const uint32_t total_seq_len = batch_size * seq_len;
 
         // Get kernel configuration from heuristics
-        GDNConfig gdn_config = get_uw_config(k_head_dim, v_head_dim, total_seq_len, num_v_heads, chunk_size);
+        GDNConfig gdn_config = get_uw_config<false>(k_head_dim, v_head_dim, batch_size, seq_len, 0, num_v_heads, chunk_size);
 
         // Create TMA descriptors - reshape 4D to 3D view for TMA
         // K tensor: viewed as (batch*seq, num_k_heads, k_head_dim)
         CUtensorMap k_tensor_map = make_tma_3d_desc(k, k_head_dim, num_k_heads, total_seq_len,
-            k.stride(2), k.stride(1), gdn_config.block_k, chunk_size, 1, gdn_config.swizzle_k_mode);
+            k.stride(2), k.stride(1), gdn_config.block_k, chunk_size, 1, gdn_config.swizzle_k_mode, ti_align(k_head_dim * 2, 64));
         // V tensor: viewed as (batch*seq, num_v_heads, v_head_dim)
         CUtensorMap v_tensor_map = make_tma_3d_desc(v, v_head_dim, num_v_heads, total_seq_len,
-            v.stride(2), v.stride(1), gdn_config.block_v, chunk_size, 1, gdn_config.swizzle_v_mode);
+            v.stride(2), v.stride(1), gdn_config.block_v, chunk_size, 1, gdn_config.swizzle_v_mode, ti_align(v_head_dim * 2, 64));
         // U tensor: same layout as V (output)
         CUtensorMap u_tensor_map = make_tma_3d_desc(u, v_head_dim, num_v_heads, total_seq_len,
-            u.stride(2), u.stride(1), gdn_config.block_v, chunk_size, 1, gdn_config.swizzle_v_mode);
+            u.stride(2), u.stride(1), gdn_config.block_v, chunk_size, 1, gdn_config.swizzle_v_mode, ti_align(v_head_dim * 2, 64));
         // W tensor: same layout as K (output)
         CUtensorMap w_tensor_map = make_tma_3d_desc(w, k_head_dim, num_k_heads, total_seq_len,
-            w.stride(2), w.stride(1), gdn_config.block_k, chunk_size, 1, gdn_config.swizzle_k_mode);
+            w.stride(2), w.stride(1), gdn_config.block_k, chunk_size, 1, gdn_config.swizzle_k_mode, ti_align(k_head_dim * 2, 64));
 
         // Set up launch configuration - persistent scheduler uses num_sms as grid size
         LaunchConfig launch_config = {
@@ -235,7 +236,7 @@ inline void sm90_bf16_compute_u_w(
         args.num_k_heads = num_k_heads;
         args.num_v_heads = num_v_heads;
         args.block_k = gdn_config.block_k;
-        args.num_sms = gdn_config.num_sms;
+        // args.num_sms = gdn_config.num_sms;
         args.num_math_threads = gdn_config.num_math_threads;
         args.num_tma_threads = gdn_config.num_tma_threads;
         args.swizzle_k_mode = gdn_config.swizzle_k_mode;

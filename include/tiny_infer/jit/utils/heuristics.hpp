@@ -212,19 +212,19 @@ inline std::tuple<int, int, int> get_transpose_config(
         // we want high intra-sm occupancy,
         // but also high grid occupancy
         
-        bool valid = smem_size < device_prop.get_smem_size();
+        bool valid = smem_size < device_prop->get_smem_size();
         if (valid) {
-            int num_blocks_per_sm = device_prop.get_prop()->sharedMemPerMultiprocessor / smem_size;
+            int num_blocks_per_sm = device_prop->get_prop()->sharedMemPerMultiprocessor / smem_size;
             
             // Potential issue #3: num_blocks_per_sm could be 0 if smem_size is very large
             if (num_blocks_per_sm == 0) continue;
             
             for (const auto thread : num_threads_candidates) {
                 // Potential issue #4: Need to check thread count doesn't exceed max threads per block
-                if (thread > device_prop.get_prop()->maxThreadsPerBlock) continue;
+                if (thread > device_prop->get_prop()->maxThreadsPerBlock) continue;
                 
-                int actual_blocks_per_sm = std::min(num_blocks_per_sm, device_prop.get_prop()->maxThreadsPerMultiProcessor / thread);
-                float occupancy = (float) actual_blocks_per_sm * thread / device_prop.get_prop()->maxThreadsPerMultiProcessor;
+                int actual_blocks_per_sm = std::min(num_blocks_per_sm, device_prop->get_prop()->maxThreadsPerMultiProcessor / thread);
+                float occupancy = (float) actual_blocks_per_sm * thread / device_prop->get_prop()->maxThreadsPerMultiProcessor;
                 if (occupancy > best_sm_occupancy) {
                     best_sm_occupancy = occupancy;
                     best_block_mn = block_mn;
@@ -245,10 +245,103 @@ inline std::tuple<int, int, int> get_transpose_config(
     return std::make_tuple(best_block_mn, best_threads, best_smem_size);
 }
 
+inline GDNConfig get_recurrent_config(
+    const uint32_t& shape_k,
+    const uint32_t& shape_v,
+    const uint32_t& num_v_heads,
+    const uint32_t& num_k_heads,
+    const uint32_t& batch_size,
+    const uint32_t& num_sms = SM90Arch::kMaxSMs
+) {
+    
+    constexpr size_t bf16_size = 2;
+    constexpr int smem_capacity = SM90Arch::kMaxSharedMemoryPerBlock;
+
+    // Block V should tile the V dimension - use full shape_v if it fits
+    HOST_ASSERT(shape_v >= 64 && shape_v % 64 == 0, "Shape_v doesn't fit minimum TMA load requirements");
+    HOST_ASSERT(shape_k >= 64 && shape_k % 64 == 0, "Shape_k doesn't fit minimum TMA load requirements");
+    const uint32_t block_v = std::min(shape_v, (uint32_t)64);
+    const uint32_t num_blocks = ti_ceil_div(shape_v, block_v);
+
+    // Calculate shared memory requirements matching kernel layout:
+    // state: SHAPE_K * BLOCK_V
+    // query: SHAPE_K
+    // key: SHAPE_K
+    // value: BLOCK_V
+    // barriers
+    const uint32_t smem_hidden_size = ti_align(bf16_size * shape_k * block_v, 128);
+    const uint32_t smem_q_size = ti_align(bf16_size * shape_k, 128);
+    const uint32_t smem_k_size = ti_align(bf16_size * shape_k, 128);
+    const uint32_t smem_v_size = ti_align(bf16_size * block_v, 128);
+    const uint32_t smem_barrier_size = ti_align(SM90Arch::get_barrier_size() * 2, 128);
+
+    const uint32_t total_smem_size = smem_hidden_size + smem_q_size + smem_k_size +
+                                     smem_v_size + smem_barrier_size;
+
+    if (total_smem_size > static_cast<uint32_t>(smem_capacity)) {
+        std::string msg = "GDN recurrent kernel shared memory exceeds capacity: " +
+            std::to_string(total_smem_size) + " > " + std::to_string(smem_capacity);
+        HOST_ERROR(msg.c_str());
+    }
+
+    // Thread configuration: TMA threads for loading, math threads for compute
+    // Math warps should equal BLOCK_V for 1-warp-per-row processing
+    const uint32_t num_math_warps = std::min(block_v, (uint32_t)8); // up to 8 warps = 256 threads
+    const uint32_t num_math_threads = num_math_warps * 32;
+    const uint32_t num_tma_threads = 128; // One wg for TMA
+    uint32_t num_multicast = std::min(SM90Arch::kMaxMulticast, std::max(1u, num_v_heads / num_k_heads));
+
+    const uint32_t smem_constrained_blocks = smem_capacity / total_smem_size;
+    const uint32_t thread_constrained_num_blocks = SM90Arch::kMaxThreadsPerSM / (num_math_threads + num_tma_threads);
+    uint32_t total_blocks = num_blocks * num_v_heads * batch_size;
+
+    const uint32_t per_sm_blocks = (std::min(smem_constrained_blocks, thread_constrained_num_blocks) / num_multicast) * num_multicast;
+    
+    const uint32_t total_waves = ti_ceil_div(total_blocks, per_sm_blocks * num_sms);
+    uint32_t min_sms = num_sms;
+    if (SM90Arch::should_minimize_sms()) {
+        if (total_waves == 1) { // total_blocks < per_sm_blocks * num_sms
+            min_sms = ti_ceil_div(total_blocks, per_sm_blocks);
+            // min_sms = std::max(1u, std::min(min_sms, total_blocks / per_sm_blocks));
+        }
+        else {
+            // if total_blocks > total_waves, then we can decrease the number of sms
+            uint32_t possible = ti_align(ti_ceil_div(total_blocks, total_waves), per_sm_blocks);
+            if (possible > min_sms * per_sm_blocks) { 
+                printf("total blocks : %d, total waves : %d, possible sms : %d, min_sms : %d ", total_blocks, total_waves, possible, min_sms);
+                HOST_ASSERT(false, "error : possible sms is larger than hardware limits");
+            }
+            min_sms = possible / per_sm_blocks;
+        }
+    }
+    // what is the actual grid dim here? - min_sms * per_sm_blocks
+
+
+    GDNConfig config;
+    config.gdn_type = GDNType::Recurrent;
+    config.block_v = block_v;
+    config.block_k = shape_k;  // For recurrent, we use full SHAPE_K
+    config.swizzle_state_mode = 0;  // No swizzle for recurrent kernel
+    config.num_tma_threads = num_tma_threads;
+    config.num_math_threads = num_math_threads;
+    config.num_blocks = min_sms * per_sm_blocks;
+    config.swizzle_k_mode = 0;  // Q/K are 1D vectors, no swizzle needed
+    config.swizzle_v_mode = 0;  // V is 1D vector, no swizzle needed
+    config.swizzle_a_mode = 0;
+    config.smem_size = total_smem_size;
+    config.num_sms = min_sms;
+    config.num_tma_multicast = num_multicast;
+    return config;
+}
+
+
+template <bool kIsVarLen>
 inline GDNConfig get_uw_config(
     const uint32_t & shape_k,
     const uint32_t & shape_v,
-    const uint32_t & total_seq_len,
+    const uint32_t & batch_size,
+    const uint32_t & seq_len,
+    const uint32_t & chunk_indices_length,
     const uint32_t & num_v_heads,
     const uint32_t & chunk_size = 64,
     const uint32_t & num_sms = SM90Arch::kMaxSMs
@@ -269,6 +362,8 @@ inline GDNConfig get_uw_config(
     // Calculate shared memory size matching recompute_u_w kernel layout
     const uint32_t smem_k_size = ti_align(bf16_size * chunk_size * shape_k, 1024);
     const uint32_t smem_v_size = ti_align(bf16_size * chunk_size * shape_v, 1024);
+    const uint32_t smem_u_size = ti_align(bf16_size * chunk_size * shape_v, 1024);
+    const uint32_t smem_w_size = ti_align(bf16_size * chunk_size * shape_k, 1024);
     const uint32_t smem_a_size = ti_align(bf16_size * chunk_size * chunk_size, 128);
     const uint32_t smem_beta_size = ti_align(bf16_size * chunk_size, 128);
     const uint32_t smem_barrier_size = ti_align(SM90Arch::get_barrier_size(), 128);
@@ -285,27 +380,42 @@ inline GDNConfig get_uw_config(
             ", chunk_size=" + std::to_string(chunk_size) + ")";
         HOST_ERROR(msg.c_str());
     }
-
-    uint32_t min_sms = num_sms;
-    if (SM90Arch::should_minimize_sms()) {
-        uint32_t total_blocks = ti_ceil_div(total_seq_len, chunk_size) * num_v_heads;
-        if (total_blocks < num_sms) min_sms = total_blocks;
-    }
-
-    // Thread configuration - default to 128 for both math and TMA threads
+     // Thread configuration - default to 128 for both math and TMA threads
     // Math threads need at least one warpgroup (128 threads) for WGMMA
     // TMA threads need at least one warp (32 threads)
-    constexpr uint32_t default_num_math_threads = 128;
-    constexpr uint32_t default_num_tma_threads = 128;
+    constexpr uint32_t num_math_threads = 128;
+    constexpr uint32_t num_tma_threads = 128;
+
+    const uint32_t smem_constrained_blocks = smem_capacity / total_smem_size;
+    const uint32_t thread_constrained_num_blocks = SM90Arch::kMaxThreadsPerSM / (num_math_threads + num_tma_threads);
+    uint32_t total_blocks;
+    if (kIsVarLen) {
+        total_blocks = chunk_indices_length * num_v_heads;
+    }
+    else {
+        total_blocks = ti_ceil_div(seq_len, chunk_size) * batch_size * num_v_heads;
+    }
+
+    const uint32_t per_sm_blocks = std::min(smem_constrained_blocks, thread_constrained_num_blocks) ;
+    const uint32_t total_waves = ti_ceil_div(total_blocks, per_sm_blocks * num_sms);
+
+    uint32_t min_sms = num_sms;
+    // this strategy prioritizes "SM Packing" instead of SM distribution, ensuring that any active SMs
+    // are fully occupied
+    if (SM90Arch::should_minimize_sms()) {
+        if (total_waves == 1) { // total_blocks < per_sm_blocks * num_sms
+            min_sms = ti_ceil_div(total_blocks, per_sm_blocks);
+        }
+    }
 
     GDNConfig config;
     config.gdn_type = GDNType::Chunked;
     config.block_v = shape_v;
     config.block_k = block_k;
     config.swizzle_state_mode = 0;
-    config.num_tma_threads = default_num_tma_threads;
-    config.num_math_threads = default_num_math_threads;
-    config.num_blocks = 0; // determined at runtime based on sequence length
+    config.num_tma_threads = num_tma_threads;
+    config.num_math_threads = num_math_threads;
+    config.num_blocks = min_sms * per_sm_blocks; // determined at runtime based on sequence length
     config.swizzle_k_mode = static_cast<uint32_t>(swizzle_k_mode);
     config.swizzle_v_mode = static_cast<uint32_t>(swizzle_v_mode);
     config.swizzle_a_mode = static_cast<uint32_t>(swizzle_a_mode);

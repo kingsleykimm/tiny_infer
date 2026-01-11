@@ -33,7 +33,7 @@ set(TOKENIZER_CPP_PATH ${CMAKE_SOURCE_DIR}/third_party/tokenizers-cpp)
 add_subdirectory(${TOKENIZER_CPP_PATH} tokenizers EXCLUDE_FROM_ALL)
 
 # Find CUDA
-find_package(CUDAToolkit REQUIRED COMPONENTS cudart cublas cublasLt nvml cuda_driver)
+find_package(CUDAToolkit REQUIRED COMPONENTS cudart cublas cublasLt nvml cuda_driver nvrtc nvJitLink)
 
 # Fallback: manually locate cudadevrt if CMake didn’t define CUDA::cudadevrt
 if(NOT TARGET CUDA::cudadevrt)
@@ -194,6 +194,17 @@ if(USE_CUTLASS)
         endif()
         set(_cutlass_dir "${CUTLASS_ROOT}")
         message(STATUS "Using CUTLASS from CUTLASS_ROOT=${CUTLASS_ROOT}")
+
+        # Copy CUTE/CUTLASS headers into include/tiny_infer/ for JIT compilation
+        set(JIT_INCLUDE_DIR "${CMAKE_SOURCE_DIR}/include")
+        set(CUTE_DST "${JIT_INCLUDE_DIR}/cute")
+        set(CUTLASS_DST "${JIT_INCLUDE_DIR}/cutlass")
+
+        if(NOT EXISTS "${CUTE_DST}" OR NOT EXISTS "${CUTLASS_DST}")
+            message(STATUS "Copying CUTE/CUTLASS headers to ${JIT_INCLUDE_DIR} for JIT compilation")
+            file(COPY "${_cutlass_dir}/include/cute" DESTINATION "${JIT_INCLUDE_DIR}")
+            file(COPY "${_cutlass_dir}/include/cutlass" DESTINATION "${JIT_INCLUDE_DIR}")
+        endif()
     elseif(CUTLASS_FETCH)
         include(FetchContent)
         
@@ -216,6 +227,18 @@ if(USE_CUTLASS)
         FetchContent_MakeAvailable(cutlass)
         set(_cutlass_dir "${cutlass_SOURCE_DIR}")
         message(STATUS "Using CUTLASS from ${_cutlass_dir}")
+
+        # Copy CUTE/CUTLASS headers into include/tiny_infer/ for JIT compilation
+        # This mirrors DeepGEMM's approach of bundling these headers with the library
+        set(JIT_INCLUDE_DIR "${CMAKE_SOURCE_DIR}/include/")
+        set(CUTE_DST "${JIT_INCLUDE_DIR}/cute")
+        set(CUTLASS_DST "${JIT_INCLUDE_DIR}/cutlass")
+
+        if(NOT EXISTS "${CUTE_DST}" OR NOT EXISTS "${CUTLASS_DST}")
+            message(STATUS "Copying CUTE/CUTLASS headers to ${JIT_INCLUDE_DIR} for JIT compilation")
+            file(COPY "${_cutlass_dir}/include/cute" DESTINATION "${JIT_INCLUDE_DIR}")
+            file(COPY "${_cutlass_dir}/include/cutlass" DESTINATION "${JIT_INCLUDE_DIR}")
+        endif()
     else()
         message(FATAL_ERROR "USE_CUTLASS is ON but CUTLASS_ROOT is empty and CUTLASS_FETCH is OFF")
     endif()
@@ -253,7 +276,7 @@ if(NOT DEFINED TORCH_VARIANT)
     # GPU_COMPUTE_CAPABILITY can be "90a", "90", or "900" - normalize to 2-digit
     # Compare against 2-digit values (90=Hopper, 80=Ampere, 70=Volta)
     if(_gpu_capability GREATER_EQUAL 90)
-        set(TORCH_VARIANT cu124)
+        set(TORCH_VARIANT cu128)
     elseif(_gpu_capability GREATER_EQUAL 80)
         set(TORCH_VARIANT cu122)
     elseif(_gpu_capability GREATER_EQUAL 70)
@@ -358,8 +381,8 @@ target_include_directories(tiny_infer PUBLIC
     ${TOKENIZER_CPP_PATH}/include
 )
 target_compile_definitions(tiny_infer PUBLIC ${TORCH_DEFINITIONS} FMT_HEADER_ONLY)
-target_link_libraries(tiny_infer PUBLIC ${TORCH_LIBRARIES} 
-CUDA::cudart CUDA::cudadevrt CUDA::cuda_driver tokenizers_cpp minja stdc++ gcc_s )
+target_link_libraries(tiny_infer PUBLIC ${TORCH_LIBRARIES}
+CUDA::cudart CUDA::cudadevrt CUDA::cuda_driver CUDA::nvrtc CUDA::nvJitLink tokenizers_cpp minja stdc++ gcc_s )
 set_target_properties(tiny_infer PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     CUDA_SEPARABLE_COMPILATION ON
