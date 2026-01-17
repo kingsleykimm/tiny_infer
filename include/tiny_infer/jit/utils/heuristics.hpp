@@ -289,7 +289,15 @@ inline GDNConfig get_recurrent_config(
     const uint32_t num_math_warps = std::min(block_v, (uint32_t)8); // up to 8 warps = 256 threads
     const uint32_t num_math_threads = num_math_warps * 32;
     const uint32_t num_tma_threads = 128; // One wg for TMA
-    uint32_t num_multicast = std::min(SM90Arch::kMaxMulticast, std::max(1u, num_v_heads / num_k_heads));
+    // For recurrent kernel, limit multicast to 2 for cluster synchronization stability
+    // Higher multicast values cause "cluster target block not present" errors due to
+    // complex synchronization requirements between TMA loads and barrier operations
+    constexpr uint32_t kRecurrentMaxMulticast = 2;
+    uint32_t num_multicast = std::min(kRecurrentMaxMulticast, std::max(1u, num_v_heads / num_k_heads));
+    if ((num_v_heads / num_k_heads) % num_multicast != 0) {
+        num_multicast = 1;
+    }
+    // HOST_ASSERT((num_v_heads / num_k_heads) % num_multicast == 0, "Multicast needs to divide group size for correct answers");
 
     const uint32_t smem_constrained_blocks = smem_capacity / total_smem_size;
     const uint32_t thread_constrained_num_blocks = SM90Arch::kMaxThreadsPerSM / (num_math_threads + num_tma_threads);
@@ -365,10 +373,10 @@ inline GDNConfig get_uw_config(
     const uint32_t smem_u_size = ti_align(bf16_size * chunk_size * shape_v, 1024);
     const uint32_t smem_w_size = ti_align(bf16_size * chunk_size * shape_k, 1024);
     const uint32_t smem_a_size = ti_align(bf16_size * chunk_size * chunk_size, 128);
-    const uint32_t smem_beta_size = ti_align(bf16_size * chunk_size, 128);
+    const uint32_t smem_beta_size = ti_align(bf16_size * chunk_size * 8, 128);
     const uint32_t smem_barrier_size = ti_align(SM90Arch::get_barrier_size(), 128);
 
-    const uint32_t total_smem_size = smem_k_size + smem_v_size + smem_a_size +
+    const uint32_t total_smem_size = smem_k_size + smem_v_size + smem_a_size + smem_u_size + smem_w_size + 
                                      smem_beta_size + smem_barrier_size;
 
     // Validate shared memory usage
@@ -405,6 +413,16 @@ inline GDNConfig get_uw_config(
     if (SM90Arch::should_minimize_sms()) {
         if (total_waves == 1) { // total_blocks < per_sm_blocks * num_sms
             min_sms = ti_ceil_div(total_blocks, per_sm_blocks);
+            // min_sms = std::max(1u, std::min(min_sms, total_blocks / per_sm_blocks));
+        }
+        else {
+            // if total_blocks > total_waves, then we can decrease the number of sms
+            uint32_t possible = ti_align(ti_ceil_div(total_blocks, total_waves), per_sm_blocks);
+            if (possible > min_sms * per_sm_blocks) { 
+                printf("total blocks : %d, total waves : %d, possible sms : %d, min_sms : %d ", total_blocks, total_waves, possible, min_sms);
+                HOST_ASSERT(false, "error : possible sms is larger than hardware limits");
+            }
+            min_sms = possible / per_sm_blocks;
         }
     }
 

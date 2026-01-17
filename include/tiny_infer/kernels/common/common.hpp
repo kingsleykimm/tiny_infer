@@ -64,6 +64,7 @@ struct CUTE_SWIZZLE {
 
 // Helper to apply swizzle with proper 128-bit normalization
 // NVIDIA swizzling operates at 128-bit (16-byte) granularity
+// returns the elem offset, NOT byte offset
 template <typename SwizzleOp, typename dtype_t>
 CUTE_HOST_DEVICE constexpr uint32_t swizzle_offset(SwizzleOp swizzle, uint32_t logical_idx) {
     constexpr uint32_t kBytesPerSwizzleUnit = 16;  // 128 bits
@@ -80,6 +81,74 @@ CUTE_HOST_DEVICE constexpr uint32_t swizzle_offset(SwizzleOp swizzle, uint32_t l
 template <typename SwizzleOp, typename dtype_t>
 CUTE_HOST_DEVICE constexpr uint32_t swizzle_offset(SwizzleOp swizzle, uint32_t row, uint32_t col, uint32_t row_stride) {
     return swizzle_offset<SwizzleOp, dtype_t>(swizzle, row * row_stride + col);
+}
+
+// Compute physical element offset for STSM-stored WGMMA output
+// This matches the layout produced by stmatrix.sync.aligned.m8n8.x2.shared.b16
+// storing WGMMA 64xN accumulators with swizzled layout
+//
+// The STSM layout has:
+// - 4 warps, each handling 16 rows (M=64 / 4 warps)
+// - Within each warp's region: data arranged for bank-conflict-free WGMMA access
+// - 128-byte swizzle atoms (64 bf16 elements per atom width)
+//
+// Parameters:
+//   mat_row, mat_col: logical matrix position
+//   row_stride: number of columns in the matrix (e.g., 64 for 64x64)
+//   kSwizzleMode: swizzle size in bytes (e.g., 128)
+//
+// Returns: physical element offset (NOT byte offset)
+template <typename dtype_t, uint32_t kSwizzleMode, uint32_t BLOCK_M>
+CUTE_HOST_DEVICE constexpr uint32_t stsm_wgmma_offset(uint32_t mat_row, uint32_t mat_col) {
+    constexpr uint32_t kNumBankGroupBytes = 16;
+    constexpr uint32_t kElemsPerBankGroup = kNumBankGroupBytes / sizeof(dtype_t);  // 8 for bf16
+    constexpr uint32_t kRowsPerWarp = 16;  // WGMMA M=64 / 4 warps
+    constexpr uint32_t kSwizzleAtomWidth = kSwizzleMode / sizeof(dtype_t);  // 64 for 128-byte swizzle
+    
+    // Which warp's region contains this row
+    uint32_t warp_idx = mat_row / kRowsPerWarp;
+    uint32_t row_in_warp = mat_row % kRowsPerWarp;
+    
+    // Which swizzle atom (column group) this column is in
+    uint32_t atom_offset = mat_col / kSwizzleAtomWidth;
+    uint32_t col_in_atom = mat_col % kSwizzleAtomWidth;
+    
+    // The stmatrix m8n8.x2 layout arranges data in 8x8 tiles
+    // Within the swizzle atom, find the 8-column tile and position
+    uint32_t tile_col = col_in_atom / kElemsPerBankGroup;  // which 8-element tile (0-7 for 64-wide atom)
+    uint32_t elem_in_tile = col_in_atom % kElemsPerBankGroup;  // position within tile (0-7)
+    
+    // The m8n8 tile layout: 8 rows x 8 cols
+    // Within each warp's 16 rows, we have 2 vertical 8-row groups
+    uint32_t row_tile = row_in_warp / 8;  // 0 or 1
+    uint32_t row_in_tile = row_in_warp % 8;  // 0-7
+    
+    // Compute bank_group_index matching the STSM store pattern
+    // The STSM uses: bank_group_index = in_atom_offset + lane_idx * 8
+    // where lane_idx encodes position within the m8n8 block
+    //
+    // For reading: we reverse this mapping
+    // row (in STSM formula) = bank_group_index / 8 = lane_idx 
+    // col (in STSM formula) = bank_group_index % 8 = in_atom_offset
+    //
+    // The lane_idx in stmatrix corresponds to: row_in_tile + row_tile * 8 + tile_col * 2
+    // (This is the stmatrix thread-to-position mapping)
+    uint32_t stsm_row = row_in_tile + row_tile * 8;  // 0-15 range for rows within warp
+    uint32_t stsm_col = tile_col;  // 0-7 for 8 bank groups
+    
+    // Compute byte offset then convert to element offset
+    // byte_offset = atom_offset * row_stride * kSwizzleMode + 
+    //               warp_idx * kRowsPerWarp * kSwizzleMode +
+    //               stsm_row * kSwizzleMode + 
+    //               stsm_col * kNumBankGroupBytes +
+    //               elem_in_tile * sizeof(dtype_t)
+    uint32_t byte_offset = atom_offset * BLOCK_M * kSwizzleMode +
+                           warp_idx * kRowsPerWarp * kSwizzleMode +
+                           stsm_row * (kSwizzleMode) +
+                           stsm_col * kNumBankGroupBytes +
+                           elem_in_tile * sizeof(dtype_t);
+    
+    return byte_offset / sizeof(dtype_t);
 }
 
 

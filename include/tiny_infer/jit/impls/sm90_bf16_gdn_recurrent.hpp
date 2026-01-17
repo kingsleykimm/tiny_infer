@@ -84,6 +84,8 @@ static void __instantiate_kernel() {{
         }
 
         static void launch_impl(KernelHandle& kernel, const LaunchConfigHandle& launch_config, const Args& args) {
+            // printf("Grid: %d, Cluster: %d, Grid %% Cluster: %d, Smem: %d\n",
+            //     args.launch_config.gridDim.x, args.launch_config.num_multicast, args.launch_config.gridDim.x % args.launch_config.num_multicast, args.launch_config.smem_size);
             printf("Launching kernel\n"); fflush(stdout);
             CUDA_CHECK(launch_kernel(kernel, launch_config,
                 args.q_tensor_map,
@@ -130,7 +132,6 @@ inline void sm90_bf16_gdn_recurrent(
 
         // Get kernel configuration
         GDNConfig gdn_config = get_recurrent_config(shape_k, shape_v, num_v_heads, num_k_heads, batch_size);
-
         // Create TMA descriptors
         // Q: (total_seq_len, num_k_heads, shape_k) - load 1D vectors of shape_k
         CUtensorMap q_tensor_map = make_tma_2d_desc(q, shape_k, num_k_heads * total_seq_len,
@@ -151,7 +152,7 @@ inline void sm90_bf16_gdn_recurrent(
         launch_config.gridDim = dim3(gdn_config.num_blocks, 1, 1);
         launch_config.stream = stream;
         launch_config.smem_size = static_cast<int>(gdn_config.smem_size);
-        launch_config.num_multicast = gdn_config.num_tma_multicast;
+        launch_config.num_multicast = 1;
 
         // Copy cu_seqlens to device
         int* d_cu_seqlens = nullptr;
@@ -225,13 +226,35 @@ inline void sm90_bf16_gdn_recurrent(
         CUtensorMap state_tensor_map = make_tma_2d_desc(state, shape_k, shape_v * num_v_heads * batch_size,
             state.stride(2), shape_k, gdn_config.block_v, 0, ti_align(shape_k * 2, 64));
 
+
+        uint32_t total_work = ti_ceil_div(shape_v, gdn_config.block_v) * num_v_heads * batch_size;
+        printf("=== Launch Config Debug ===\n");
+        printf("  Grid: num_blocks=%u, multicast=%u\n", gdn_config.num_blocks, gdn_config.num_tma_multicast);
+        printf("  Block: math_threads=%u, tma_threads=%u, total=%u\n", 
+               gdn_config.num_math_threads, gdn_config.num_tma_threads, 
+               gdn_config.num_math_threads + gdn_config.num_tma_threads);
+        printf("  Smem: %u bytes\n", gdn_config.smem_size);
+        printf("  Work: batch=%u, v_heads=%u, v_blocks=%u, total_work=%u\n",
+               batch_size, num_v_heads, ti_ceil_div(shape_v, gdn_config.block_v), total_work);
+        printf("  Template params: shape_k=%u, shape_v=%u, num_k_heads=%u, num_v_heads=%u, block_v=%u\n",
+               shape_k, shape_v, num_k_heads, num_v_heads, gdn_config.block_v);
+        printf("  Strides (bytes): Q/K=%zu, V=%zu, State=%zu\n", 
+               q.stride(2) * 2, v.stride(2) * 2, state.stride(2) * 2);
+        printf("  Grid %% cluster = %u (must be 0)\n", gdn_config.num_blocks % gdn_config.num_tma_multicast);
+        printf("  Persistent iters per CTA = %u\n", ti_ceil_div(total_work, gdn_config.num_blocks));
+        fflush(stdout);
+
+        // Verify grid divisibility by cluster
+        HOST_ASSERT(gdn_config.num_blocks % gdn_config.num_tma_multicast == 0,
+            "Grid dimension must be divisible by cluster dimension!");
+        
         // Launch configuration
         LaunchConfig launch_config;
         launch_config.blockDim = dim3(gdn_config.num_math_threads + gdn_config.num_tma_threads, 1, 1);
         launch_config.gridDim = dim3(gdn_config.num_blocks, 1, 1);
         launch_config.stream = stream;
         launch_config.smem_size = static_cast<int>(gdn_config.smem_size);
-        launch_config.num_multicast = gdn_config.num_tma_multicast;
+        launch_config.num_multicast = 1;
 
         // Build Args
         SM90_BF16_GDN_Recurrent_Runtime::Args args;

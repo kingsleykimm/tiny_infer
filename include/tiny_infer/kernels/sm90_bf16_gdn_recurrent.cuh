@@ -1,3 +1,4 @@
+#include "cute/arch/cluster_sm90.hpp"
 #include <cute/arch/copy_sm90_desc.hpp>
 #include <cute/arch/copy_sm90_tma.hpp>
 #include <cute/arch/mma_sm90_gmma.hpp>
@@ -73,8 +74,8 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
   if (warpIdx == kNumMathThreads / 32 && lane_predicate) {
     tma_barrier->init(1);
     math_barrier->init(kNumTMAMulticast * kNumMathThreads / 32);
-    cutlass::arch::fence_barrier_init();
   }
+  cutlass::arch::fence_barrier_init();
 
   (kNumTMAMulticast > 1) ? cute::cluster_sync() : __syncthreads();
 
@@ -88,8 +89,8 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
   if (threadIdx.x >= kNumMathThreads) {
     // cutlass::arch::warpgroup_reg_dealloc<kNumTMARegisters>();
     while (scheduler.get_next_block(v_block_idx, v_head_idx, k_head_idx, batch_index)) {
-      int T;
-      int bos, eos;
+      size_t T;
+      size_t bos, eos;
       if constexpr (kIsVarLen) {
         bos = __ldg(cu_seqlens + batch_index);
         eos = __ldg(cu_seqlens + batch_index + 1);
@@ -104,22 +105,23 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
 
 #pragma unroll 1
         for (int seq_idx = 0; seq_idx < T; seq_idx++, advance_pipeline()) {
-          uint32_t num_tma_multicast = kNumTMAMulticast;
+          uint32_t num_tma_multicast = scheduler.get_effective_multicast();
+          // uint32_t num_tma_multicast = 1;
           // math_barrier->wait(tma_state.phase());
-          math_barrier->wait(phase ^ 1);
+          math_barrier[0].wait(phase ^ 1);
 
           auto &barrier = tma_barrier[0];
 
           // note make sure to include multicast here
+
           tma_copy<SHAPE_K, 1, 0, __nv_bfloat16, 2>(&q_tensor_map, &barrier, query, 0,
-                                                    (bos + seq_idx) * kNumKHeads + k_head_idx, kNumTMAMulticast);
+                                                    (bos + seq_idx) * kNumKHeads + k_head_idx, num_tma_multicast);
           tma_copy<SHAPE_K, 1, 0, __nv_bfloat16, 2>(&k_tensor_map, &barrier, key, 0,
-                                                    (bos + seq_idx) * kNumKHeads + k_head_idx, kNumTMAMulticast);
+                                                    (bos + seq_idx) * kNumKHeads + k_head_idx, num_tma_multicast);
           tma_copy<BLOCK_V, 1, 0, __nv_bfloat16, 2>(&v_tensor_map, &barrier, value, v_block_idx * BLOCK_V,
                                                     (bos + seq_idx) * kNumVHeads + v_head_idx, 1);
 
           if (seq_idx == 0) {
-            cute::tma_store_wait<0>();
             if constexpr (kIsInitialState) {
               tma_copy<SHAPE_K, BLOCK_V, 0, __nv_bfloat16, 2>(
                   &state_tensor_map, &barrier, state, 0,
@@ -144,16 +146,16 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
     // cutlass::arch::warpgroup_reg_alloc<kNumMathRegisters>();
     auto math_barrier_arrive = [&]() {
       if constexpr (kNumTMAMulticast == 1) {
-        (lane_predicate) ? math_barrier->arrive() : void();
+        (lane_idx == 0) ? math_barrier[0].arrive() : void();
       } else {
-        (lane_idx < kNumTMAMulticast) ? math_barrier->arrive() : void();
+        math_barrier[0].arrive(lane_idx, lane_idx < kNumTMAMulticast);
       }
     };
     while (scheduler.get_next_block(v_block_idx, v_head_idx, k_head_idx, batch_index)) {
-      if (cute::thread0()) {
-        printf("v_block_idx : %d, v_head_idx : %d, k_head_idx : %d, batch_index : %d \n", v_block_idx, v_head_idx,
-               k_head_idx, batch_index);
-      }
+      // if (cute::thread0()) {
+      //   printf("v_block_idx : %d, v_head_idx : %d, k_head_idx : %d, batch_index : %d \n", v_block_idx, v_head_idx,
+      //          k_head_idx, batch_index);
+      // }
       constexpr uint32_t numRowsPerWarp = BLOCK_V / kNumMathWarps;
       using vec_load = VEC_LOAD<SHAPE_K * cutlass::sizeof_bits<__nv_bfloat16>::value>;
       using load_type = typename vec_load::ptr_type;
@@ -170,8 +172,8 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
 
       // current stage is loaded into
 
-      int T;
-      int bos, eos;
+      size_t T;
+      size_t bos, eos;
       if constexpr (kIsVarLen) {
         bos = __ldg(cu_seqlens + batch_index);
         eos = __ldg(cu_seqlens + batch_index + 1);
@@ -187,7 +189,7 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
       // wait for the previous tma store to finish before we can start writing into the new state shared memory
       for (int seq_idx = 0; seq_idx < T; seq_idx++, advance_pipeline()) {
         __nv_bfloat16 beta = __ldg(beta_ptr + (bos + seq_idx) * kNumVHeads + v_head_idx);
-        tma_barrier->wait(phase);
+        tma_barrier[0].wait(phase);
         // initial state load from gmem -> smem -> rmem
         if (seq_idx == 0) {
 
@@ -298,8 +300,9 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
           if (lane_predicate) {
             // if (blockIdx.x == 0 && warpIdx == 0)
             //   printf("storing to : %d\n", (bos + seq_idx));
-            out[(bos + seq_idx) * kNumVHeads * SHAPE_V + v_head_idx * SHAPE_V + v_block_idx * BLOCK_V + row] =
-                Sq_accum_bf16;
+            size_t offset = (bos + seq_idx) * static_cast<size_t>(kNumVHeads) * SHAPE_V + v_head_idx * SHAPE_V +
+                            v_block_idx * BLOCK_V + row;
+            out[offset] = Sq_accum_bf16;
             // __stcs(out + (bos + seq_idx) * kNumVHeads * SHAPE_V + v_head_idx * SHAPE_V + v_block_idx * BLOCK_V + row,
             //        Sq_accum_bf16);
           }
@@ -307,23 +310,25 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
         }
 
         // we are done with all the QKV tensors for current token
-        math_barrier_arrive();
-      }
-      cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
+        if (seq_idx < T - 1) {
+          math_barrier_arrive();
+        }
+        cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
 #pragma unroll
-      for (int row_offset = 0; row_offset < numRowsPerWarp; row_offset++) {
-        int row = warpIdx + row_offset * kNumMathWarps;
-        float *shifted_state = state_regs + SHAPE_K / 32 * row_offset;
+        for (int row_offset = 0; row_offset < numRowsPerWarp; row_offset++) {
+          int row = warpIdx + row_offset * kNumMathWarps;
+          float *shifted_state = state_regs + SHAPE_K / 32 * row_offset;
 #pragma unroll
-        for (int col = lane_idx * kNumVec; col < SHAPE_K; col += threadLoadSize) {
-          uint32_t offset = row * SHAPE_K + col;
-          __nv_bfloat16 state_bf16[kNumVec];
+          for (int col = lane_idx * kNumVec; col < SHAPE_K; col += threadLoadSize) {
+            uint32_t offset = row * SHAPE_K + col;
+            __nv_bfloat16 state_bf16[kNumVec];
 #pragma unroll
-          for (int j = 0; j < kNumVec; j++) {
-            state_bf16[j] = __float2bfloat16(shifted_state[j]);
+            for (int j = 0; j < kNumVec; j++) {
+              state_bf16[j] = __float2bfloat16(shifted_state[j]);
+            }
+            st_shared(reinterpret_cast<const vec_load_ptr *>(state + offset),
+                      *reinterpret_cast<vec_load_ptr *>(&state_bf16[0]));
           }
-          st_shared(reinterpret_cast<const vec_load_ptr *>(state + offset),
-                    *reinterpret_cast<vec_load_ptr *>(&state_bf16[0]));
         }
       }
       cute::tma_store_fence();
@@ -333,7 +338,10 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
                                       (batch_index * kNumVHeads + v_head_idx) * SHAPE_V + v_block_idx * BLOCK_V);
         cute::tma_store_arrive();
       }
-      __syncwarp();
+      // Signal TMA warp AFTER TMA store is issued to prevent race condition
+      // where TMA warp's tma_store_wait<0>() executes before store is issued
+      cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
+      math_barrier_arrive();
     }
   }
 }

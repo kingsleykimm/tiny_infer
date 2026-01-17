@@ -4,6 +4,7 @@ However, in order for me to still learn instead of blindly transferring these
 kernels over, I'm going to write them in full CutLASS, which DeepGEMM chooses
 not to do.
 */
+#pragma once
 #include "common/scheduler.cuh"
 #include "common/sm90_utils.cuh"
 #include "cute/arch/cluster_sm90.hpp"

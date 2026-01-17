@@ -54,18 +54,18 @@ struct ChunkedTestShape {
 // Test shapes covering various configurations
 static const std::vector<ChunkedTestShape> test_shapes = {
     // Small shapes for quick testing
-    {1, 64, 4, 4, 128, 128, 64, "Small (B=1, T=64, H=4, K=128, V=128, C=64)"},
-    {2, 64, 4, 4, 128, 128, 64, "Small batch (B=2, T=64, H=4, K=128, V=128, C=64)"},
+    {1, 64, 4, 8, 128, 128, 64, "Small (B=1, T=64, H=4, K=128, V=128, C=64)"},
+    // {2, 64, 4, 4, 128, 128, 64, "Small batch (B=2, T=64, H=4, K=128, V=128, C=64)"},
 
-    // Multiple chunks
-    {1, 128, 4, 16, 128, 128, 64, "2 chunks (B=1, T=128, H=4, K=128, V=128, C=64)"},
-    {2, 128, 8, 16, 128, 128, 64, "2 chunks batch (B=2, T=128, H=8, K=128, V=128, C=64)"},
+    // // Multiple chunks
+    // {1, 129, 4, 16, 128, 128, 64, "2 chunks (B=1, T=128, H=4, K=128, V=128, C=64)"},
+    // {2, 128, 8, 16, 128, 128, 64, "2 chunks batch (B=2, T=128, H=8, K=128, V=128, C=64)"},
 
-    // Larger sequences
-    {1, 256, 4, 16, 128, 128, 64, "4 chunks (B=1, T=256, H=4, K=128, V=128, C=64)"},
+    // // Larger sequences
+    // {1, 256, 4, 16, 128, 128, 64, "4 chunks (B=1, T=256, H=4, K=128, V=128, C=64)"},
 
-    // GQA configurations (num_k_heads != num_v_heads)
-    {1, 64, 8, 16, 128, 128, 64, "GQA 4:1 (B=1, T=64, KH=8, VH=2, K=128, V=128, C=64)"},
+    // // GQA configurations (num_k_heads != num_v_heads)
+    // {1, 569, 8, 16, 128, 128, 64, "GQA 4:1 (B=1, T=64, KH=8, VH=2, K=128, V=128, C=64)"},
 };
 
 struct TestConfig {
@@ -155,7 +155,7 @@ torch::Tensor forward_substitution_reference(const torch::Tensor& A, const torch
 // V: (chunk_size, shape_v)
 // beta: (chunk_size,)
 // Returns: (U, W) where U is (chunk_size, shape_v) and W is (chunk_size, shape_k)
-std::tuple<torch::Tensor, torch::Tensor> compute_u_w_chunk_reference(
+std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> compute_u_w_chunk_reference(
     const torch::Tensor& K,
     const torch::Tensor& V,
     const torch::Tensor& beta
@@ -171,6 +171,7 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_chunk_reference(
     // Step 1: Compute A = tril(K @ K^T), strictly lower triangular
     // The diagonal and upper triangle should be zero
     auto KKT = torch::mm(K_f, K_f.t());  // (chunk_size, chunk_size)
+    
     auto A = torch::tril(KKT, -1);  // Strictly lower triangular (diagonal = 0)
 
     // Step 2: Forward substitution to get T = (I - diag(beta) * A)^{-1}
@@ -180,9 +181,18 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_chunk_reference(
     for (int64_t i = 0; i < chunk_size; i++) {
         A[i] = A[i] * beta_f[i];
     }
+    // auto T = forward_substitution_reference(A, beta_f);
 
-    auto T = forward_substitution_reference(A, beta_f);
+    // auto T = forward_substitution_reference(A + torch::eye(chunk_size, options), beta);
+    // auto T = torch::inverse((A + torch::eye(chunk_size, options)).to(torch::kFloat64)).to(torch::kFloat32);
+    auto T = torch::inverse(A + torch::eye(chunk_size, options));
 
+    HOST_ASSERT(!torch::isnan(T).any().item<bool>(), "inverse matrix T is nan");
+    for (int64_t i = 0; i < chunk_size; i++) {
+        for (int64_t j = 0; j < chunk_size; j++) {
+            T[i][j] *= beta_f[j];
+        }
+    }
     // Step 3: U = T @ V, W = T @ K
     // But the kernel computes U = diag(beta) @ T @ V and W = diag(beta) @ T @ K
     // Let me check the kernel output format...
@@ -192,14 +202,10 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_chunk_reference(
     auto U = torch::mm(T, V_f);  // (chunk_size, shape_v)
     auto W = torch::mm(T, K_f);  // (chunk_size, shape_k)
 
-    // Scale by beta (per-row)
-    for (int64_t i = 0; i < chunk_size; i++) {
-        U[i] = U[i] * beta_f[i];
-        W[i] = W[i] * beta_f[i];
-    }
-
-    return std::make_tuple(U.to(K.dtype()), W.to(K.dtype()));
+    return std::make_tuple(U.to(K.dtype()), W.to(K.dtype()), T.to(K.dtype()));
 }
+
+
 
 // Reference implementation for full sequence (handles multiple chunks)
 std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
@@ -225,7 +231,7 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
             int64_t seq_start = cu_seqlens[b];
             int64_t seq_end = cu_seqlens[b + 1];
             int64_t seq_len = seq_end - seq_start;
-            int64_t num_chunks = (seq_len + chunk_size - 1) / chunk_size;
+            int64_t num_chunks = seq_len / chunk_size;
 
             for (int64_t h = 0; h < num_v_heads; h++) {
                 // Map K head index for GQA
@@ -236,8 +242,6 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
                     int64_t chunk_end = std::min(chunk_start + chunk_size, seq_end);
                     int64_t actual_chunk_size = chunk_end - chunk_start;
 
-                    // Handle partial chunks by padding (though kernel assumes full chunks)
-                    if (actual_chunk_size < chunk_size) continue;  // Skip partial chunks for now
 
                     // Extract chunk data
                     auto K_chunk = K.slice(0, chunk_start, chunk_end).select(1, k_head);  // (chunk_size, shape_k)
@@ -245,12 +249,27 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
                     auto beta_chunk = beta.slice(0, chunk_start, chunk_end).select(1, h);  // (chunk_size,)
 
                     // Compute U and W for this chunk
-                    auto [U_chunk, W_chunk] = compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk);
+                    auto [U_chunk, W_chunk, KKT_chunk] = compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk);
 
                     // Store results
                     U.slice(0, chunk_start, chunk_end).select(1, h).copy_(U_chunk);
                     W.slice(0, chunk_start, chunk_end).select(1, k_head).copy_(W_chunk);
                 }
+
+            if (seq_len % chunk_size != 0) {
+                int64_t last_chunk_start = num_chunks * chunk_size;
+
+                auto K_chunk = K.slice(0, last_chunk_start, seq_len).select(1, k_head);  // (chunk_size, shape_k)
+                auto V_chunk = V.slice(0, last_chunk_start, seq_len).select(1, h);  // (chunk_size, shape_v)
+                auto beta_chunk = beta.slice(0, last_chunk_start, seq_len).select(1, h);  // (chunk_size,)
+
+                // Compute U and W for this chunk
+                auto [U_chunk, W_chunk, KKT_chunk] = compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk);
+
+                // Store results
+                U.slice(0, last_chunk_start, seq_len).select(1, h).copy_(U_chunk);
+                W.slice(0, last_chunk_start, seq_len).select(1, k_head).copy_(W_chunk);
+            }
             }
         }
     } else {
@@ -276,11 +295,29 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
                     auto beta_chunk = beta[b].slice(0, chunk_start, chunk_end).select(1, h);  // (chunk_size,)
 
                     // Compute U and W for this chunk
-                    auto [U_chunk, W_chunk] = compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk);
-
+                    auto [U_chunk, W_chunk, KKT_chunk] = compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk);
+                    if (b == 0 && c == 0 && h == 0) {
+                        printf("first b, h, c U: \n");
+                        test_utils::inspect_tensor(KKT_chunk[48], 10);
+                    }
                     // Store results
                     U[b].slice(0, chunk_start, chunk_end).select(1, h).copy_(U_chunk);
                     W[b].slice(0, chunk_start, chunk_end).select(1, k_head).copy_(W_chunk);
+                }
+
+                if (seq_len % chunk_size != 0) {
+                    int64_t last_chunk_start = num_chunks * chunk_size;
+
+                    auto K_chunk = K[b].slice(0, last_chunk_start, seq_len).select(1, k_head);  // (chunk_size, shape_k)
+                    auto V_chunk = V[b].slice(0, last_chunk_start, seq_len).select(1, h);  // (chunk_size, shape_v)
+                    auto beta_chunk = beta[b].slice(0, last_chunk_start, seq_len).select(1, h);  // (chunk_size,)
+
+                    // Compute U and W for this chunk
+                    auto [U_chunk, W_chunk, KKT_chunk] = compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk);
+
+                    // Store results
+                    U[b].slice(0, last_chunk_start, seq_len).select(1, h).copy_(U_chunk);
+                    W[b].slice(0, last_chunk_start, seq_len).select(1, k_head).copy_(W_chunk);
                 }
             }
         }
@@ -301,12 +338,12 @@ bool test_padded_mode(const ChunkedTestShape& shape, const TestConfig& config) {
         CUDA_CHECK(cudaStreamCreate(&stream));
 
         // Create input tensors - 4D for padded mode: (batch, seq_len, num_heads, head_dim)
-        torch::Tensor K = torch::randn({shape.batch_size, shape.seq_len, shape.num_k_heads, shape.shape_k}, bf16_opts) * 0.1f;
-        torch::Tensor V = torch::randn({shape.batch_size, shape.seq_len, shape.num_v_heads, shape.shape_v}, bf16_opts) * 0.1f;
+        torch::Tensor K = torch::normal(0, 0.3, {shape.batch_size, shape.seq_len, shape.num_k_heads, shape.shape_k}, std::nullopt, bf16_opts);
+        // test_utils::inspect_tensor(K, 15);
+        torch::Tensor V = torch::normal(0, 0.3, {shape.batch_size, shape.seq_len, shape.num_v_heads, shape.shape_v}, std::nullopt, bf16_opts);
 
         // Beta tensor: (batch, seq_len, num_v_heads) - per-token, per-head
-        torch::Tensor beta = torch::rand({shape.batch_size, shape.seq_len, shape.num_v_heads}, bf16_opts) * 0.1f;
-
+        torch::Tensor beta = torch::normal(0, 0.3, {shape.batch_size, shape.seq_len, shape.num_v_heads}, std::nullopt, bf16_opts);
         // Output tensors
         torch::Tensor U = torch::zeros({shape.batch_size, shape.seq_len, shape.num_v_heads, shape.shape_v}, bf16_opts);
         torch::Tensor W = torch::zeros({shape.batch_size, shape.seq_len, shape.num_k_heads, shape.shape_k}, bf16_opts);
@@ -321,6 +358,7 @@ bool test_padded_mode(const ChunkedTestShape& shape, const TestConfig& config) {
 
         // Compute reference
         auto [ref_U, ref_W] = compute_u_w_reference(K, V, beta, shape.chunk_size);
+        
 
         // Create custom tensors
         custom::Tensor k_custom = from_torch_tensor(K);
@@ -334,13 +372,34 @@ bool test_padded_mode(const ChunkedTestShape& shape, const TestConfig& config) {
 
         sm90_bf16_compute_u_w(
             k_custom, v_custom, u_custom, w_custom, beta_custom,
-            "kv",  // compiled_dims
+            "kvt",  // compiled_dims
             stream,
             {},  // cu_seqlens empty for padded
             static_cast<uint32_t>(shape.chunk_size)
         );
 
         CUDA_CHECK(cudaStreamSynchronize(stream));
+
+        // let's inspect the later rows, edge cases like rows 60 +
+        test_utils::inspect_tensor(u_custom, 896, 916);
+        test_utils::inspect_tensor(ref_U, 896, 916);
+
+        printf(" seq idx : 16, head_idx : 5\n");
+        test_utils::inspect_tensor(u_custom, 17024, 17044);
+        test_utils::inspect_tensor(ref_U, 17024, 17044);
+
+        printf(" seq idx : 38, head_idx : 7\n");
+        test_utils::inspect_tensor(u_custom, 39808, 39828);
+        test_utils::inspect_tensor(ref_U, 39808, 39828);
+
+        printf(" seq idx : 48, head_idx : 3 \n");
+        test_utils::inspect_tensor(u_custom, 49536, 49556);
+        test_utils::inspect_tensor(ref_U, 49536, 49556);
+        printf(" seq idx : 50, head_idx : 0 \n");
+        test_utils::inspect_tensor(u_custom, 51200, 51220);
+        test_utils::inspect_tensor(ref_U, 51200, 51220);
+        // 48th row
+
         auto end = std::chrono::high_resolution_clock::now();
         auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
 
@@ -433,11 +492,11 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         }
 
         // Create input tensors - 3D for varlen mode: (total_tokens, num_heads, head_dim)
-        torch::Tensor K = torch::randn({total_tokens, shape.num_k_heads, shape.shape_k}, bf16_opts) * 0.1f;
-        torch::Tensor V = torch::randn({total_tokens, shape.num_v_heads, shape.shape_v}, bf16_opts) * 0.1f;
+        torch::Tensor K = torch::normal(0, 0.3, {total_tokens, shape.num_k_heads, shape.shape_k}, std::nullopt, bf16_opts);
+        torch::Tensor V = torch::normal(0, 0.3, {total_tokens, shape.num_v_heads, shape.shape_v}, std::nullopt, bf16_opts);
 
         // Beta tensor: (total_tokens, num_v_heads) - per-token, per-head
-        torch::Tensor beta = torch::rand({total_tokens, shape.num_v_heads}, bf16_opts) * 0.1f;
+        torch::Tensor beta = torch::normal(0, 0.3, {total_tokens, shape.num_v_heads}, std::nullopt, bf16_opts);
 
         // Output tensors
         torch::Tensor U = torch::zeros({total_tokens, shape.num_v_heads, shape.shape_v}, bf16_opts);

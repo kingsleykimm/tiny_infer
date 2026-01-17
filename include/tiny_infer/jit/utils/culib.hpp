@@ -16,7 +16,21 @@ CUresult launch_kernel(KernelHandle& kernel, const LaunchConfigHandle& launch_co
     // array of void pointers, args... expands the parameter pack, and takes per-addresses
     // const_cast needed because CUDA API takes void** but doesn't modify the data
     void* kernelParams[] = {const_cast<void*>(static_cast<const void*>(&args))...};
-    return cuLaunchKernelEx(&launch_config, kernel, kernelParams, nullptr);
+    
+    printf("  Launching kernel: grid=(%u,%u,%u), block=(%u,%u,%u), smem=%u, numAttrs=%u\n",
+           launch_config.gridDimX, launch_config.gridDimY, launch_config.gridDimZ,
+           launch_config.blockDimX, launch_config.blockDimY, launch_config.blockDimZ,
+           launch_config.sharedMemBytes, launch_config.numAttrs);
+    fflush(stdout);
+    
+    CUresult result = cuLaunchKernelEx(&launch_config, kernel, kernelParams, nullptr);
+    
+    if (result != CUDA_SUCCESS) {
+        const char* error_str;
+        cuGetErrorString(result, &error_str);
+        printf("  cuLaunchKernelEx FAILED: %s (code %d)\n", error_str, result);
+    }
+    return result;
 }
 
 inline LaunchConfigHandle create_launch_config(
@@ -39,12 +53,24 @@ inline LaunchConfigHandle create_launch_config(
     launch_handle.gridDimZ = gridDim.z;
     launch_handle.hStream= (CUstream)stream;
     launch_handle.sharedMemBytes = smem_size;
+    launch_handle.attrs = nullptr;
+    launch_handle.numAttrs = 0;
     static CUlaunchAttribute attr;
     if (num_multicast > 1) {
+        // Verify grid is divisible by cluster dimension
+        if (gridDim.x % num_multicast != 0) {
+            printf("ERROR: gridDim.x=%u is not divisible by cluster size=%u\n", 
+                   gridDim.x, num_multicast);
+        }
         attr.id = CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION;
-        attr.value.clusterDim = {num_multicast, 1, 1};
+        attr.value.clusterDim.x = num_multicast;
+        attr.value.clusterDim.y = 1;
+        attr.value.clusterDim.z = 1;
         launch_handle.attrs = &attr;
         launch_handle.numAttrs = 1;
+        
+        printf("  Cluster launch: grid=%u, cluster=%u, blocks_per_cluster=%u\n",
+               gridDim.x, num_multicast, gridDim.x / num_multicast);
     }
     return launch_handle;
 }

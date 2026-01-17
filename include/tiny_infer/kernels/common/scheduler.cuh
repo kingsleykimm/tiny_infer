@@ -226,7 +226,11 @@ struct RecurrentGDNScheduler {
   int shape_k, shape_v;
   int cur_block_idx;
   int current_iter = -1;
-  int num_blocks, num_heads, batch_size, num_v_blocks;
+  int num_heads, batch_size, num_v_blocks;
+  int num_blocks;
+  bool is_valid_work = true;
+  int actual_num_blocks;
+  bool is_peer_cta_alive = true;
 
   __device__ __forceinline__ RecurrentGDNScheduler(int shape_v, int batch_size) {
     // calculate grid size and place them in a cluster together, so when writing partial sums it's easier to write
@@ -234,7 +238,13 @@ struct RecurrentGDNScheduler {
     this->shape_v = shape_v;
     this->batch_size = batch_size;
     this->num_v_blocks = ti_ceil_div(shape_v, BLOCK_V);
-    this->num_blocks = num_v_blocks * kNumVHeads * batch_size;
+    // Store actual work items count before padding
+    this->actual_num_blocks = num_v_blocks * kNumVHeads * batch_size;
+    // Pad total work items to multiple of kNumTMAMulticast to ensure whole clusters stay alive
+    this->num_blocks = ti_align(actual_num_blocks, kNumTMAMulticast);
+    if (cute::thread0()) {
+      printf("actual_num_blocks: %d, num_blocks: %d\n", actual_num_blocks, num_blocks);
+    }
   }
 
   __device__ __forceinline__ bool get_next_block(int &v_block_idx, int &v_head_idx, int &k_head_idx, int &batch_index) {
@@ -242,24 +252,43 @@ struct RecurrentGDNScheduler {
     // however, we can pack multiple head indices into the same SM
     cur_block_idx = (++current_iter) * kNumBlocks + blockIdx.x;
 
+    // Check if we've exhausted all work items (including padding)
     if (cur_block_idx >= num_blocks) {
+      is_valid_work = false;
       return false;
     }
 
+    // Check if this is a padded work item (beyond actual work, but within cluster padding)
+    // Padded work items keep the cluster alive but don't do real computation
+    bool same_seq_slab = (cur_block_idx / kNumVHeads) == ((cur_block_idx ^ 1) / kNumVHeads);
+    bool same_k_head = k_head_idx == (((v_head_idx ^ 1) * kNumKHeads) / kNumVHeads);
+
+    is_peer_cta_alive = (cur_block_idx ^ 1) < actual_num_blocks && same_seq_slab && same_k_head;
     v_head_idx = cur_block_idx % kNumVHeads;
-    k_head_idx = (v_head_idx * kNumKHeads) / kNumVHeads; // equivalnet to dividing by kNumTMAMulticast
+    k_head_idx = (v_head_idx * kNumKHeads) / kNumVHeads; // equivalent to dividing by kNumTMAMulticast
     int v_head_blocked_idx = cur_block_idx / kNumVHeads;
     v_block_idx = v_head_blocked_idx % num_v_blocks;
     batch_index = v_head_blocked_idx / num_v_blocks;
-
-    // non multicast version
-    // int total_v_head_idx = cur_block_idx / num_v_blocks;
-    // v_block_idx = cur_block_idx % num_v_blocks;
-    // batch_index = total_v_head_idx / kNumVHeads;
-    // v_head_idx = total_v_head_idx % kNumVHeads;          // local head index
-    // k_head_idx = v_head_idx * (kNumKHeads / kNumVHeads); // equivalnet to dividing by kNumTMAMulticast
+    is_valid_work = true;
 
     return true;
+  }
+
+  // Returns the effective multicast count for the current work item.
+  // Returns kNumTMAMulticast if all CTAs in the cluster have VALID (non-padded) work,
+  // otherwise returns 1 to disable multicast and let each CTA load independently.
+  __device__ __forceinline__ uint32_t get_effective_multicast() const {
+    if constexpr (kNumTMAMulticast == 1) {
+      return 1;
+    }
+
+    // CTAs in a cluster have consecutive blockIdx.x values.
+    // Multicast is valid only if ALL CTAs in the cluster have valid (non-padded) work.
+    // Check if the highest blockIdx.x in our cluster still has a valid work item.
+    // IMPORTANT: Check against actual_num_blocks, not num_blocks (which includes padding)
+    uint32_t cluster_base = (blockIdx.x / kNumTMAMulticast) * kNumTMAMulticast;
+    uint32_t max_block_in_cluster = current_iter * kNumBlocks + cluster_base + (kNumTMAMulticast - 1);
+    return (max_block_in_cluster < actual_num_blocks) ? kNumTMAMulticast : 1;
   }
 
   __device__ __forceinline__ uint32_t get_global_idx(const uint32_t &block_idx, const uint32_t &block_size,
@@ -288,13 +317,18 @@ struct ChunkGDNScheduler {
   int max_seq_len;
 
   // Scheduler state
-  int current_iter = -1;
+  int current_iter;
+  int cur_block_idx;
   int num_blocks; // total blocks = num_chunks * kNumHeads
+
+  int seq_start;
+  int seq_end;
+  int seq_len;
 
   // Varlen mode constructor
   __device__ __forceinline__ ChunkGDNScheduler(int batch_size, int num_chunks, int *cu_seqlens, int *chunk_indices)
       : batch_size(batch_size), num_chunks(num_chunks), cu_seqlens(cu_seqlens), chunk_indices(chunk_indices),
-        max_seq_len(0) {
+        max_seq_len(0), current_iter(-1) {
     num_blocks = num_chunks * kNumVHeads;
   }
 
@@ -305,6 +339,7 @@ struct ChunkGDNScheduler {
     int chunks_per_batch = ti_ceil_div(max_seq_len, (int)BLOCK_M);
     num_chunks = batch_size * chunks_per_batch;
     num_blocks = num_chunks * kNumVHeads;
+    current_iter = -1;
   }
 
   // Returns true if there's more work, false otherwise
@@ -312,9 +347,9 @@ struct ChunkGDNScheduler {
   // Sets seq_end_in_chunk to the row index (0 to BLOCK_M-1) where sequence ends within this chunk,
   // or -1 if no sequence boundary exists in this chunk
   __device__ __forceinline__ bool get_next_block(int &chunk_idx, int &batch_idx, int &head_idx, int &seq_end_in_chunk) {
-    const int next_block_idx = (++current_iter) * kNumBlocks + blockIdx.x;
+    cur_block_idx = (++current_iter) * kNumBlocks + blockIdx.x;
 
-    if (next_block_idx >= num_blocks) {
+    if (cur_block_idx >= num_blocks) {
       return false;
     }
 
@@ -323,9 +358,8 @@ struct ChunkGDNScheduler {
     // perform thread block swizzling so that chunks in the same sequence are close together for locality
     // so fastest changing 'dimension' should be the sequence index, not the head index
 
-    int global_chunk_idx = next_block_idx / kNumVHeads;
-    head_idx = next_block_idx % kNumVHeads;
-
+    int global_chunk_idx = cur_block_idx / kNumVHeads;
+    head_idx = cur_block_idx % kNumVHeads;
     if constexpr (kIsVarLen) {
       // Load batch_idx and chunk_idx from precomputed chunk_indices
       // chunk_indices is linearized as [batch_idx_0, chunk_idx_0, batch_idx_1, chunk_idx_1, ...]
@@ -335,20 +369,20 @@ struct ChunkGDNScheduler {
 
       // Compute sequence boundary for masking in varlen mode
       // Get sequence length for this batch
-      int seq_start = __ldg(cu_seqlens + batch_idx);
-      int seq_end = __ldg(cu_seqlens + batch_idx + 1);
-      int seq_len = seq_end - seq_start;
+      int global_seq_start = __ldg(cu_seqlens + batch_idx);
+      int global_seq_end = __ldg(cu_seqlens + batch_idx + 1);
+      int seq_len = global_seq_end - global_seq_start;
 
-      // Chunk covers rows [chunk_idx * BLOCK_M, (chunk_idx + 1) * BLOCK_M) relative to sequence start
-      int chunk_start_row = chunk_idx * BLOCK_M;
-      int chunk_end_row = chunk_start_row + BLOCK_M;
-
+      seq_start = global_seq_start + chunk_idx * BLOCK_M;
+      seq_end = seq_start + BLOCK_M;
       // Check if sequence ends within this chunk
-      if (seq_len > chunk_start_row && seq_len < chunk_end_row) {
+      if (seq_end > global_seq_end) {
         // seq_end_in_chunk is the last valid row index (0-indexed within chunk)
-        seq_end_in_chunk = (seq_len - chunk_start_row) - 1;
+        seq_end_in_chunk = BLOCK_M - (seq_end - global_seq_end);
+        seq_len = seq_end_in_chunk - seq_start;
       } else {
         seq_end_in_chunk = -1; // no boundary in this chunk, or chunk is fully valid
+        seq_len = BLOCK_M;
       }
     } else {
       // Padded mode: derive batch_idx and chunk_idx from linear index
@@ -357,13 +391,15 @@ struct ChunkGDNScheduler {
       chunk_idx = global_chunk_idx % chunks_per_batch;
 
       // In padded mode, sequence boundary is at max_seq_len for all batches
-      int chunk_start_row = chunk_idx * BLOCK_M;
-      int chunk_end_row = chunk_start_row + BLOCK_M;
+      seq_start = chunk_idx * BLOCK_M;
+      seq_end = seq_start + BLOCK_M;
 
-      if (max_seq_len > chunk_start_row && max_seq_len < chunk_end_row) {
-        seq_end_in_chunk = (max_seq_len - chunk_start_row) - 1;
+      if (seq_end > max_seq_len) {
+        seq_end_in_chunk = BLOCK_M - (seq_end - max_seq_len);
+        seq_len = seq_end_in_chunk - seq_start;
       } else {
         seq_end_in_chunk = -1;
+        seq_len = max_seq_len;
       }
     }
 

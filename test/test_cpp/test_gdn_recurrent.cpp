@@ -45,19 +45,19 @@ struct GDNTestShape {
 // Test shapes covering various configurations
 static const std::vector<GDNTestShape> test_shapes = {
     // Small shapes for quick testing
-    // {1, 32, 4, 4, 64, 64, "Small (B=1, T=32, H=4, K=64, V=64)"},
-    // {2, 32, 4, 4, 64, 64, "Small batch (B=2, T=32, H=4, K=64, V=64)"},
+    {1, 32, 4, 4, 64, 64, "Small (B=1, T=32, H=4, K=64, V=64)"},
+    {2, 32, 4, 4, 64, 64, "Small batch (B=2, T=32, H=4, K=64, V=64)"},
 
-    // // // Medium shapes
-    // {1, 16, 8, 8, 128, 128, "Medium (B=1, T=16, H=8, K=128, V=128)"},
-    // {2, 16, 8, 8, 128, 128, "Medium batch (B=2, T=16, H=8, K=128, V=128)"},
+    // // Medium shapes
+    {1, 16, 8, 8, 128, 128, "Medium (B=1, T=16, H=8, K=128, V=128)"},
+    {2, 16, 8, 8, 128, 128, "Medium batch (B=2, T=16, H=8, K=128, V=128)"},
 
-    // // GQA configurations (num_k_heads != num_v_heads)
-    // {1, 32, 8, 32, 64, 64, "GQA 4:1 (B=1, T=32, KH=8, VH=2, K=64, V=64)"},
-    {256, 16, 16, 32, 128, 128, "GQA 4:1 larger (B=256, T=16, KH=16, VH=32, K=128, V=128)"},
+    // GQA configurations (num_k_heads != num_v_heads)
+    {1, 8, 8, 32, 64, 64, "GQA 4:1 (B=1, T=32, KH=8, VH=2, K=64, V=64)"},
+    {16, 8, 16, 32, 128, 128, "GQA 4:1 larger (B=256, T=16, KH=16, VH=32, K=128, V=128)"},
 
     // Qwen3-like shapes
-    {1, 1, 14, 28, 64, 64, "Qwen3-like (B=1, T=1, KH=14, VH=2, K=64, V=64)"},
+    {1, 16, 14, 28, 64, 64, "Qwen3-like (B=1, T=1, KH=14, VH=2, K=64, V=64)"},
 };
 
 struct TestConfig {
@@ -167,17 +167,15 @@ torch::Tensor gdn_recurrent_reference_padded(
                 float k_norm_sq = torch::dot(k, k).item<float>();
                 float inv_k_norm = is_qk_norm ? (1.0f / std::sqrt(k_norm_sq + 1e-6f)) : 1.0f;
 
-                k *= inv_k_norm;
-
                 // S @ k -> (shape_v,)
                 auto Sk = torch::mv(S, k);  // (shape_v,)
 
                 // (S @ k) * inv_k_norm - v
-                auto diff = Sk - v;  // (shape_v,)
+                auto diff = Sk * inv_k_norm - v;  // (shape_v,)
 
                 // State update: S = S - beta * diff * k^T * inv_k_norm
                 auto outer = torch::outer(diff, k);  // (shape_v, shape_k)
-                S = S - beta_t * outer;
+                S = S - beta_t * outer * inv_k_norm;
 
                 // Compute output for this timestep: S @ q (with optional q normalization)
                 float q_norm_sq = torch::dot(q, q).item<float>();
@@ -376,6 +374,7 @@ bool test_padded_mode(const GDNTestShape& shape, const TestConfig& config) {
         std::cout << "--- State Comparison ---\n";
         bool state_passed = check_tensor_close<__nv_bfloat16>(state_ref, state_custom, config.atol, config.rtol);
 
+        int offset =  (2) * shape.shape_v * shape.shape_k;
         if (config.verbose) {
             std::cout << "\n--- Detailed Comparison ---\n";
             std::cout << "Output (first 10 elements):\n";
@@ -385,9 +384,9 @@ bool test_padded_mode(const GDNTestShape& shape, const TestConfig& config) {
             inspect_tensor(out_custom, 10);
             std::cout << "State (first 10 elements):\n";
             std::cout << "  Expected: ";
-            inspect_tensor(state_ref, 10);
+            inspect_tensor(state_ref, offset, offset + 10);
             std::cout << "  Actual:   ";
-            inspect_tensor(state_custom, 10);
+            inspect_tensor(state_custom, offset, offset + 10);
         }
 
     bool passed = output_passed && state_passed;
@@ -415,19 +414,19 @@ struct VarlenTestShape {
 
 static const std::vector<VarlenTestShape> varlen_test_shapes = {
     // Highly jagged sequences
-    // {8, 16, 256, 4, 4, 64, 64, "Jagged 8 seqs (16-256 tokens)"},
-    // {16, 32, 512, 4, 4, 64, 64, "Jagged 16 seqs (32-512 tokens)"},
-    // {32, 16, 128, 4, 4, 64, 64, "Many short jagged (32 seqs, 16-128 tokens)"},
+    {8, 16, 256, 4, 4, 64, 64, "Jagged 8 seqs (16-256 tokens)"},
+    {16, 32, 512, 4, 4, 64, 64, "Jagged 16 seqs (32-512 tokens)"},
+    {32, 16, 128, 4, 4, 64, 64, "Many short jagged (32 seqs, 16-128 tokens)"},
 
-    // // GQA with jagged
-    // {8, 32, 256, 8, 24, 64, 64, "GQA 4:1 jagged (8 seqs)"},
+    // GQA with jagged
+    {8, 32, 256, 8, 24, 64, 64, "GQA 4:1 jagged (8 seqs)"},
     {12, 64, 384, 16, 32, 128, 128, "GQA 4:1 jagged (12 seqs, 64-384 tokens)"},
 
     // Stress test with many sequences
-    // {64, 16, 96, 4, 4, 64, 64, "Stress test (64 seqs, 16-96 tokens)"},
+    {64, 16, 96, 4, 4, 64, 64, "Stress test (64 seqs, 16-96 tokens)"},
 
     // // Qwen3-like with jagged
-    // {8, 32, 512, 14, 28, 64, 64, "Qwen3-like jagged (8 seqs)"},
+    {8, 32, 512, 14, 28, 64, 64, "Qwen3-like jagged (8 seqs)"},
 };
 
 // Test varlen (variable length) mode

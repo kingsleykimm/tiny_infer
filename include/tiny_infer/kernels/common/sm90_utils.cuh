@@ -3,12 +3,14 @@ Based off of
 https://github.com/deepseek-ai/DeepGEMM/blob/main/deep_gemm/include/deep_gemm/common/sm90_utils.cuh
  */
 #pragma once
+
 #include <cute/arch/cluster_sm90.hpp>
 #include <cute/arch/copy_sm90_desc.hpp>
 #include <cute/arch/copy_sm90_tma.hpp>
 #include <cute/arch/mma_sm90_desc.hpp>
 #include <cute/arch/mma_sm90_gmma.hpp>
 #include <cute/arch/mma_sm90_gmma_ext.hpp>
+#include <cute/atom/mma_traits_sm90_gmma.hpp>
 #include <cute/numeric/integer_sequence.hpp>
 #include <cutlass/numeric_types.h>
 #include <cutlass/pipeline/sm90_pipeline.hpp>
@@ -228,6 +230,27 @@ template <int N, Major kMajorA = Major::K, Major kMajorB = Major::K> struct BF16
   using type = decltype(select_type());
 };
 
+template <int N_, typename MMA> struct BF16MMARS {
+
+  template <size_t... Idx>
+  __forceinline__ __device__ static void call_fma_impl(uint32_t const &a00, uint32_t const &a01, uint32_t const &a02,
+                                                       uint32_t const &a03, uint64_t const &desc_b, float *d,
+                                                       bool scale_d, cute::index_sequence<Idx...>) {
+    using namespace cute::SM90::GMMA;
+    MMA::fma(a00, a01, a02, a03, desc_b, d[Idx]..., (scale_d ? ScaleOut::One : ScaleOut::Zero));
+  }
+
+  __forceinline__ __device__ static void wgmma(uint32_t const &a00, uint32_t const &a01, uint32_t const &a02,
+                                               uint32_t const &a03, uint64_t const &desc_b, float *d, bool scale_d) {
+    call_fma_impl(a00, a01, a02, a03, desc_b, d, scale_d, cute::make_index_sequence<N_ / 2>{});
+  }
+
+  static constexpr int M = 64;
+  static constexpr int N = N_;
+  static constexpr int K = 16;
+  static constexpr int kNumAccum = M * N / 128;
+};
+
 template <int N, Major kMajorB = Major::K> struct BF16MMASelectorRS {
 
   static constexpr auto select_mma() {
@@ -303,6 +326,20 @@ template <int N, Major kMajorB = Major::K> struct BF16MMASelectorRS {
   static constexpr auto select_type() { return BF16MMA<N, decltype(select_mma())>(); }
 
   using type = decltype(select_type());
+};
+
+template <uint32_t kSwizzleMode> struct getSwizzleEnum {
+  static int get_value() {
+    if constexpr (kSwizzleMode == 0) {
+      return 0;
+    } else if constexpr (kSwizzleMode == 128) {
+      return 1;
+    } else if constexpr (kSwizzleMode == 64) {
+      return 2;
+    } else if constexpr (kSwizzleMode == 32) {
+      return 3;
+    }
+  }
 };
 
 template <class ClusterShape>
@@ -410,20 +447,80 @@ __device__ __forceinline__ void tma_copy(void const *tensor_map, cutlass::arch::
   }
 }
 
-// always assume swizzle size of 128B
-template <class PointerType>
-CUTE_DEVICE cute::GmmaDescriptor make_smem_desc(PointerType smem_ptr, const int &LBO = 0, const int &SBO = 1024) {
+template <uint32_t kSwizzleMode> constexpr auto get_layout() {
+
+  CUTE_STATIC_ASSERT(kSwizzleMode == 0 || kSwizzleMode == 16 || kSwizzleMode == 32 || kSwizzleMode == 64 ||
+                     kSwizzleMode == 128);
+  if constexpr (kSwizzleMode == 0 || kSwizzleMode == 16) {
+    return cute::GMMA::LayoutType::INTERLEAVE;
+  } else if constexpr (kSwizzleMode == 32) {
+    return cute::GMMA::LayoutType::B32;
+  } else if constexpr (kSwizzleMode == 64) {
+    return cute::GMMA::LayoutType::B64;
+  } else if constexpr (kSwizzleMode == 128) {
+    return cute::GMMA::LayoutType::B128;
+  }
+}
+
+template <uint32_t BLOCK_INNER, uint32_t kSwizzleMode, typename dtype_t>
+constexpr uint32_t get_block_atom_inner_size() {
+  return kSwizzleMode == 0 ? BLOCK_INNER : kSwizzleMode / sizeof(dtype_t);
+}
+
+template <Major kMajor, uint32_t BLOCK_MN, uint32_t BLOCK_K, uint32_t kSwizzleMode, typename dtype_t>
+__device__ __forceinline__ uint32_t get_gmma_desc_stride_k() {
+  return kMajor == Major::K ? 1 : get_block_atom_inner_size<BLOCK_MN, kSwizzleMode, dtype_t>();
+}
+
+template <typename dtype_t>
+CUTE_DEVICE cute::GmmaDescriptor make_smem_desc(dtype_t *smem_ptr, uint32_t layout_type, uint32_t LBO, uint32_t SBO) {
   cute::GmmaDescriptor desc;
-  uintptr_t base_address = static_cast<uint32_t>(__cvta_generic_to_shared(smem_ptr));
-  desc.bitfield.base_offset_ = 0; // from shared memory alignment
-  // matrix-descriptor-encode, from the docs takes the last 18 bytes, then
-  // shifts down by 4 to create the 14 bits
-  desc.bitfield.start_address_ = (base_address & 0x3ffff) >> 4;
-  desc.bitfield.layout_type_ = 1; // always 128B swizzle
+  const auto &uint_ptr = static_cast<uint32_t>(__cvta_generic_to_shared(smem_ptr));
+  desc.bitfield.base_offset_ = 0; // assuming that smem_ptr is 1024 aligned - this is a little dangerous
+  desc.bitfield.start_address_ = uint_ptr >> 4;
   desc.bitfield.leading_byte_offset_ = LBO >> 4;
   desc.bitfield.stride_byte_offset_ = SBO >> 4;
+  desc.bitfield.layout_type_ = layout_type;
+
   return desc;
 }
+
+template <Major kMajor, uint32_t BLOCK_MN, uint32_t BLOCK_K, uint32_t kSwizzleMode, typename dtype_t>
+__device__ __forceinline__ cute::GmmaDescriptor create_wgmma_desc(dtype_t *smem_ptr) {
+  // mn_idx here is the
+  const uint32_t k_stride = (kMajor == Major::K) ? 1 : get_block_atom_inner_size<BLOCK_MN, kSwizzleMode, dtype_t>();
+  const auto &layout_type = get_layout<kSwizzleMode>();
+
+  if constexpr (kMajor == Major::K) {
+    CUTE_STATIC_ASSERT(kSwizzleMode == BLOCK_K * sizeof(dtype_t), "There should only be one atom in the K direction");
+    // SBO, LBO : for K major, stride between atoms on MN, K resp.
+    // since we enforce only one atom in K direction, LBO is 0
+    // swizzle atoms are enforced to 8 rows
+    const uint32_t SBO = 8 * BLOCK_K * sizeof(dtype_t);
+    const uint32_t LBO = 0;
+    return make_smem_desc(smem_ptr, static_cast<uint32_t>(layout_type), LBO, SBO);
+  } else {
+    CUTE_STATIC_ASSERT(kSwizzleMode > 0, "Invalid swizzle mode");
+
+    // from DeepGEMM::
+    // Atom size: `kSwizzleMode` (in bytes, on MN) x 8
+    // NOTES: `kSwizzleMode == 16` mean non-swizzling but interleaving
+    // {SBO, LBO} means the byte stride between atoms on {K, MN} for swizzling
+    // {SBO, LBO} means the byte stride between atoms on {MN, K} for
+    // non-swizzling
+    constexpr uint32_t BLOCK_MN_ATOM = get_block_atom_inner_size<BLOCK_MN, kSwizzleMode, dtype_t>();
+    uint32_t SBO = BLOCK_MN_ATOM * 8 * sizeof(dtype_t);
+    uint32_t LBO = BLOCK_K * BLOCK_MN_ATOM * sizeof(dtype_t); // offset by entire chunk
+    if constexpr (kSwizzleMode == 16) {                       // no swizzling, but interleave
+      uint32_t temp = SBO;
+      SBO = LBO;
+      LBO = temp;
+    }
+    return make_smem_desc(smem_ptr, static_cast<uint32_t>(layout_type), LBO, SBO);
+  }
+}
+
+// closely following cutlass's make_gmma_desc
 
 // inline ptx
 // store into shared, "l" = long, "f" = float
@@ -502,9 +599,19 @@ CUTE_DEVICE uint4 ld_shared(uint4 *ptr) {
 template <typename dtype_t> struct custom_SM90_U32x2_STSM_N {
   CUTE_DEVICE static void copy(dtype_t src_0, dtype_t src_1, void *smem_dst) {
     const uint32_t src[2] = {*reinterpret_cast<uint32_t *>(&src_0), *reinterpret_cast<uint32_t *>(&src_1)};
-    asm volatile(
-        "stmatrix.sync.aligned.x2.m8n8.shared.bf16 [%0], {%1, %2};\n" ::"l"(__cvta_generic_to_shared(smem_dst)),
-        "r"(src[0]), "r"(src[1]));
+    asm volatile("stmatrix.sync.aligned.m8n8.x2.shared.b16 [%0], {%1, %2};\n" ::"l"(__cvta_generic_to_shared(smem_dst)),
+                 "r"(src[0]), "r"(src[1]));
+  }
+};
+
+template <typename dtype_t> struct custom_SM90_U32x2_STLM_N {
+  CUTE_DEVICE static void load(dtype_t src_0, dtype_t src_1, void *smem_dst) {
+    uint32_t src[2];
+    asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0, %1} [%2];"
+                 : "=r"(src[0]), "=r"(src[1])
+                 : "l"(__cvta_generic_to_shared(smem_dst))
+                 : "memory");
+    return *reinterpret_cast<dtype_t *>(&src[0]);
   }
 };
 
