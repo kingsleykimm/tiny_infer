@@ -1,8 +1,8 @@
 #include "../jit/impls/sm90_fp8_gemm_1d2d.hpp"
-#include "../jit/impls/sm90_bf16_compute_u_w.hpp"
 #include "../jit/impls/sm90_bf16_gdn_recurrent.hpp"
 #include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/jit/impls/sm90_bf16_compute_u_w.hpp>
+#include <tiny_infer/jit/impls/sm90_bf16_chunked_seq_state.hpp>
 #include "utils/layout.hpp"
 
 // API functions to access underlying jit kernels. 
@@ -82,3 +82,21 @@ inline void sm90_bf16_gdn_recurrent(
     q has shape (B, T, H_K, D)
     k : (B, T, H_K, D)
     */
+
+inline void bf16_chunked_seq_state_update(
+    custom::Tensor& k, // (batch_size, seq_len, num_k_heads, k_head_dim) or (total_seq_len, num_k_heads, k_head_dim)
+    custom::Tensor& u,
+    custom::Tensor& w, 
+    custom::Tensor& state,
+    bool is_initial_state,
+    const std::string& compiled_dims,
+    cudaStream_t stream,
+    std::vector<int> cu_seqlens = {},
+    const uint32_t chunk_size = 64
+) {
+    bool is_var_len = cu_seqlens.size() > 0;
+    int major = device_prop->get_major_minor().first;
+    if (major == 9) {
+        sm90_bf16_chunked_seq_state_update(k, u, w, state, is_initial_state, compiled_dims, stream, cu_seqlens, chunk_size);
+    }
+};

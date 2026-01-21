@@ -217,6 +217,34 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
         CU_TENSOR_MAP_INTERLEAVE_NONE, swizzle_type, getCuL2PromotionSize(l2_promotion_size), CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE));
     return map;
   }
+  static CUtensorMap make_tma_4d_desc(custom::Tensor &t, size_t gmem_dim_0, size_t gmem_dim_1, size_t gmem_dim_2, size_t gmem_dim_3,
+                                      size_t gmem_stride_1, size_t gmem_stride_2, size_t gmem_stride_3, size_t smem_dim_0, size_t smem_dim_1,
+                                      size_t smem_dim_2, size_t smem_dim_3,const int &swizzle_size, const int& l2_promotion_size) {
+    HOST_ASSERT(t.get_data<void>() != nullptr, "Tensor data is null");
+    size_t type_size = get_type_size(t.dtype);
+    if (swizzle_size > 0) {
+      smem_dim_0 = swizzle_size / type_size;
+    }
+    CUtensorMap map;
+    const cuuint64_t gmem_dims[4] = {static_cast<cuuint64_t>(gmem_dim_0), static_cast<cuuint64_t>(gmem_dim_1),
+                                     static_cast<cuuint64_t>(gmem_dim_2), static_cast<cuuint64_t>(gmem_dim_3)};
+    const cuuint64_t gmem_strides[3] = {static_cast<cuuint64_t>(gmem_stride_1 * type_size),
+                                        static_cast<cuuint64_t>(gmem_stride_2 * type_size),
+                                        static_cast<cuuint64_t>(gmem_stride_3 * type_size)};
+    const cuuint32_t smem_dims[4] = {static_cast<cuuint32_t>(smem_dim_0), static_cast<cuuint32_t>(smem_dim_1),
+                                     static_cast<cuuint32_t>(smem_dim_2), static_cast<cuuint32_t>(smem_dim_3)};
+    const cuuint32_t elem_strides[4] = {1, 1, 1, 1};
+    CUtensorMapSwizzle swizzle_type = getCuSwizzle(swizzle_size);
+    if (get_env<int>("JIT_DEBUG")) {
+      printf("Making TMA desc: global memory: %zu %zu %zu %zu, shared memory: %zu %zu %zu %zu, outer stride: %zu %zu %zu, swizzle: %d elem size: %zu \n",
+             gmem_dim_0, gmem_dim_1, gmem_dim_2, gmem_dim_3, smem_dim_0, smem_dim_1, smem_dim_2, smem_dim_3,
+             gmem_stride_1, gmem_stride_2, gmem_stride_3, swizzle_size, type_size);
+  }
+    CUDA_CHECK(cuTensorMapEncodeTiled(
+        &map, convert_to_cudtype(t.dtype), 4, t.get_data<void>(), gmem_dims, gmem_strides, smem_dims, elem_strides,
+        CU_TENSOR_MAP_INTERLEAVE_NONE, swizzle_type, getCuL2PromotionSize(l2_promotion_size), CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE));
+    return map;
+  }
   
   static CUtensorMap make_tma_a_desc(custom::Tensor &t, Major major, uint32_t num_groups, uint32_t block_m, uint32_t block_k,
                                      uint32_t outer_stride, const int &swizzle_size, const int& l2_promotion_size) {
@@ -298,7 +326,7 @@ inline std::vector<int> prepare_chunk_indices(
     alignas(8) std::vector<int> chunks(cu_seqlens.size() - 1);
     for (int i = 1; i < cu_seqlens.size(); i++) {
         int length = cu_seqlens[i] - cu_seqlens[i-1];
-        chunks[i] = ti_ceil_div(length, chunk_size);
+        chunks[i - 1] = ti_ceil_div(length, chunk_size);
     }
     std::vector<int> chunk_indices;
 
@@ -310,4 +338,23 @@ inline std::vector<int> prepare_chunk_indices(
         }
     }
     return chunk_indices;
+}
+
+inline std::vector<int> prepare_cu_chunks(
+  const std::vector<int>& cu_seqlens,
+  int chunk_size = 64
+) {
+  alignas(8) std::vector<int> chunks(cu_seqlens.size() - 1); // batch_size
+    for (int i = 1; i < cu_seqlens.size(); i++) {
+        int length = cu_seqlens[i] - cu_seqlens[i-1];
+        chunks[i - 1] = ti_ceil_div(length, chunk_size);
+    }
+  std::vector<int> cu_chunks; // (batch_size + 1)
+  chunks.push_back(0);
+  int chunk_sum = 0;
+  for (int i = 1; i < chunks.size() + 1; i++) {
+    chunk_sum += chunks[i-1];
+    chunks.push_back(chunk_sum);
+  }
+  return chunks;
 }

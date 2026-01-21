@@ -54,18 +54,18 @@ struct ChunkedTestShape {
 // Test shapes covering various configurations
 static const std::vector<ChunkedTestShape> test_shapes = {
     // Small shapes for quick testing
-    {1, 64, 4, 8, 128, 128, 64, "Small (B=1, T=64, H=4, K=128, V=128, C=64)"},
-    // {2, 64, 4, 4, 128, 128, 64, "Small batch (B=2, T=64, H=4, K=128, V=128, C=64)"},
+    {78, 64, 4, 8, 128, 128, 64, "Small (B=78, T=64, H=4, K=128, V=128, C=64)"},
+    {2, 64, 4, 8, 128, 128, 64, "Small batch (B=2, T=64, H=4, K=128, V=128, C=64)"},
 
     // // Multiple chunks
-    // {1, 129, 4, 16, 128, 128, 64, "2 chunks (B=1, T=128, H=4, K=128, V=128, C=64)"},
-    // {2, 128, 8, 16, 128, 128, 64, "2 chunks batch (B=2, T=128, H=8, K=128, V=128, C=64)"},
+    {1, 129, 4, 16, 128, 128, 64, "2 chunks (B=1, T=128, H=4, K=128, V=128, C=64)"},
+    {2, 128, 8, 16, 128, 128, 64, "2 chunks batch (B=2, T=128, H=8, K=128, V=128, C=64)"},
 
     // // Larger sequences
-    // {1, 256, 4, 16, 128, 128, 64, "4 chunks (B=1, T=256, H=4, K=128, V=128, C=64)"},
+    {1, 256, 4, 16, 128, 128, 64, "4 chunks (B=1, T=256, H=4, K=128, V=128, C=64)"},
 
     // // GQA configurations (num_k_heads != num_v_heads)
-    // {1, 569, 8, 16, 128, 128, 64, "GQA 4:1 (B=1, T=64, KH=8, VH=2, K=128, V=128, C=64)"},
+    {1, 569, 8, 16, 128, 128, 64, "GQA 4:1 (B=1, T=64, KH=8, VH=2, K=128, V=128, C=64)"},
 };
 
 struct TestConfig {
@@ -154,7 +154,8 @@ torch::Tensor forward_substitution_reference(const torch::Tensor& A, const torch
 // K: (chunk_size, shape_k)
 // V: (chunk_size, shape_v)
 // beta: (chunk_size,)
-// Returns: (U, W) where U is (chunk_size, shape_v) and W is (chunk_size, shape_k)
+// Returns: (U, W, T) where U is (chunk_size, shape_v), W is (chunk_size, shape_k), T is the transformed matrix
+// Note: W depends on beta (V head), so in the full sequence version, W has num_v_heads (not num_k_heads)
 std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> compute_u_w_chunk_reference(
     const torch::Tensor& K,
     const torch::Tensor& V,
@@ -217,9 +218,17 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
 ) {
     bool is_varlen = !cu_seqlens.empty();
 
-    // Output tensors with same shape as inputs
-    torch::Tensor U = torch::zeros_like(V);
-    torch::Tensor W = torch::zeros_like(K);
+    // Output tensors - both U and W have num_v_heads since beta depends on V head
+    torch::Tensor U = torch::zeros_like(V);  // (batch, seq_len, num_v_heads, shape_v) or (total_tokens, num_v_heads, shape_v)
+    // W has same batch/seq/head dims as V, but uses K's feature dim (shape_k)
+    torch::Tensor W;
+    if (is_varlen) {
+        // Varlen: (total_tokens, num_v_heads, shape_k)
+        W = torch::zeros({V.size(0), V.size(1), K.size(2)}, V.options());
+    } else {
+        // Padded: (batch, seq_len, num_v_heads, shape_k)
+        W = torch::zeros({V.size(0), V.size(1), V.size(2), K.size(3)}, V.options());
+    }
 
     if (is_varlen) {
         // Varlen: K is (total_tokens, num_k_heads, shape_k)
@@ -251,9 +260,9 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
                     // Compute U and W for this chunk
                     auto [U_chunk, W_chunk, KKT_chunk] = compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk);
 
-                    // Store results
+                    // Store results - W uses h (V head index) since beta depends on V head
                     U.slice(0, chunk_start, chunk_end).select(1, h).copy_(U_chunk);
-                    W.slice(0, chunk_start, chunk_end).select(1, k_head).copy_(W_chunk);
+                    W.slice(0, chunk_start, chunk_end).select(1, h).copy_(W_chunk);
                 }
 
             if (seq_len % chunk_size != 0) {
@@ -266,9 +275,9 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
                 // Compute U and W for this chunk
                 auto [U_chunk, W_chunk, KKT_chunk] = compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk);
 
-                // Store results
+                // Store results - W uses h (V head index) since beta depends on V head
                 U.slice(0, last_chunk_start, seq_len).select(1, h).copy_(U_chunk);
-                W.slice(0, last_chunk_start, seq_len).select(1, k_head).copy_(W_chunk);
+                W.slice(0, last_chunk_start, seq_len).select(1, h).copy_(W_chunk);
             }
             }
         }
@@ -300,9 +309,9 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
                         printf("first b, h, c U: \n");
                         test_utils::inspect_tensor(KKT_chunk[48], 10);
                     }
-                    // Store results
+                    // Store results - W uses h (V head index) since beta depends on V head
                     U[b].slice(0, chunk_start, chunk_end).select(1, h).copy_(U_chunk);
-                    W[b].slice(0, chunk_start, chunk_end).select(1, k_head).copy_(W_chunk);
+                    W[b].slice(0, chunk_start, chunk_end).select(1, h).copy_(W_chunk);
                 }
 
                 if (seq_len % chunk_size != 0) {
@@ -315,9 +324,9 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
                     // Compute U and W for this chunk
                     auto [U_chunk, W_chunk, KKT_chunk] = compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk);
 
-                    // Store results
+                    // Store results - W uses h (V head index) since beta depends on V head
                     U[b].slice(0, last_chunk_start, seq_len).select(1, h).copy_(U_chunk);
-                    W[b].slice(0, last_chunk_start, seq_len).select(1, k_head).copy_(W_chunk);
+                    W[b].slice(0, last_chunk_start, seq_len).select(1, h).copy_(W_chunk);
                 }
             }
         }
@@ -344,9 +353,9 @@ bool test_padded_mode(const ChunkedTestShape& shape, const TestConfig& config) {
 
         // Beta tensor: (batch, seq_len, num_v_heads) - per-token, per-head
         torch::Tensor beta = torch::normal(0, 0.3, {shape.batch_size, shape.seq_len, shape.num_v_heads}, std::nullopt, bf16_opts);
-        // Output tensors
+        // Output tensors - both U and W have num_v_heads since beta depends on V head
         torch::Tensor U = torch::zeros({shape.batch_size, shape.seq_len, shape.num_v_heads, shape.shape_v}, bf16_opts);
-        torch::Tensor W = torch::zeros({shape.batch_size, shape.seq_len, shape.num_k_heads, shape.shape_k}, bf16_opts);
+        torch::Tensor W = torch::zeros({shape.batch_size, shape.seq_len, shape.num_v_heads, shape.shape_k}, bf16_opts);
 
         if (config.verbose) {
             std::cout << "K shape: " << shape_to_string(K.sizes().vec()) << "\n";
@@ -381,23 +390,18 @@ bool test_padded_mode(const ChunkedTestShape& shape, const TestConfig& config) {
         CUDA_CHECK(cudaStreamSynchronize(stream));
 
         // let's inspect the later rows, edge cases like rows 60 +
-        test_utils::inspect_tensor(u_custom, 896, 916);
-        test_utils::inspect_tensor(ref_U, 896, 916);
+        // W now has num_v_heads since beta depends on V head
+        test_utils::inspect_tensor(w_custom, (shape.num_v_heads - 1) * shape.shape_k, (shape.num_v_heads - 1) * shape.shape_k + 20);
+        test_utils::inspect_tensor(ref_W, (shape.num_v_heads - 1) * shape.shape_k, (shape.num_v_heads - 1) * shape.shape_k + 20);
 
         printf(" seq idx : 16, head_idx : 5\n");
-        test_utils::inspect_tensor(u_custom, 17024, 17044);
-        test_utils::inspect_tensor(ref_U, 17024, 17044);
+        test_utils::inspect_tensor(w_custom, 16 * shape.shape_k * shape.num_v_heads + 5 * shape.shape_k, 16 * shape.shape_k * shape.num_v_heads + 5 * shape.shape_k + 20);
+        test_utils::inspect_tensor(ref_W, 16 * shape.shape_k * shape.num_v_heads + 5 * shape.shape_k, 16 * shape.shape_k * shape.num_v_heads + 5 * shape.shape_k + 20);
+        printf(" seq idx : 58, head_idx : 2\n");
+        test_utils::inspect_tensor(w_custom, 58 * shape.shape_k * shape.num_v_heads + 2 * shape.shape_k, 58 * shape.shape_k * shape.num_v_heads + 2 * shape.shape_k + 20);
+        test_utils::inspect_tensor(ref_W, 58 * shape.shape_k * shape.num_v_heads + 2 * shape.shape_k, 58 * shape.shape_k * shape.num_v_heads + 2 * shape.shape_k + 20);
 
-        printf(" seq idx : 38, head_idx : 7\n");
-        test_utils::inspect_tensor(u_custom, 39808, 39828);
-        test_utils::inspect_tensor(ref_U, 39808, 39828);
 
-        printf(" seq idx : 48, head_idx : 3 \n");
-        test_utils::inspect_tensor(u_custom, 49536, 49556);
-        test_utils::inspect_tensor(ref_U, 49536, 49556);
-        printf(" seq idx : 50, head_idx : 0 \n");
-        test_utils::inspect_tensor(u_custom, 51200, 51220);
-        test_utils::inspect_tensor(ref_U, 51200, 51220);
         // 48th row
 
         auto end = std::chrono::high_resolution_clock::now();
@@ -437,16 +441,16 @@ struct VarlenTestShape {
 
 static const std::vector<VarlenTestShape> varlen_test_shapes = {
     // Highly jagged sequences
-    {8, 1, 6, 4, 4, 128, 128, 64, "Jagged 8 seqs (1-6 chunks each)"},
-    {16, 1, 8, 4, 4, 128, 128, 64, "Jagged 16 seqs (1-8 chunks each)"},
-    {32, 1, 4, 4, 4, 128, 128, 64, "Many short jagged (32 seqs, 1-4 chunks)"},
+    {8, 1, 6, 4, 8, 128, 128, 64, "Jagged 8 seqs (1-6 chunks each)"},
+    {16, 1, 8, 4, 8, 128, 128, 64, "Jagged 16 seqs (1-8 chunks each)"},
+    {32, 1, 4, 4, 8, 128, 128, 64, "Many short jagged (32 seqs, 1-4 chunks)"},
 
     // GQA with jagged
     {8, 1, 5, 8, 16, 128, 128, 64, "GQA 4:1 jagged (8 seqs)"},
     {12, 2, 6, 16, 32, 128, 128, 64, "GQA 4:1 jagged (12 seqs, 2-6 chunks)"},
 
     // Stress test with many sequences
-    {64, 1, 3, 4, 4, 128, 128, 64, "Stress test (64 seqs, 1-3 chunks)"},
+    {64, 1, 3, 4, 16, 128, 128, 64, "Stress test (64 seqs, 1-3 chunks)"},
 };
 
 // Test varlen (variable length) mode
@@ -498,9 +502,9 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         // Beta tensor: (total_tokens, num_v_heads) - per-token, per-head
         torch::Tensor beta = torch::normal(0, 0.3, {total_tokens, shape.num_v_heads}, std::nullopt, bf16_opts);
 
-        // Output tensors
+        // Output tensors - both U and W have num_v_heads since beta depends on V head
         torch::Tensor U = torch::zeros({total_tokens, shape.num_v_heads, shape.shape_v}, bf16_opts);
-        torch::Tensor W = torch::zeros({total_tokens, shape.num_k_heads, shape.shape_k}, bf16_opts);
+        torch::Tensor W = torch::zeros({total_tokens, shape.num_v_heads, shape.shape_k}, bf16_opts);
 
         if (config.verbose) {
             std::cout << "K shape: " << shape_to_string(K.sizes().vec()) << "\n";

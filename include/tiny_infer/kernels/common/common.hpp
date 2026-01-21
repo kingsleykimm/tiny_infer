@@ -151,6 +151,26 @@ CUTE_HOST_DEVICE constexpr uint32_t stsm_wgmma_offset(uint32_t mat_row, uint32_t
     return byte_offset / sizeof(dtype_t);
 }
 
+template<uint32_t SMEM_BYTES, uint32_t NUM_THREADS>
+__device__ __forceinline__ void zero_smem(void * smem_ptr, int tidx) {
+    constexpr int NUM_UINT4 = SMEM_BYTES / sizeof(uint4);
+    constexpr int UINT4_PER_THREAD = (NUM_UINT4 + NUM_THREADS - 1) / NUM_THREADS;
+
+    uint4 * smem_vec = reinterpret_cast<uint4*>(smem_ptr);
+    uint4 zero = make_uint4(0,0,0,0);
+
+    #pragma unroll
+    for (int i = 0; i < UINT4_PER_THREAD; i++) {
+        int idx = tidx + i * NUM_THREADS;
+        if (idx < NUM_UINT4) {
+            smem_vec[idx] = zero;
+        }
+    }
+}
+
+__device__ __forceinline__ int2 tid_to_accum_row(int tid) {
+    return make_int2(tid / 4, tid / 4 + 8);
+}
 
 #ifndef DEVICE_ASSERT
 #define DEVICE_ASSERT(cond) \

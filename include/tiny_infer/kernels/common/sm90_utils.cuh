@@ -153,76 +153,78 @@ template <Major kMajor> constexpr cute::SM90::GMMA::Major to_sm90_major() {
   return kMajor == Major::K ? cute::SM90::GMMA::Major::K : cute::SM90::GMMA::Major::MN;
 }
 
-template <int N, Major kMajorA = Major::K, Major kMajorB = Major::K> struct BF16MMASelector {
+template <int N, Major kMajorA = Major::K, Major kMajorB = Major::K,
+          cute::GMMA::ScaleIn kScaleIn = cute::GMMA::ScaleIn::One>
+struct BF16MMASelector {
 
   static constexpr auto select_mma() {
     using namespace cute::SM90::GMMA;
     constexpr auto kGMMAMajorA = to_sm90_major<kMajorA>();
     constexpr auto kGMMAMajorB = to_sm90_major<kMajorB>();
     if constexpr (N == 8)
-      return MMA_64x8x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x8x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 16)
-      return MMA_64x16x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x16x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 24)
-      return MMA_64x24x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x24x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 32)
-      return MMA_64x32x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x32x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 40)
-      return MMA_64x40x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x40x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 48)
-      return MMA_64x48x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x48x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 56)
-      return MMA_64x56x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x56x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 64)
-      return MMA_64x64x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x64x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 72)
-      return MMA_64x72x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x72x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 80)
-      return MMA_64x80x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x80x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 88)
-      return MMA_64x88x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x88x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 96)
-      return MMA_64x96x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x96x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 104)
-      return MMA_64x104x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x104x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 112)
-      return MMA_64x112x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x112x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 120)
-      return MMA_64x120x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x120x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 128)
-      return MMA_64x128x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x128x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 136)
-      return MMA_64x136x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x136x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 144)
-      return MMA_64x144x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x144x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 152)
-      return MMA_64x152x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x152x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 160)
-      return MMA_64x160x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x160x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 168)
-      return MMA_64x168x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x168x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 176)
-      return MMA_64x176x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x176x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 184)
-      return MMA_64x184x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x184x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 192)
-      return MMA_64x192x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x192x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 200)
-      return MMA_64x200x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x200x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 208)
-      return MMA_64x208x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x208x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 216)
-      return MMA_64x216x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x216x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 224)
-      return MMA_64x224x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x224x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 232)
-      return MMA_64x232x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x232x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 240)
-      return MMA_64x240x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x240x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 248)
-      return MMA_64x248x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x248x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
     if constexpr (N == 256)
-      return MMA_64x256x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB>();
+      return MMA_64x256x16_F32BF16BF16_SS<kGMMAMajorA, kGMMAMajorB, kScaleIn>();
   }
 
   static constexpr auto select_type() { return BF16MMA<N, decltype(select_mma())>(); }
@@ -323,7 +325,7 @@ template <int N, Major kMajorB = Major::K> struct BF16MMASelectorRS {
       return MMA_64x256x16_F32BF16BF16_RS<kGMMAMajorA, kGMMAMajorB>();
   }
 
-  static constexpr auto select_type() { return BF16MMA<N, decltype(select_mma())>(); }
+  static constexpr auto select_type() { return BF16MMARS<N, decltype(select_mma())>(); }
 
   using type = decltype(select_type());
 };
@@ -492,12 +494,24 @@ __device__ __forceinline__ cute::GmmaDescriptor create_wgmma_desc(dtype_t *smem_
   const auto &layout_type = get_layout<kSwizzleMode>();
 
   if constexpr (kMajor == Major::K) {
-    CUTE_STATIC_ASSERT(kSwizzleMode == BLOCK_K * sizeof(dtype_t), "There should only be one atom in the K direction");
-    // SBO, LBO : for K major, stride between atoms on MN, K resp.
-    // since we enforce only one atom in K direction, LBO is 0
-    // swizzle atoms are enforced to 8 rows
-    const uint32_t SBO = 8 * BLOCK_K * sizeof(dtype_t);
-    const uint32_t LBO = 0;
+    CUTE_STATIC_ASSERT(kSwizzleMode > 16, "Invalid swizzle mode");
+    CUTE_STATIC_ASSERT(BLOCK_K * sizeof(dtype_t) == kSwizzleMode,
+                       "BLOCK_K * sizeof(dtype_t) should be equal to kSwizzleMode");
+
+    // CUTE_STATIC_ASSERT(kSwizzleMode == BLOCK_K * sizeof(dtype_t), "There should only be one atom in the K
+    // direction"); SBO, LBO : for K major, stride between atoms on MN, K resp. since we enforce only one atom in K
+    // direction, LBO is 0 swizzle atoms are enforced to 8 rows
+    uint32_t LBO;
+    if constexpr (kSwizzleMode <= 16) {
+      LBO = BLOCK_MN * 16;
+    } else {
+      LBO = 1;
+    }
+
+    constexpr uint32_t BLOCK_K_ATOM = get_block_atom_inner_size<BLOCK_K, kSwizzleMode, dtype_t>();
+    const uint32_t SBO = 8 * BLOCK_K_ATOM * sizeof(dtype_t);
+    // const uint32_t LBO = BLOCK_MN * kSwizzleMode;
+
     return make_smem_desc(smem_ptr, static_cast<uint32_t>(layout_type), LBO, SBO);
   } else {
     CUTE_STATIC_ASSERT(kSwizzleMode > 0, "Invalid swizzle mode");
@@ -604,16 +618,87 @@ template <typename dtype_t> struct custom_SM90_U32x2_STSM_N {
   }
 };
 
-template <typename dtype_t> struct custom_SM90_U32x2_STLM_N {
-  CUTE_DEVICE static void load(dtype_t src_0, dtype_t src_1, void *smem_dst) {
-    uint32_t src[2];
-    asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0, %1} [%2];"
-                 : "=r"(src[0]), "=r"(src[1])
+struct custom_SM90_U32x2_STLM_N {
+  CUTE_DEVICE static uint2 load(void *smem_dst) {
+    uint32_t src_0, src_1;
+    asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0, %1}, [%2];\n"
+                 : "=r"(src_0), "=r"(src_1)
                  : "l"(__cvta_generic_to_shared(smem_dst))
                  : "memory");
-    return *reinterpret_cast<dtype_t *>(&src[0]);
+    return make_uint2(src_0, src_1);
   }
 };
+
+// Load bf16 data from swizzled shared memory into float accumulator registers.
+// This assumes a single swizzle atom (BLOCK_INNER * sizeof(bf16) == kSwizzleMode for K-major layouts).
+// Template params:
+//   BLOCK_INNER: number of elements in the inner (K) dimension
+//   kSwizzleMode: swizzle mode in bytes (0 for non-swizzled, 32/64/128 for swizzled)
+//   WGMMA_M_PER_WARP: rows per warp (typically MMA::M / 4 = 16)
+template <uint32_t BLOCK_INNER, uint32_t kSwizzleMode, uint32_t WGMMA_M_PER_WARP>
+__device__ __forceinline__ void load_swizzled_smem_to_accum(__nv_bfloat16 *smem_ptr, float *accum, int warp_idx,
+                                                            int lane_idx) {
+  constexpr uint32_t kNumBankGroupBytes = 16;
+#pragma unroll
+  for (int col_idx = 0; col_idx < BLOCK_INNER / 8; col_idx++) {
+    float *shifted_accum = accum + col_idx * 4;
+    uint8_t *ptr = nullptr;
+    if constexpr (kSwizzleMode > 0) {
+      int in_atom_offset = col_idx;
+      int bank_group_index = in_atom_offset + lane_idx * (kSwizzleMode / kNumBankGroupBytes);
+      int row = bank_group_index / 8, col = bank_group_index % 8;
+      col ^= row % (kSwizzleMode / 16);
+      // Reshape layout from (BLOCK_M, kSwizzleMode / kNumBankGroupBytes) to
+      // (BLOCK_M * kSwizzleMode / kNumBankGroupBytes / 8, 8) to match TMA 128B line layout
+      ptr = reinterpret_cast<uint8_t *>(smem_ptr) + WGMMA_M_PER_WARP * warp_idx * kSwizzleMode +
+            row * (kNumBankGroupBytes * 8) + col * kNumBankGroupBytes;
+    } else {
+      ptr =
+          reinterpret_cast<uint8_t *>(smem_ptr + (WGMMA_M_PER_WARP * warp_idx + lane_idx) * BLOCK_INNER + col_idx * 8);
+    }
+    const uint2 data = custom_SM90_U32x2_STLM_N::load(ptr);
+    __nv_bfloat162 bf16_pair1 = *reinterpret_cast<const __nv_bfloat162 *>(&data.x);
+    __nv_bfloat162 bf16_pair2 = *reinterpret_cast<const __nv_bfloat162 *>(&data.y);
+
+    shifted_accum[0] = __bfloat162float(bf16_pair1.x);
+    shifted_accum[1] = __bfloat162float(bf16_pair1.y);
+    shifted_accum[2] = __bfloat162float(bf16_pair2.x);
+    shifted_accum[3] = __bfloat162float(bf16_pair2.y);
+  }
+}
+
+// Store float accumulator registers as bf16 to swizzled shared memory.
+// Handles multiple swizzle atoms when BLOCK_INNER > swizzle_atom_size.
+// Template params:
+//   BLOCK_INNER: number of elements in the inner (N/V) dimension
+//   BLOCK_OUTER: number of elements in the outer (M) dimension (for atom stride calculation)
+//   kSwizzleMode: swizzle mode in bytes (0 for non-swizzled, 32/64/128 for swizzled)
+//   WGMMA_M_PER_WARP: rows per warp (typically MMA::M / 4 = 16)
+template <uint32_t BLOCK_INNER, uint32_t BLOCK_OUTER, uint32_t kSwizzleMode, uint32_t WGMMA_M_PER_WARP>
+__device__ __forceinline__ void store_accum_to_swizzled_smem(float *accum, __nv_bfloat16 *smem_ptr, int warp_idx,
+                                                             int lane_idx) {
+  constexpr uint32_t kNumBankGroupBytes = 16;
+  constexpr uint32_t kNumIter = BLOCK_INNER / 8; // Each iteration handles 8 elements (4 accum values * 2 bf16)
+#pragma unroll
+  for (int i = 0; i < kNumIter; i++) {
+    uint8_t *ptr = nullptr;
+    if constexpr (kSwizzleMode > 0) {
+      constexpr uint32_t kSwizzleAtomSize = kSwizzleMode / sizeof(__nv_bfloat16); // elements per swizzle atom
+      int atom_offset = i / (kSwizzleAtomSize / 8);
+      int in_atom_offset = i % (kSwizzleAtomSize / 8);
+      int bank_group_index = in_atom_offset + lane_idx * (kSwizzleMode / kNumBankGroupBytes);
+      int row = bank_group_index / 8, col = bank_group_index % 8;
+      col ^= row % (kSwizzleMode / 16);
+      ptr = reinterpret_cast<uint8_t *>(smem_ptr) + atom_offset * BLOCK_OUTER * kSwizzleMode +
+            WGMMA_M_PER_WARP * kSwizzleMode * warp_idx + row * (kNumBankGroupBytes * 8) + col * kNumBankGroupBytes;
+    } else {
+      ptr = reinterpret_cast<uint8_t *>(smem_ptr + (WGMMA_M_PER_WARP * warp_idx + lane_idx) * BLOCK_INNER + i * 8);
+    }
+    custom_SM90_U32x2_STSM_N<__nv_bfloat162>::copy(__float22bfloat162_rn({accum[i * 4 + 0], accum[i * 4 + 1]}),
+                                                   __float22bfloat162_rn({accum[i * 4 + 2], accum[i * 4 + 3]}), ptr);
+  }
+  cute::tma_store_fence();
+}
 
 // vectorized loads
 template <size_t PADDED_SF_K> struct vec_load_size;

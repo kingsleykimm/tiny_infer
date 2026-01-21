@@ -371,7 +371,6 @@ struct ChunkGDNScheduler {
       // Get sequence length for this batch
       int global_seq_start = __ldg(cu_seqlens + batch_idx);
       int global_seq_end = __ldg(cu_seqlens + batch_idx + 1);
-      int seq_len = global_seq_end - global_seq_start;
 
       seq_start = global_seq_start + chunk_idx * BLOCK_M;
       seq_end = seq_start + BLOCK_M;

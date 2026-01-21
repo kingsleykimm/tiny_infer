@@ -19,7 +19,7 @@ remember that the minimum tma payload size is 128 bytes - this should be account
 #include <tiny_infer/jit/utils/culib.hpp>
 
 
-class SM90_BF16_GDN_Chunked_Runtime : LaunchRuntime<SM90_BF16_GDN_Chunked_Runtime> {
+class SM90_BF16_GDN_Compute_U_W_Runtime : LaunchRuntime<SM90_BF16_GDN_Compute_U_W_Runtime> {
 
     public:
         struct Args {
@@ -53,7 +53,7 @@ class SM90_BF16_GDN_Chunked_Runtime : LaunchRuntime<SM90_BF16_GDN_Chunked_Runtim
 
         static std::string generate_impl(const Args& args) {
             const std::string code = fmt::format(R"(
-#include <tiny_infer/kernels/sm90_bf16_gdn_chunked.cuh>
+#include <tiny_infer/kernels/sm90_bf16_gdn_compute_u_w.cuh>
 
 static void __instantiate_kernel() {{
     auto kernel_ptr = reinterpret_cast<void *>(&sm90_bf16_compute_u_w<
@@ -65,8 +65,8 @@ static void __instantiate_kernel() {{
     >);
 }}
             )",
-            get_compiled_dim(args.compiled_dims, 'k', args.shape_k),
-            get_compiled_dim(args.compiled_dims, 'v', args.shape_v),
+            args.shape_k,
+            args.shape_v,
             get_compiled_dim(args.compiled_dims, 'b', args.batch_size),
             args.chunk_size,
             args.num_v_heads, args.num_k_heads, args.block_k,
@@ -114,9 +114,13 @@ inline void sm90_bf16_compute_u_w(
 
         // Prepare chunk indices for varlen scheduling
         std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens, chunk_size);
+        HOST_ASSERT(chunk_indices.size() > 0, "chunk_indices is empty - no valid chunks to process");
+        HOST_ASSERT(chunk_indices.size() % 2 == 0, "chunk_indices must contain pairs of (batch_idx, chunk_idx)");
 
         // Get kernel configuration from heuristics
-        GDNConfig gdn_config = get_uw_config<true>(k_head_dim, v_head_dim, 1, 0, chunk_indices.size(), num_v_heads, chunk_size);
+        // chunk_indices stores pairs (batch_idx, chunk_idx), so actual num_chunks = size / 2
+        const uint32_t num_chunks = static_cast<uint32_t>(chunk_indices.size() / 2);
+        GDNConfig gdn_config = get_uw_config<true>(k_head_dim, v_head_dim, 1, 0, num_chunks, num_v_heads, chunk_size);
 
         // Create TMA descriptors for all tensors
         // K tensor: (total_seq_len, num_k_heads, k_head_dim)
@@ -130,7 +134,7 @@ inline void sm90_bf16_compute_u_w(
         CUtensorMap u_tensor_map = make_tma_3d_desc(u, v_head_dim, num_v_heads, total_seq_len,
             u.stride(1), u.stride(0), gdn_config.block_v, 1, chunk_size, gdn_config.swizzle_v_mode, ti_align(gdn_config.block_v * 2, 64));
         // W tensor: same layout as K (output)
-        CUtensorMap w_tensor_map = make_tma_3d_desc(w, k_head_dim, num_k_heads, total_seq_len,
+        CUtensorMap w_tensor_map = make_tma_3d_desc(w, k_head_dim, num_v_heads, total_seq_len,
             w.stride(1), w.stride(0), gdn_config.block_k, 1, chunk_size, gdn_config.swizzle_k_mode, ti_align(gdn_config.block_k * 2, 64));
         CUtensorMap beta_tensor_map = make_tma_2d_desc(beta, num_v_heads, total_seq_len, beta.stride(0), 8, chunk_size, 0, 128);
         // Beta tensor: (total_seq_len, num_v_heads, v_head_dim)
@@ -154,7 +158,7 @@ inline void sm90_bf16_compute_u_w(
             cu_seqlens.size() * sizeof(int), cudaMemcpyHostToDevice, stream));
 
         // Build Args struct
-        SM90_BF16_GDN_Chunked_Runtime::Args args;
+        SM90_BF16_GDN_Compute_U_W_Runtime::Args args;
         args.shape_k = k_head_dim;
         args.shape_v = v_head_dim;
         args.batch_size = batch_size;
@@ -176,7 +180,7 @@ inline void sm90_bf16_compute_u_w(
         args.w_tensor_map = w_tensor_map;
         args.beta_tensor_map = beta_tensor_map;
         args.shape_T = total_seq_len;
-        args.chunk_indices_length = static_cast<int>(chunk_indices.size());
+        args.chunk_indices_length = static_cast<int>(chunk_indices.size() / 2);  // chunk_indices stores pairs (batch_idx, chunk_idx)
         args.chunk_indices = d_chunk_indices;
         args.cu_seqlens = d_cu_seqlens;
         args.beta = beta.get_data<__nv_bfloat16>();
@@ -184,9 +188,9 @@ inline void sm90_bf16_compute_u_w(
         args.launch_config = launch_config;
 
         // Generate, build, and launch kernel
-        const std::string code = LaunchRuntime<SM90_BF16_GDN_Chunked_Runtime>::generate(args);
+        const std::string code = LaunchRuntime<SM90_BF16_GDN_Compute_U_W_Runtime>::generate(args);
         std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_bf16_compute_u_w_varlen", code);
-        LaunchRuntime<SM90_BF16_GDN_Chunked_Runtime>::launch(runtime, args);
+        LaunchRuntime<SM90_BF16_GDN_Compute_U_W_Runtime>::launch(runtime, args);
 
         // Free device memory after kernel completes
         CUDA_CHECK(cudaFreeAsync(d_chunk_indices, stream));
@@ -219,7 +223,7 @@ inline void sm90_bf16_compute_u_w(
         CUtensorMap u_tensor_map = make_tma_3d_desc(u, v_head_dim, num_v_heads, total_seq_len,
             u.stride(2), u.stride(1), gdn_config.block_v, 1, chunk_size, gdn_config.swizzle_v_mode, ti_align(gdn_config.block_v * 2, 64));
         // W tensor: same layout as K (output)
-        CUtensorMap w_tensor_map = make_tma_3d_desc(w, k_head_dim, num_k_heads, total_seq_len,
+        CUtensorMap w_tensor_map = make_tma_3d_desc(w, k_head_dim, num_v_heads, total_seq_len,
             w.stride(2), w.stride(1), gdn_config.block_k, 1, chunk_size, gdn_config.swizzle_k_mode, ti_align(gdn_config.block_k * 2, 64));
         
         CUtensorMap beta_tensor_map = make_tma_2d_desc(beta, num_v_heads, total_seq_len, beta.stride(1), 8, chunk_size, 0, 128);
@@ -236,7 +240,7 @@ inline void sm90_bf16_compute_u_w(
         };
 
         // Build Args struct
-        SM90_BF16_GDN_Chunked_Runtime::Args args;
+        SM90_BF16_GDN_Compute_U_W_Runtime::Args args;
         args.shape_k = k_head_dim;
         args.shape_v = v_head_dim;
         args.batch_size = batch_size;
@@ -267,8 +271,8 @@ inline void sm90_bf16_compute_u_w(
         args.launch_config = launch_config;
 
         // Generate, build, and launch kernel
-        const std::string code = LaunchRuntime<SM90_BF16_GDN_Chunked_Runtime>::generate(args);
+        const std::string code = LaunchRuntime<SM90_BF16_GDN_Compute_U_W_Runtime>::generate(args);
         std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_bf16_compute_u_w_padded", code);
-        LaunchRuntime<SM90_BF16_GDN_Chunked_Runtime>::launch(runtime, args);
+        LaunchRuntime<SM90_BF16_GDN_Compute_U_W_Runtime>::launch(runtime, args);
     }
 }

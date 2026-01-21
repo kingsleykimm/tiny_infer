@@ -1,0 +1,412 @@
+#pragma once
+// #include "cute/atom/copy_traits_sm90_tma.hpp"
+#include "cute/arch/mma_sm90_desc.hpp"
+#include <cute/arch/copy_sm90_desc.hpp>
+#include <cute/arch/copy_sm90_tma.hpp>
+#include <cute/arch/mma_sm90_gmma.hpp>
+
+#include <cute/config.hpp>
+#include <cute/swizzle.hpp>
+#include <cutlass/arch/barrier.h>
+#include <cutlass/arch/reg_reconfig.h>
+#include <tiny_infer/kernels/common/common.hpp>
+#include <tiny_infer/kernels/common/scheduler.cuh>
+#include <tiny_infer/kernels/common/sm90_utils.cuh>
+
+// kSeqLen is either the padded amount or the concatenated tensor, depending on varlen
+template <typename dtype_t, bool kIsVarLen, int kBatchSize, int kSeqLen, int kNumHeads, int kChunkSize,
+          uint32_t kHeadDim>
+__device__ __forceinline__ auto create_chunk_head_tensor(dtype_t *ptr) {
+
+  if constexpr (kIsVarLen) {
+    return cute::make_tensor(cute::make_gmem_ptr(ptr), cute::make_shape(kSeqLen, kNumHeads, kHeadDim));
+  } else {
+    return cute::make_tensor(cute::make_gmem_ptr(ptr), cute::make_shape(kBatchSize, kSeqLen, kNumHeads, kHeadDim));
+  }
+};
+
+template <uint32_t kBatchSize, uint32_t kChunkSize, uint32_t kNumKHeads, uint32_t kNumVHeads, uint32_t SHAPE_K,
+          uint32_t BLOCK_K, uint32_t SHAPE_V, uint32_t BLOCK_V, uint32_t kSwizzleKMode, uint32_t kSwizzleUMode,
+          uint32_t kSwizzleWMode, uint32_t kSwizzleSMode, uint32_t kNumMathThreads, uint32_t kNumTMAThreads,
+          uint32_t kNumBlocks, uint32_t kNumTMAMulticast, bool kIsInitialState, bool kIsVarLen, uint32_t kSeqLen>
+__global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
+    sm90_bf16_chunked_seq_state_update(CUTE_GRID_CONSTANT const cute::TmaDescriptor state_tensor_map,
+                                       CUTE_GRID_CONSTANT const cute::TmaDescriptor k_tensor_map,
+                                       CUTE_GRID_CONSTANT const cute::TmaDescriptor w_tensor_map,
+                                       CUTE_GRID_CONSTANT const cute::TmaDescriptor u_tensor_map, int batch_size,
+                                       int shape_T, int *cu_seqlens, int *cu_chunks) {
+  CUTE_STATIC_ASSERT(SHAPE_V <= 256 && SHAPE_K <= 256, "Head dim too large");
+  CUTE_STATIC_ASSERT(SHAPE_K == SHAPE_V, "Different K dim and V dim not supported yet");
+  CUTE_STATIC_ASSERT(BLOCK_K % 16 == 0, "Needs to be divisible by WGMMA::K atom size");
+  // we want kIsVarLen is true or kSeqLen > 0, exclusive or
+  // CUTE_STATIC_ASSERT(kIsVarLen ^ (kSeqLen > 0), "Exactly one of kIsVarLen or fixed kSeqLen must be active");
+  DEVICE_ASSERT(!kIsVarLen || cu_seqlens != nullptr);
+  CUTE_STATIC_ASSERT(kChunkSize == 64, "Invalid chunk size");
+  CUTE_STATIC_ASSERT(kNumTMAThreads >= 128, "We need at least one warp for TMA");
+  CUTE_STATIC_ASSERT(SHAPE_K <= 256 && SHAPE_V <= 256,
+                     "N dimension of W and U is too large for WGMMA atom, use Split-N atom instead");
+  CUTE_STATIC_ASSERT(kNumKHeads <= kNumVHeads, "kNumKHeads must be less than or equal to kNumVHeads");
+  // a big issue is that for RS atoms, the A operand must be K-major. Maybe it's easier than to load in U with different
+  // strides
+
+  batch_size = kBatchSize != 0 ? kBatchSize : batch_size;
+  shape_T = kSeqLen != 0 ? kSeqLen : shape_T;
+  // for state, it is of shape (num_chunks, num_v_heads, shape_v, shape_k) if varlen is on, other wise
+  // batcH_size is the// fifth dimension
+
+  // we're actually going to compute a tile of (shape_k, shape_v), which will be transposed. however, since we know the
+  // accumulator layout, we can easily find the untransposed indices, accumulate these with the register copies of state
+  // that we'll store continuously, and also perform tma stores of both the state matrix (per step), and the (U - WS^T)
+  // matrix in registers. This is important because it will save a WGMMA for the parallel output computation
+
+  using WSMMA = typename BF16MMASelector<BLOCK_V, Major::K, Major::K, cute::GMMA::ScaleIn::Neg>::type;
+  using STATE_MMA =
+      typename BF16MMASelector<SHAPE_K, Major::MN, Major::MN>::type; // second, outer matrix multiplication
+  // first matmul is WS^T, second one is the (U - WS^T)^TK.
+  // the full equation is S_{i+1} = S_i + (U^T-SW^T_i)K_i = S_i + (U^T / K * K-(S1W1 + S2W2 + .. SKWK))K_i
+  // if we load in a row tile chunk of S and U, then the SW^T is a SS matmul
+  // we partition the U^T into registers, align with results and subtract U^T - SW^T in registers
+  // perform RS matmul for outer matmul, then add to S_i, we get the new state which we store and move to
+  // next chunk
+  // we can pipeline W/U/K tma loads with the S_{i+1} store and the gmma
+
+  // make a 2D accumulator loop - the first index tiles across the contract dimension of first matmul, and
+  // the second
+  // one tiles across the columns of the A operand in the second matmul. So if we have B * C * D, we're
+  // tililng C into a
+  // 2d tile of (i, j) coordinates and summing
+  auto lane_predicate = cute::elect_one_sync();
+  int lane_idx = threadIdx.x & 0x1f;
+  int warpIdx = threadIdx.x / 32;
+  if (lane_predicate) {
+    cute::prefetch_tma_descriptor(&state_tensor_map);
+    cute::prefetch_tma_descriptor(&k_tensor_map);
+    cute::prefetch_tma_descriptor(&u_tensor_map);
+    cute::prefetch_tma_descriptor(&w_tensor_map);
+  }
+  __syncwarp();
+
+  using TMABarrier = cutlass::arch::ClusterTransactionBarrier;
+  using MathBarrier = cutlass::arch::ClusterBarrier;
+  // shared memory setup - separate buffers for K/V (input) and U/W (output)
+  // This allows overlapping TMA stores of U/W with loading next iteration's K/V
+
+  // although the WGMMA is 'staged', I'm just going to set the number of stages to num_k/v_blocks, because I want the
+  // shapes to be written linearly
+  extern __shared__ __align__(1024) char shared[];
+  constexpr uint32_t SMEM_STATE_SIZE_PER_STAGE = constexpr_ti_align(sizeof(__nv_bfloat16) * BLOCK_V * SHAPE_K, 1024);
+  constexpr uint32_t SMEM_K_SIZE_PER_STAGE = constexpr_ti_align(sizeof(__nv_bfloat16) * kChunkSize * SHAPE_K, 1024);
+  constexpr uint32_t SMEM_U_SIZE_PER_STAGE =
+      constexpr_ti_align(sizeof(__nv_bfloat16) * kChunkSize * BLOCK_V, 1024); // U output buffer
+  constexpr uint32_t SMEM_W_SIZE_PER_STAGE =
+      constexpr_ti_align(sizeof(__nv_bfloat16) * kChunkSize * SHAPE_K, 1024); // W output buffer
+  constexpr uint32_t SMEM_BARRIER_OFFSET =
+      (SMEM_STATE_SIZE_PER_STAGE + SMEM_U_SIZE_PER_STAGE + SMEM_W_SIZE_PER_STAGE + SMEM_K_SIZE_PER_STAGE);
+
+  __nv_bfloat16 *sK = reinterpret_cast<__nv_bfloat16 *>(&shared);
+  __nv_bfloat16 *sState = reinterpret_cast<__nv_bfloat16 *>(shared + SMEM_K_SIZE_PER_STAGE);
+  __nv_bfloat16 *sU = reinterpret_cast<__nv_bfloat16 *>(shared + (SMEM_K_SIZE_PER_STAGE + SMEM_STATE_SIZE_PER_STAGE));
+  __nv_bfloat16 *sW = reinterpret_cast<__nv_bfloat16 *>(
+      shared + (SMEM_STATE_SIZE_PER_STAGE + SMEM_U_SIZE_PER_STAGE + SMEM_K_SIZE_PER_STAGE));
+  TMABarrier *tma_barrier_ws = reinterpret_cast<TMABarrier *>(shared + SMEM_BARRIER_OFFSET);
+  TMABarrier *tma_barrier_k = reinterpret_cast<TMABarrier *>(shared + SMEM_BARRIER_OFFSET + sizeof(TMABarrier));
+  MathBarrier *math_barrier = reinterpret_cast<MathBarrier *>(shared + SMEM_BARRIER_OFFSET + sizeof(TMABarrier) * 2);
+  constexpr uint32_t TMA_U_BLOCK_N = kSwizzleUMode / sizeof(__nv_bfloat16);
+  constexpr uint32_t TMA_S_BLOCK_N = kSwizzleSMode / sizeof(__nv_bfloat16);
+  constexpr uint32_t NUM_U_TMA_BLOCKS = BLOCK_V / TMA_U_BLOCK_N;
+  constexpr uint32_t NUM_S_TMA_BLOCKS = SHAPE_K / TMA_S_BLOCK_N;
+
+  CUTE_STATIC_ASSERT(NUM_U_TMA_BLOCKS <= 32, "Too many TMA stores for U");
+  CUTE_STATIC_ASSERT(NUM_S_TMA_BLOCKS <= 32, "Too many TMA stores for S");
+
+  if (lane_predicate) {
+    tma_barrier_ws[0].init(1);
+    tma_barrier_k[0].init(1);
+    math_barrier[0].init(kNumTMAMulticast * kNumMathThreads / 32); // TMA warp signals math threads when loads complete
+  }
+  cutlass::arch::fence_barrier_init();
+  __syncthreads();
+
+  auto scheduler = [&]() {
+    if constexpr (kIsVarLen) {
+      return RecurrentGDNScheduler<BLOCK_V, kNumVHeads, kNumKHeads, kNumBlocks, 1>(SHAPE_V, batch_size);
+    } else {
+      return RecurrentGDNScheduler<BLOCK_V, kNumVHeads, kNumKHeads, kNumBlocks, 1>(SHAPE_V, batch_size);
+    }
+  }();
+
+  constexpr uint32_t kNumMathRegisters = 250;
+  constexpr uint32_t kNumTMARegisters = 40;
+  int phase = 0;
+  auto advance_pipeline = [&]() { phase ^= 1; };
+  // Scheduler outputs
+  int v_block_idx, v_head_idx, k_head_idx, batch_index;
+  int global_row_offset;
+
+  constexpr int num_v_blocks = constexpr_ti_ceil_div(SHAPE_V, BLOCK_V);
+
+  // tma warpgroup
+  if (threadIdx.x >= kNumMathThreads) {
+    while (scheduler.get_next_block(v_block_idx, v_head_idx, k_head_idx, batch_index)) {
+      if (threadIdx.x == kNumMathThreads && blockIdx.x == 0) {
+        printf("tma wg: v_block_idx: %d, v_head_idx: %d, k_head_idx: %d, batch_index: %d\n", v_block_idx, v_head_idx,
+               k_head_idx, batch_index);
+      }
+      int seq_len, seq_start, seq_end;
+      int global_state_offset;
+      uint32_t num_chunks;
+
+      if constexpr (kIsVarLen) {
+        seq_start = __ldg(cu_seqlens + batch_index);
+        seq_end = __ldg(cu_seqlens + batch_index + 1);
+        seq_len = seq_end - seq_start;
+        global_state_offset = __ldg(cu_chunks + batch_index);
+      } else {
+        seq_start = batch_index * kSeqLen;
+        seq_end = (batch_index + 1) * kSeqLen;
+        seq_len = kSeqLen;
+        global_state_offset = batch_index * constexpr_ti_ceil_div(kSeqLen, kChunkSize);
+      }
+
+      num_chunks = ti_ceil_div(seq_len, kChunkSize);
+      int global_row_offset;
+
+      for (int chunk_idx = 0; chunk_idx < num_chunks; chunk_idx++) {
+        global_row_offset = seq_start + chunk_idx * kChunkSize;
+        math_barrier[0].wait(phase ^ 1);
+        if (warpIdx == kNumMathThreads / 32 && lane_predicate) {
+          auto &barrier = tma_barrier_ws[0];
+          auto &barrier_k = tma_barrier_k[0];
+          // load the wS^T mma first, with reduction dimension SHAPE_V
+          if (chunk_idx == 0) {
+            if constexpr (kIsInitialState) {
+              tma_copy<SHAPE_K, BLOCK_V, kSwizzleSMode, __nv_bfloat16, 3>(
+                  &state_tensor_map, &barrier, sState, 0, v_block_idx * BLOCK_V, 1, global_state_offset + chunk_idx);
+            }
+          }
+          tma_copy<SHAPE_K, kChunkSize, kSwizzleWMode, __nv_bfloat16, 3>(&w_tensor_map, &barrier, sW, 0, v_head_idx, 1,
+                                                                         global_row_offset);
+          tma_copy<BLOCK_V, kChunkSize, kSwizzleUMode, __nv_bfloat16, 3>(
+              &u_tensor_map, &barrier, sU, v_block_idx * BLOCK_V, v_head_idx, 1, global_row_offset);
+          (kIsInitialState && chunk_idx == 0)
+              ? tma_barrier_ws[0].arrive_and_expect_tx(SMEM_STATE_SIZE_PER_STAGE + SMEM_U_SIZE_PER_STAGE +
+                                                       SMEM_W_SIZE_PER_STAGE)
+              : tma_barrier_ws[0].arrive_and_expect_tx(SMEM_U_SIZE_PER_STAGE + SMEM_W_SIZE_PER_STAGE);
+          tma_copy<SHAPE_K, kChunkSize, kSwizzleKMode, __nv_bfloat16, 3>(&k_tensor_map, &barrier_k, sK, 0, k_head_idx,
+                                                                         1, global_row_offset);
+          tma_barrier_k[0].arrive_and_expect_tx(SMEM_K_SIZE_PER_STAGE);
+        }
+
+        advance_pipeline();
+      }
+    }
+  } else {
+    constexpr uint32_t WGMMA_M_PER_WARP = STATE_MMA::M / 4;
+    while (scheduler.get_next_block(v_block_idx, v_head_idx, k_head_idx, batch_index)) {
+      if (threadIdx.x == 0 && blockIdx.x == 0) {
+        printf("math wg: v_block_idx: %d, v_head_idx: %d, k_head_idx: %d, batch_index: %d\n", v_block_idx, v_head_idx,
+               k_head_idx, batch_index);
+      }
+      auto math_barrier_arrive = [&]() {
+        if constexpr (kNumTMAMulticast == 1) {
+          (lane_idx == 0) ? math_barrier[0].arrive() : void();
+        } else {
+          int target_cta = scheduler.get_effective_multicast() > 1 ? lane_idx : cute::block_rank_in_cluster();
+          (lane_idx < kNumTMAMulticast) ? math_barrier[0].arrive(target_cta) : void();
+        }
+      };
+      int seq_len, seq_start, seq_end, global_state_offset, global_row_offset;
+      if constexpr (kIsVarLen) {
+        seq_start = __ldg(cu_seqlens + batch_index);
+        seq_end = __ldg(cu_seqlens + batch_index + 1);
+        seq_len = seq_end - seq_start;
+        global_state_offset = __ldg(cu_chunks + batch_index);
+
+      } else {
+        seq_start = batch_index * kSeqLen;
+        seq_end = (batch_index + 1) * kSeqLen;
+        seq_len = kSeqLen;
+        global_state_offset = batch_index * constexpr_ti_ceil_div(kSeqLen, kChunkSize);
+      }
+
+      uint32_t num_chunks = ti_ceil_div(seq_len, kChunkSize);
+
+      float state_accum[STATE_MMA::kNumAccum];
+      float ws_accum[WSMMA::kNumAccum];
+      for (int chunk_idx = 0; chunk_idx < num_chunks; chunk_idx++) {
+        global_row_offset = seq_start + chunk_idx * kChunkSize;
+        tma_barrier_ws[0].wait(phase);
+        if (cute::thread0()) {
+          printf("math wg: chunk_idx: %d \n", chunk_idx);
+        }
+
+        // we only do the smem -> rmem copy at the very beginning - after this the registers will hold the copies to
+        // accumulate to, and we copy from rmem -> smem at the end of each loop in order to do a tma store
+        if (chunk_idx == 0) {
+          if constexpr (kIsInitialState) {
+            // this is the only time we load from shared memory into register memory
+            load_swizzled_smem_to_accum<BLOCK_K, kSwizzleSMode, WGMMA_M_PER_WARP>(sState, state_accum, warpIdx,
+                                                                                  lane_idx);
+          } else {
+            zero_smem<SMEM_STATE_SIZE_PER_STAGE, kNumMathThreads>(sState, threadIdx.x);
+            cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
+#pragma unroll
+            for (int i = 0; i < STATE_MMA::kNumAccum; i++) {
+              state_accum[i] = 0;
+            }
+          }
+        }
+
+        load_swizzled_smem_to_accum<BLOCK_V, kSwizzleUMode, WGMMA_M_PER_WARP>(sU, ws_accum, warpIdx, lane_idx);
+        // if (blockIdx.x == 0 && threadIdx.x == 3) {
+        //   printf("ws_accum far : %f \n", ws_accum[WSMMA::kNumAccum - 3]);
+        // }
+        auto smem_w_desc = create_wgmma_desc<Major::K, kChunkSize, BLOCK_K, kSwizzleWMode>(sW);
+        auto smem_state_desc = create_wgmma_desc<Major::K, BLOCK_V, BLOCK_K, kSwizzleSMode>(sState);
+
+        const auto smem_w_desc_base = __shfl_sync(uint32_t(-1), smem_w_desc.reg32_[0], 0);
+        const auto smem_state_desc_base = __shfl_sync(uint32_t(-1), smem_state_desc.reg32_[0], 0);
+        // Ensure all warps in the warpgroup have completed loading before proceeding
+        cute::warpgroup_arrive();
+        cute::warpgroup_wait<0>();
+
+#pragma unroll 8
+        for (int k_block_idx = 0; k_block_idx < SHAPE_K / BLOCK_K; k_block_idx++) {
+          const uint32_t w_desc_lo =
+              smem_w_desc_base + ((k_block_idx * BLOCK_K * kChunkSize * sizeof(__nv_bfloat16)) >> 4);
+          const uint32_t s_desc_lo =
+              smem_state_desc_base + ((k_block_idx * BLOCK_K * BLOCK_V * sizeof(__nv_bfloat16)) >> 4);
+
+#pragma unroll
+          for (int i = 0; i < WSMMA::kNumAccum; i++) {
+            cute::warpgroup_fence_operand(ws_accum[i]);
+          }
+          cute::warpgroup_arrive();
+#pragma unroll
+          for (int k = 0; k < BLOCK_K / WSMMA::K; k++) {
+            smem_w_desc.reg32_[0] =
+                w_desc_lo + (((k * WSMMA::K) *
+                              get_gmma_desc_stride_k<Major::K, kChunkSize, BLOCK_K, kSwizzleWMode, __nv_bfloat16>() *
+                              sizeof(__nv_bfloat16)) >>
+                             4u);
+            // state is transposed
+            smem_state_desc.reg32_[0] =
+                s_desc_lo +
+                (((k * WSMMA::K) * get_gmma_desc_stride_k<Major::K, BLOCK_V, BLOCK_K, kSwizzleSMode, __nv_bfloat16>() *
+                  sizeof(__nv_bfloat16)) >>
+                 4u);
+            WSMMA::wgmma(smem_w_desc, smem_state_desc, ws_accum, 1);
+          }
+          cute::warpgroup_commit_batch();
+
+#pragma unroll
+          for (int i = 0; i < WSMMA::kNumAccum; i++) {
+            cute::warpgroup_fence_operand(ws_accum[i]);
+          }
+          cute::warpgroup_wait<0>();
+        }
+
+        // we want to wait for the previous tma stores of U, S to finish so that we can overwrite them with new tma
+        // stores
+        if (warpIdx == 0) {
+          cute::tma_store_wait<0>();
+        }
+
+        if (global_row_offset + kChunkSize >= seq_end) {
+          // we need to zero out the accumulator rows
+          if (cute::thread0()) {
+            printf("global row offset : %d, seq_end : %d\n", global_row_offset, seq_end);
+          }
+          int in_chunk_seq_end = kChunkSize - (seq_end - global_row_offset);
+          int2 accum_rows = tid_to_accum_row(threadIdx.x);
+          if (accum_rows.y >= in_chunk_seq_end) {
+#pragma unroll
+            for (int i = 0; i < WSMMA::kNumAccum; i++) {
+              ws_accum[i] = 0;
+            }
+          } else if (accum_rows.x >= in_chunk_seq_end) {
+#pragma unroll
+            for (int i = 0; i < WSMMA::kNumAccum / 4; i++) {
+              ws_accum[i * 4] = 0;
+              ws_accum[i * 4 + 1] = 0;
+            }
+          }
+        }
+        // store u accum into the smem, initiate tma store with barrier sync
+        store_accum_to_swizzled_smem<BLOCK_V, kChunkSize, kSwizzleUMode, WGMMA_M_PER_WARP>(ws_accum, sU, warpIdx,
+                                                                                           lane_idx);
+        cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
+
+        if (warpIdx == 0 && lane_idx < NUM_U_TMA_BLOCKS) {
+          auto smem_offset = sU + lane_idx * TMA_U_BLOCK_N * kChunkSize;
+          cute::SM90_TMA_STORE_3D::copy(&u_tensor_map, smem_offset, v_block_idx * BLOCK_V + lane_idx * TMA_U_BLOCK_N,
+                                        v_head_idx, global_row_offset);
+          cute::tma_store_arrive();
+        }
+
+        tma_barrier_k[0].wait(phase);
+
+        auto smem_u_desc = create_wgmma_desc<Major::MN, BLOCK_V, kChunkSize, kSwizzleUMode>(sU);
+        auto smem_k_desc = create_wgmma_desc<Major::MN, SHAPE_K, kChunkSize, kSwizzleKMode>(sK);
+        const auto smem_u_desc_base = __shfl_sync(uint32_t(-1), smem_u_desc.reg32_[0], 0);
+        const auto smem_k_desc_base = __shfl_sync(uint32_t(-1), smem_k_desc.reg32_[0], 0);
+
+#pragma unroll
+        for (int i = 0; i < STATE_MMA::kNumAccum; i++) {
+          cute::warpgroup_fence_operand(state_accum[i]);
+        }
+        cute::warpgroup_arrive();
+
+#pragma unroll
+        for (int k = 0; k < kChunkSize / STATE_MMA::K; k++) {
+          smem_u_desc.reg32_[0] =
+              smem_u_desc_base +
+              ((k * STATE_MMA::K *
+                get_gmma_desc_stride_k<Major::MN, BLOCK_V, kChunkSize, kSwizzleUMode, __nv_bfloat16>() *
+                sizeof(__nv_bfloat16)) >>
+               4);
+          smem_k_desc.reg32_[0] =
+              smem_k_desc_base +
+              ((k * STATE_MMA::K *
+                get_gmma_desc_stride_k<Major::MN, SHAPE_K, kChunkSize, kSwizzleKMode, __nv_bfloat16>() *
+                sizeof(__nv_bfloat16)) >>
+               4);
+          STATE_MMA::wgmma(smem_u_desc, smem_k_desc, state_accum, 1);
+        }
+        cute::warpgroup_commit_batch();
+
+#pragma unroll
+        for (int i = 0; i < STATE_MMA::kNumAccum; i++) {
+          cute::warpgroup_fence_operand(state_accum[i]);
+        }
+        cute::warpgroup_wait<0>();
+
+        // once this is done, we store the new state_{i+1} tensor back into smem, for the state load and then begin next
+        // iteration
+        store_accum_to_swizzled_smem<SHAPE_K, BLOCK_V, kSwizzleSMode, WGMMA_M_PER_WARP>(state_accum, sState, warpIdx,
+                                                                                        lane_idx);
+        cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
+        if (chunk_idx < num_chunks - 1) { // we're storing S_{i+1}
+          if (warpIdx == 0 && lane_idx < NUM_S_TMA_BLOCKS) {
+            // printf("crd0 : %d, crd1 : %d, crd2 : %d \n", lane_idx * TMA_S_BLOCK_N, v_block_idx * BLOCK_V,
+            //        global_state_offset + (chunk_idx + 1));
+            auto smem_offset = sState + lane_idx * TMA_S_BLOCK_N * BLOCK_V;
+            cute::SM90_TMA_STORE_4D::copy(
+                &state_tensor_map, smem_offset, lane_idx * TMA_S_BLOCK_N, v_block_idx * BLOCK_V, v_head_idx,
+                global_state_offset + (chunk_idx + 1)); // write state to next chunk, since we're calcing S_{i+1}
+            cute::tma_store_arrive();
+          }
+          advance_pipeline();
+          math_barrier_arrive();
+        } else {
+          // at the end of the current (batch_idx, head_idx) iteration, we want to wait for all state stores to finish
+          // before we overwrite, just in case a new tma load for the next while loop iteration overwrites our current
+          // stores
+          cute::tma_store_wait<0>();
+          advance_pipeline();
+          math_barrier_arrive();
+        }
+      }
+    }
+  }
+}

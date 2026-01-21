@@ -349,7 +349,7 @@ inline GDNConfig get_uw_config(
     const uint32_t & shape_v,
     const uint32_t & batch_size,
     const uint32_t & seq_len,
-    const uint32_t & chunk_indices_length,
+    const uint32_t & num_chunks,
     const uint32_t & num_v_heads,
     const uint32_t & chunk_size = 64,
     const uint32_t & num_sms = SM90Arch::kMaxSMs
@@ -374,7 +374,7 @@ inline GDNConfig get_uw_config(
     const uint32_t smem_w_size = ti_align(bf16_size * chunk_size * shape_k, 1024);
     const uint32_t smem_a_size = ti_align(bf16_size * chunk_size * chunk_size, 128);
     const uint32_t smem_beta_size = ti_align(bf16_size * chunk_size * 8, 128);
-    const uint32_t smem_barrier_size = ti_align(SM90Arch::get_barrier_size(), 128);
+    const uint32_t smem_barrier_size = ti_align(SM90Arch::get_barrier_size(), 8);
 
     const uint32_t total_smem_size = smem_k_size + smem_v_size + smem_a_size + smem_u_size + smem_w_size + 
                                      smem_beta_size + smem_barrier_size;
@@ -398,7 +398,7 @@ inline GDNConfig get_uw_config(
     const uint32_t thread_constrained_num_blocks = SM90Arch::kMaxThreadsPerSM / (num_math_threads + num_tma_threads);
     uint32_t total_blocks;
     if (kIsVarLen) {
-        total_blocks = chunk_indices_length * num_v_heads;
+        total_blocks = num_chunks * num_v_heads;
     }
     else {
         total_blocks = ti_ceil_div(seq_len, chunk_size) * batch_size * num_v_heads;
@@ -437,6 +437,105 @@ inline GDNConfig get_uw_config(
     config.swizzle_k_mode = static_cast<uint32_t>(swizzle_k_mode);
     config.swizzle_v_mode = static_cast<uint32_t>(swizzle_v_mode);
     config.swizzle_a_mode = static_cast<uint32_t>(swizzle_a_mode);
+    config.smem_size = total_smem_size;
+    config.num_sms = min_sms;
+    config.num_tma_multicast = 1; // no multicast for GDN kernel
+    return config;
+}
+
+template<bool kIsVarLen>
+inline GDNConfig get_seq_state_config(
+    const uint32_t & shape_k,
+    const uint32_t & shape_v,
+    const uint32_t & num_v_heads,
+    const uint32_t & num_k_heads,
+    const uint32_t & batch_size,
+    const uint32_t & seq_len,
+    const uint32_t & chunk_size = 64,
+    const uint32_t & num_sms = SM90Arch::kMaxSMs
+) {
+    constexpr size_t bf16_size = 2; // sizeof(__nv_bfloat16)
+    constexpr int smem_capacity = SM90Arch::kMaxSharedMemoryPerBlock;
+    HOST_ASSERT(shape_v >= 64 && shape_v % 64 == 0, "Shape_v doesn't fit minimum TMA load requirements");
+    HOST_ASSERT(shape_k >= 64 && shape_k % 64 == 0, "Shape_k doesn't fit minimum TMA load requirements");
+    const uint32_t block_v = std::min(shape_v, (uint32_t)64);
+    // Calculate swizzle modes for K, V, and A tensors
+
+    // for UW, because of the KK^T matmul, the first contracting dimension is SHAPE_K, which can get large,
+    // so it's better to chunk it
+    const int swizzle_k_mode = get_swizzle_mode(shape_k, bf16_size);
+    // V tensor: kChunkSize x SHAPE_V, contiguous dimension is SHAPE_V
+    const int swizzle_v_mode = get_swizzle_mode(block_v, bf16_size);
+    // State tensor, shape BLOCK_V x SHAPE_K, contiguous dimension is SHAPE_K
+    const int swizzle_s_mode = get_swizzle_mode(shape_k, bf16_size);
+
+    // Calculate shared memory size matching recompute_u_w kernel layout
+    const uint32_t smem_state_size = ti_align(bf16_size * block_v * shape_k, 1024);
+    const uint32_t smem_k_size = ti_align(bf16_size * shape_k * chunk_size, 1024);
+    const uint32_t smem_u_size = ti_align(bf16_size * chunk_size * block_v, 1024);
+    const uint32_t smem_w_size = ti_align(bf16_size * chunk_size * shape_k, 1024);
+    const uint32_t smem_barrier_size = ti_align(SM90Arch::get_barrier_size() * 3 / 2, 8); // we have three barriers
+
+    const uint32_t total_smem_size = smem_state_size + smem_k_size + smem_u_size + smem_w_size + smem_barrier_size;
+
+    // Validate shared memory usage
+    if (total_smem_size > static_cast<uint32_t>(smem_capacity)) {
+        std::string msg = "GDN UW kernel shared memory usage exceeds capacity: " +
+            std::to_string(total_smem_size) + " > " + std::to_string(smem_capacity) +
+            " (shape_k=" + std::to_string(shape_k) +
+            ", shape_v=" + std::to_string(shape_v) +
+            ", chunk_size=" + std::to_string(chunk_size) + ")";
+        HOST_ERROR(msg.c_str());
+    }
+     // Thread configuration - default to 128 for both math and TMA threads
+    // Math threads need at least one warpgroup (128 threads) for WGMMA
+    // TMA threads need at least one warp (32 threads)
+    constexpr uint32_t num_math_threads = 128;
+    constexpr uint32_t num_tma_threads = 128;
+
+    const uint32_t smem_constrained_blocks = smem_capacity / total_smem_size;
+    const uint32_t thread_constrained_num_blocks = SM90Arch::kMaxThreadsPerSM / (num_math_threads + num_tma_threads);
+    uint32_t total_blocks;
+    if (kIsVarLen) {
+        total_blocks = batch_size * num_v_heads * ti_ceil_div(shape_v, block_v);
+    }
+    else {
+        total_blocks = batch_size * num_v_heads * ti_ceil_div(shape_v, block_v);
+    }
+
+    const uint32_t per_sm_blocks = std::min(smem_constrained_blocks, thread_constrained_num_blocks) ;
+    const uint32_t total_waves = ti_ceil_div(total_blocks, per_sm_blocks * num_sms);
+
+    uint32_t min_sms = num_sms;
+    // this strategy prioritizes "SM Packing" instead of SM distribution, ensuring that any active SMs
+    // are fully occupied
+    if (SM90Arch::should_minimize_sms()) {
+        if (total_waves == 1) { // total_blocks < per_sm_blocks * num_sms
+            min_sms = ti_ceil_div(total_blocks, per_sm_blocks);
+            // min_sms = std::max(1u, std::min(min_sms, total_blocks / per_sm_blocks));
+        }
+        else {
+            // if total_blocks > total_waves, then we can decrease the number of sms
+            uint32_t possible = ti_align(ti_ceil_div(total_blocks, total_waves), per_sm_blocks);
+            if (possible > min_sms * per_sm_blocks) { 
+                printf("total blocks : %d, total waves : %d, possible sms : %d, min_sms : %d ", total_blocks, total_waves, possible, min_sms);
+                HOST_ASSERT(false, "error : possible sms is larger than hardware limits");
+            }
+            min_sms = possible / per_sm_blocks;
+        }
+    }
+
+    GDNConfig config;
+    config.gdn_type = GDNType::Chunked;
+    config.block_v = block_v;  // Use the computed block_v, not shape_v
+    config.block_k = swizzle_k_mode / sizeof(__nv_bfloat16);
+    config.swizzle_state_mode = swizzle_s_mode;
+    config.num_tma_threads = num_tma_threads;
+    config.num_math_threads = num_math_threads;
+    config.num_blocks = min_sms * per_sm_blocks; // determined at runtime based on sequence length
+    config.swizzle_k_mode = static_cast<uint32_t>(swizzle_k_mode);
+    config.swizzle_v_mode = static_cast<uint32_t>(swizzle_v_mode);
+    config.swizzle_state_mode = static_cast<uint32_t>(swizzle_s_mode);
     config.smem_size = total_smem_size;
     config.num_sms = min_sms;
     config.num_tma_multicast = 1; // no multicast for GDN kernel
