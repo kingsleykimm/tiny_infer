@@ -304,7 +304,8 @@ struct RecurrentGDNScheduler {
 // kNumHeads = number of query heads
 // kNumSMs = number of blocks across the gridDim for persistent scheduling
 // kIsVarLen = compile-time flag for varlen vs padded mode
-template <uint32_t BLOCK_M, uint32_t kNumVHeads, uint32_t kNumKHeads, uint32_t kNumBlocks, bool kIsVarLen = false>
+template <uint32_t BLOCK_M, uint32_t kNumVHeads, uint32_t kNumKHeads, uint32_t kNumBlocks, uint32_t BLOCK_V,
+          bool kIsVarLen = false>
 struct ChunkGDNScheduler {
 
   // Runtime parameters
@@ -312,7 +313,7 @@ struct ChunkGDNScheduler {
   int num_chunks;     // total number of chunks across all batches
   int *cu_seqlens;    // cumulative sequence lengths [batch_size + 1], only used in varlen mode
   int *chunk_indices; // shape (num_chunks, 2) linearized - pairs of [batch_idx, chunk_idx]
-
+  int num_v_blocks;
   // For padded mode
   int max_seq_len;
 
@@ -326,19 +327,23 @@ struct ChunkGDNScheduler {
   int seq_len;
 
   // Varlen mode constructor
-  __device__ __forceinline__ ChunkGDNScheduler(int batch_size, int num_chunks, int *cu_seqlens, int *chunk_indices)
+  __device__ __forceinline__ ChunkGDNScheduler(int batch_size, int shape_v, int num_chunks, int *cu_seqlens,
+                                               int *chunk_indices)
       : batch_size(batch_size), num_chunks(num_chunks), cu_seqlens(cu_seqlens), chunk_indices(chunk_indices),
-        max_seq_len(0), current_iter(-1) {
-    num_blocks = num_chunks * kNumVHeads;
+        num_v_blocks(ti_ceil_div(shape_v, BLOCK_V)), max_seq_len(0), current_iter(-1) {
+    CUTE_STATIC_ASSERT(kIsVarLen, "Cannot use varlen constructor with padded mode");
+    num_blocks = num_chunks * kNumVHeads * num_v_blocks;
   }
 
   // Padded mode constructor
-  __device__ __forceinline__ ChunkGDNScheduler(int batch_size, int max_seq_len)
-      : batch_size(batch_size), num_chunks(0), cu_seqlens(nullptr), chunk_indices(nullptr), max_seq_len(max_seq_len) {
+  __device__ __forceinline__ ChunkGDNScheduler(int batch_size, int shape_v, int max_seq_len)
+      : batch_size(batch_size), num_chunks(0), cu_seqlens(nullptr), chunk_indices(nullptr),
+        num_v_blocks(ti_ceil_div(shape_v, BLOCK_V)), max_seq_len(max_seq_len) {
+    CUTE_STATIC_ASSERT(!kIsVarLen, "Cannot use padded constructor with varlen mode");
     // For padded mode, calculate num_chunks from batch_size and max_seq_len
     int chunks_per_batch = ti_ceil_div(max_seq_len, (int)BLOCK_M);
     num_chunks = batch_size * chunks_per_batch;
-    num_blocks = num_chunks * kNumVHeads;
+    num_blocks = num_chunks * kNumVHeads * num_v_blocks;
     current_iter = -1;
   }
 
@@ -346,7 +351,8 @@ struct ChunkGDNScheduler {
   // Sets chunk_idx, batch_idx, head_idx for the current work item
   // Sets seq_end_in_chunk to the row index (0 to BLOCK_M-1) where sequence ends within this chunk,
   // or -1 if no sequence boundary exists in this chunk
-  __device__ __forceinline__ bool get_next_block(int &chunk_idx, int &batch_idx, int &head_idx, int &seq_end_in_chunk) {
+  __device__ __forceinline__ bool get_next_block(int &chunk_idx, int &batch_idx, int &head_idx, int &seq_end_in_chunk,
+                                                 int &v_block_idx) {
     cur_block_idx = (++current_iter) * kNumBlocks + blockIdx.x;
 
     if (cur_block_idx >= num_blocks) {
@@ -357,9 +363,10 @@ struct ChunkGDNScheduler {
     // This keeps chunks that share the same KV data close together
     // perform thread block swizzling so that chunks in the same sequence are close together for locality
     // so fastest changing 'dimension' should be the sequence index, not the head index
-
-    int global_chunk_idx = cur_block_idx / kNumVHeads;
+    int v_head_blocked_idx = cur_block_idx / kNumVHeads;
+    v_block_idx = v_head_blocked_idx % num_v_blocks;
     head_idx = cur_block_idx % kNumVHeads;
+    int global_chunk_idx = v_head_blocked_idx / num_v_blocks;
     if constexpr (kIsVarLen) {
       // Load batch_idx and chunk_idx from precomputed chunk_indices
       // chunk_indices is linearized as [batch_idx_0, chunk_idx_0, batch_idx_1, chunk_idx_1, ...]

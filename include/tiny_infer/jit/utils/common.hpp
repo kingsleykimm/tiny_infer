@@ -46,6 +46,11 @@ struct GDNConfig {
   uint32_t smem_size;
   uint32_t num_sms;
   uint32_t num_tma_multicast;
+  // for compute_O kernel
+  uint32_t chunk_block;      // kChunkBlock - tiling for inner QK^T @ U loop
+  uint32_t num_stages;       // kNumStages - pipeline depth
+  uint32_t swizzle_q_mode;   // kSwizzleQMode - Q tensor swizzle
+  uint32_t swizzle_u_mode;   // kSwizzleUMode - U tensor swizzle
 };
 
 struct LaunchConfig {
@@ -350,11 +355,12 @@ inline std::vector<int> prepare_cu_chunks(
         chunks[i - 1] = ti_ceil_div(length, chunk_size);
     }
   std::vector<int> cu_chunks; // (batch_size + 1)
-  chunks.push_back(0);
+  cu_chunks.push_back(0);
   int chunk_sum = 0;
   for (int i = 1; i < chunks.size() + 1; i++) {
     chunk_sum += chunks[i-1];
-    chunks.push_back(chunk_sum);
+    cu_chunks.push_back(chunk_sum);
   }
-  return chunks;
+  
+  return cu_chunks;
 }

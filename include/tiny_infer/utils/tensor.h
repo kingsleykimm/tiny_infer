@@ -122,6 +122,10 @@ namespace custom {
       return this->shape[dim];
     }
 
+    inline std::vector<size_t> sizes() const {
+      return std::vector<size_t>(this->shape.begin(), this->shape.begin() + this->ndim);
+    }
+
     inline size_t stride(int dim) {
       if (dim < 0) dim += this->ndim;
       HOST_ASSERT(dim < this->ndim, "Passed in dims is out of bounds");
@@ -360,6 +364,10 @@ namespace custom {
   Tensor shallow_copy(Tensor& self);
 
   Tensor from_torch_tensor(torch::Tensor tensor, bool keep_alive = false);
+
+  std::vector<Tensor> split(const Tensor& self, size_t split_size, int dim, cudaStream_t stream = nullptr, bool blocking = false);
+
+  std::vector<Tensor> split(const Tensor& self, const std::vector<size_t>& split_sizes, int dim, cudaStream_t stream = nullptr, bool blocking = false);
 
   Tensor concat(std::vector<custom::Tensor*> tensors, int dim, cudaStream_t stream);
 

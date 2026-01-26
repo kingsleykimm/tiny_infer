@@ -17,21 +17,6 @@ https://github.com/deepseek-ai/DeepGEMM/blob/main/deep_gemm/include/deep_gemm/co
 
 #include <tiny_infer/utils/types.h>
 
-// Use ti_ prefix to avoid conflict with cutlass::ceil_div
-template <typename TA, typename TB> CUTE_HOST_DEVICE int ti_ceil_div(TA a, TB b) { return (a + b - 1) / b; }
-
-// align a to b
-template <typename TA, typename TB> CUTE_HOST_DEVICE int ti_align(TA a, TB b) { return ti_ceil_div(a, b) * b; }
-
-template <typename TA, typename TB> CUTE_HOST_DEVICE constexpr int constexpr_ti_ceil_div(TA a, TB b) {
-  return (a + b - 1) / b;
-}
-
-// align a to b
-template <typename TA, typename TB> CUTE_HOST_DEVICE constexpr int constexpr_ti_align(TA a, TB b) {
-  return constexpr_ti_ceil_div(a, b) * b;
-}
-
 template <int N_, typename MMA> struct FP8MMA {
   template <size_t... Idx>
   __forceinline__ __device__ static void call_fma_impl(uint64_t const &desc_a, uint64_t const &desc_b, float *d,
@@ -366,7 +351,7 @@ CUTLASS_DEVICE void setup_multicast_wgmma_threads(bool &signalling_thread, uint3
 template <int BLOCK_INNER, int BLOCK_OUTER, size_t SWIZZLE_SIZE, typename tdtype_t, int NDIM = 2>
 __device__ __forceinline__ void tma_copy(void const *tensor_map, cutlass::arch::ClusterTransactionBarrier *barrier,
                                          tdtype_t *smem_addr, uint32_t inner_idx, uint32_t outer_idx, int num_multicast,
-                                         uint32_t batch_idx = 0) {
+                                         uint32_t crd2_idx = 0, uint32_t crd3_idx = 0, uint32_t crd4_idx = 0) {
   int swizzle_atom_size = BLOCK_INNER;
   if (SWIZZLE_SIZE > 0) {
     swizzle_atom_size = SWIZZLE_SIZE / cutlass::bits_to_bytes(cutlass::sizeof_bits<tdtype_t>::value);
@@ -432,7 +417,7 @@ __device__ __forceinline__ void tma_copy(void const *tensor_map, cutlass::arch::
         cute::SM90_TMA_LOAD_3D::copy(tensor_map, reinterpret_cast<uint64_t *>(barrier),
                                      static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL),
                                      smem_addr + i * swizzle_atom_size * BLOCK_OUTER, inner_idx + i * swizzle_atom_size,
-                                     outer_idx, batch_idx);
+                                     outer_idx, crd2_idx);
       }
     } else {
       for (int i = 0; i < BLOCK_INNER / swizzle_atom_size; i++) {
@@ -440,12 +425,29 @@ __device__ __forceinline__ void tma_copy(void const *tensor_map, cutlass::arch::
           cute::SM90_TMA_LOAD_MULTICAST_3D::copy(
               tensor_map, reinterpret_cast<uint64_t *>(barrier), (1 << num_multicast) - 1,
               static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL),
-              smem_addr + i * swizzle_atom_size * BLOCK_OUTER, inner_idx + i * swizzle_atom_size, outer_idx, batch_idx);
+              smem_addr + i * swizzle_atom_size * BLOCK_OUTER, inner_idx + i * swizzle_atom_size, outer_idx, crd2_idx);
         }
       }
     }
-  } else {
-    // Could add further handling for >3D in future if needed
+  } else if constexpr (NDIM == 4) {
+    if (num_multicast == 1) {
+      for (int i = 0; i < BLOCK_INNER / swizzle_atom_size; i++) {
+        cute::SM90_TMA_LOAD_4D::copy(tensor_map, reinterpret_cast<uint64_t *>(barrier),
+                                     static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL),
+                                     smem_addr + i * swizzle_atom_size * BLOCK_OUTER, inner_idx + i * swizzle_atom_size,
+                                     outer_idx, crd2_idx, crd3_idx);
+      }
+    } else {
+      for (int i = 0; i < BLOCK_INNER / swizzle_atom_size; i++) {
+        if (cute::block_rank_in_cluster() == 0) {
+          cute::SM90_TMA_LOAD_MULTICAST_4D::copy(tensor_map, reinterpret_cast<uint64_t *>(barrier),
+                                                 (1 << num_multicast) - 1,
+                                                 static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL),
+                                                 smem_addr + i * swizzle_atom_size * BLOCK_OUTER,
+                                                 inner_idx + i * swizzle_atom_size, outer_idx, crd2_idx, crd3_idx);
+        }
+      }
+    }
   }
 }
 
@@ -635,7 +637,7 @@ struct custom_SM90_U32x2_STLM_N {
 //   BLOCK_INNER: number of elements in the inner (K) dimension
 //   kSwizzleMode: swizzle mode in bytes (0 for non-swizzled, 32/64/128 for swizzled)
 //   WGMMA_M_PER_WARP: rows per warp (typically MMA::M / 4 = 16)
-template <uint32_t BLOCK_INNER, uint32_t kSwizzleMode, uint32_t WGMMA_M_PER_WARP>
+template <uint32_t BLOCK_INNER, uint32_t BLOCK_OUTER, uint32_t kSwizzleMode, uint32_t WGMMA_M_PER_WARP>
 __device__ __forceinline__ void load_swizzled_smem_to_accum(__nv_bfloat16 *smem_ptr, float *accum, int warp_idx,
                                                             int lane_idx) {
   constexpr uint32_t kNumBankGroupBytes = 16;
@@ -644,14 +646,16 @@ __device__ __forceinline__ void load_swizzled_smem_to_accum(__nv_bfloat16 *smem_
     float *shifted_accum = accum + col_idx * 4;
     uint8_t *ptr = nullptr;
     if constexpr (kSwizzleMode > 0) {
-      int in_atom_offset = col_idx;
+      constexpr uint32_t kSwizzleAtomSize = kSwizzleMode / sizeof(__nv_bfloat16); // elements per swizzle atom
+      int atom_offset = col_idx / (kSwizzleAtomSize / 8);
+      int in_atom_offset = col_idx % (kSwizzleAtomSize / 8);
       int bank_group_index = in_atom_offset + lane_idx * (kSwizzleMode / kNumBankGroupBytes);
       int row = bank_group_index / 8, col = bank_group_index % 8;
       col ^= row % (kSwizzleMode / 16);
       // Reshape layout from (BLOCK_M, kSwizzleMode / kNumBankGroupBytes) to
       // (BLOCK_M * kSwizzleMode / kNumBankGroupBytes / 8, 8) to match TMA 128B line layout
       ptr = reinterpret_cast<uint8_t *>(smem_ptr) + WGMMA_M_PER_WARP * warp_idx * kSwizzleMode +
-            row * (kNumBankGroupBytes * 8) + col * kNumBankGroupBytes;
+            atom_offset * BLOCK_OUTER * kSwizzleMode + row * (kNumBankGroupBytes * 8) + col * kNumBankGroupBytes;
     } else {
       ptr =
           reinterpret_cast<uint8_t *>(smem_ptr + (WGMMA_M_PER_WARP * warp_idx + lane_idx) * BLOCK_INNER + col_idx * 8);

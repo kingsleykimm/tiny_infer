@@ -443,6 +443,163 @@ inline GDNConfig get_uw_config(
     return config;
 }
 
+// Heuristic configuration for sm90_bf16_gdn_chunked_compute_O kernel
+// Computes: O_i = scale * Q_i @ S_i^T + (scale * Q_i @ K_i^T ⊙ M) @ U_i
+// where M is a lower triangular mask
+template<bool kIsVarLen>
+inline GDNConfig get_compute_O_config(
+    const uint32_t& shape_k,
+    const uint32_t& shape_v,
+    const uint32_t& num_v_heads,
+    const uint32_t& num_k_heads,
+    const uint32_t& batch_size,
+    const uint32_t& seq_len,          // Total seq_len for padded mode
+    const uint32_t& num_chunks,       // Total chunks for varlen mode (across all sequences)
+    const uint32_t& chunk_size = 64,
+    const uint32_t& num_sms = SM90Arch::kMaxSMs
+) {
+    constexpr size_t bf16_size = 2; // sizeof(__nv_bfloat16)
+    constexpr int smem_capacity = SM90Arch::kMaxSharedMemoryPerBlock;
+
+    // Validate input dimensions
+    HOST_ASSERT(shape_v >= 64 && shape_v % 64 == 0, "Shape_v doesn't fit minimum TMA load requirements");
+    HOST_ASSERT(shape_k >= 64 && shape_k % 64 == 0, "Shape_k doesn't fit minimum TMA load requirements");
+    HOST_ASSERT(chunk_size == 64, "Only chunk_size=64 is supported currently");
+
+    // Block sizes for tiling
+    // BLOCK_V tiles the output V dimension (columns of O)
+    const uint32_t block_v = std::min(shape_v, (uint32_t)64);
+    // BLOCK_K tiles the K dimension for QS^T and QK^T reductions
+    const uint32_t block_k = std::min(shape_k, (uint32_t)64);
+    // chunk_block tiles the inner dimension of QK^T @ U (columns of QK^T, rows of U)
+    // Must be >= 16 (WGMMA K atom size) and divide chunk_size
+    // Smaller values = more pipeline iterations, less smem per stage
+    const uint32_t chunk_block = std::min(chunk_size, (uint32_t)32);
+
+    HOST_ASSERT(chunk_size % chunk_block == 0, "chunk_block must divide chunk_size");
+    HOST_ASSERT(chunk_block >= 16 && chunk_block % 16 == 0, "chunk_block must be >= 16 and divisible by 16");
+
+    // Calculate swizzle modes based on contiguous dimensions in WGMMA layout
+    // K tensor: (chunk_block, block_k) with Major::K -> block_k contiguous
+    const int swizzle_k_mode = get_swizzle_mode(block_k, bf16_size);
+    // Q tensor: (chunk_size, block_k) with Major::K -> block_k contiguous
+    const int swizzle_q_mode = get_swizzle_mode(block_k, bf16_size);
+    // U tensor: (chunk_block, block_v) with Major::MN -> block_v contiguous
+    const int swizzle_u_mode = get_swizzle_mode(block_v, bf16_size);
+    // State tensor: (block_k, block_v) with Major::K -> block_v contiguous
+    const int swizzle_s_mode = get_swizzle_mode(block_v, bf16_size);
+
+    // Calculate shared memory size per stage (from kernel layout)
+    // State: BLOCK_V * BLOCK_K (only loaded when k2_block_idx == 0)
+    const uint32_t smem_state_per_stage = ti_align(bf16_size * block_v * block_k, 1024);
+    // K: chunk_block * BLOCK_K
+    const uint32_t smem_k_per_stage = ti_align(bf16_size * chunk_block * block_k, 1024);
+    // U: chunk_block * BLOCK_V
+    const uint32_t smem_u_per_stage = ti_align(bf16_size * chunk_block * block_v, 1024);
+    // Q: chunk_size * BLOCK_K (full chunk loaded each k1 iteration)
+    const uint32_t smem_q_per_stage = ti_align(bf16_size * chunk_size * block_k, 1024);
+
+    const uint32_t smem_per_stage = smem_state_per_stage + smem_k_per_stage +
+                                    smem_u_per_stage + smem_q_per_stage;
+
+    // Output buffer O: BLOCK_V * chunk_size (not staged, single buffer)
+    const uint32_t smem_o_size = ti_align(bf16_size * block_v * chunk_size, 1024);
+
+    // Barrier size: TMA barriers + Math barriers per stage
+    const uint32_t smem_barrier_per_stage = SM90Arch::get_barrier_size();
+
+    // Thread configuration
+    // Math threads: one warpgroup (128) for WGMMA
+    // TMA threads: one warpgroup (128) for async TMA loads
+    constexpr uint32_t num_math_threads = 128;
+    constexpr uint32_t num_tma_threads = 128;
+
+    // Find optimal number of stages that fits in shared memory
+    // More stages = better latency hiding for the double-loop structure
+    uint32_t best_num_stages = 1;
+    uint32_t best_smem_size = 0;
+
+    // The kernel has a double loop: k1_block_idx (SHAPE_K/BLOCK_K) and k2_block_idx (chunk_size/chunk_block)
+    // Total iterations = num_k1_blocks * num_k2_blocks
+    // We want enough stages to hide TMA latency
+    const uint32_t num_k1_blocks = shape_k / block_k;
+    const uint32_t num_k2_blocks = chunk_size / chunk_block;
+    const uint32_t ideal_stages = std::min((uint32_t)8, num_k1_blocks * num_k2_blocks);
+
+    for (uint32_t num_stages = ideal_stages; num_stages >= 1; num_stages--) {
+        uint32_t total_smem = smem_per_stage * num_stages + smem_o_size +
+                              smem_barrier_per_stage * num_stages;
+        if (total_smem <= static_cast<uint32_t>(smem_capacity)) {
+            best_num_stages = num_stages;
+            best_smem_size = total_smem;
+            break;
+        }
+    }
+
+    HOST_ASSERT(best_num_stages > 0, "Cannot fit even 1 stage in shared memory for compute_O kernel");
+
+    // Calculate total blocks based on ChunkGDNScheduler pattern
+    // Scheduler iterates over: (chunk_idx, batch_idx, v_head_idx, v_block_idx)
+    // Each CTA computes a (chunk_size, block_v) tile of output O
+    const uint32_t num_v_blocks = ti_ceil_div(shape_v, block_v);
+    uint32_t total_blocks;
+
+    if constexpr (kIsVarLen) {
+        // For varlen: chunks come from chunk_indices, iterate over all chunks * heads * v_blocks
+        total_blocks = num_chunks * num_v_heads * num_v_blocks;
+    } else {
+        // For padded: iterate over (batch, chunk, head, v_block)
+        const uint32_t chunks_per_seq = ti_ceil_div(seq_len, chunk_size);
+        total_blocks = batch_size * chunks_per_seq * num_v_heads * num_v_blocks;
+    }
+
+    // Calculate per-SM occupancy constraints
+    const uint32_t smem_constrained_blocks = smem_capacity / best_smem_size;
+    const uint32_t thread_constrained_blocks = SM90Arch::kMaxThreadsPerSM / (num_math_threads + num_tma_threads);
+    const uint32_t per_sm_blocks = std::min(smem_constrained_blocks, thread_constrained_blocks);
+
+    const uint32_t total_waves = ti_ceil_div(total_blocks, per_sm_blocks * num_sms);
+
+    uint32_t min_sms = num_sms;
+    // SM packing strategy: minimize active SMs while maintaining full occupancy
+    if (SM90Arch::should_minimize_sms()) {
+        if (total_waves == 1) {
+            // Single wave: only need enough SMs to cover all blocks
+            min_sms = ti_ceil_div(total_blocks, per_sm_blocks);
+        } else {
+            // Multiple waves: balance work across SMs
+            uint32_t possible = ti_align(ti_ceil_div(total_blocks, total_waves), per_sm_blocks);
+            if (possible > min_sms * per_sm_blocks) {
+                printf("compute_O: total_blocks=%d, total_waves=%d, possible=%d, min_sms=%d\n",
+                       total_blocks, total_waves, possible, min_sms);
+                HOST_ASSERT(false, "error: computed SMs exceeds hardware limits");
+            }
+            min_sms = possible / per_sm_blocks;
+        }
+    }
+
+    GDNConfig config;
+    config.gdn_type = GDNType::Chunked;
+    config.block_v = block_v;
+    config.block_k = block_k;
+    config.chunk_block = chunk_block;
+    config.num_stages = best_num_stages;
+    config.swizzle_state_mode = static_cast<uint32_t>(swizzle_s_mode);
+    config.swizzle_k_mode = static_cast<uint32_t>(swizzle_k_mode);
+    config.swizzle_q_mode = static_cast<uint32_t>(swizzle_q_mode);
+    config.swizzle_u_mode = static_cast<uint32_t>(swizzle_u_mode);
+    config.swizzle_v_mode = static_cast<uint32_t>(swizzle_u_mode);  // Alias for compatibility
+    config.swizzle_a_mode = 0;  // Not used in compute_O
+    config.num_tma_threads = num_tma_threads;
+    config.num_math_threads = num_math_threads;
+    config.num_blocks = min_sms * per_sm_blocks;
+    config.smem_size = best_smem_size;
+    config.num_sms = min_sms;
+    config.num_tma_multicast = 1;  // No multicast for compute_O (complex synchronization)
+
+    return config;
+}
+
 template<bool kIsVarLen>
 inline GDNConfig get_seq_state_config(
     const uint32_t & shape_k,

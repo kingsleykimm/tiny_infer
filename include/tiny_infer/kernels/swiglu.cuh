@@ -30,6 +30,7 @@
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
 #include <tiny_infer/utils/dtype.h>
 #include <tiny_infer/utils/error.hpp>
+#include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/utils/utils.h>
 
 using namespace cute;

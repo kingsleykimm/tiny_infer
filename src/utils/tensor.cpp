@@ -224,6 +224,96 @@ custom::Tensor repeat_interleave (custom::Tensor& self, int dim, size_t num_repe
     return new_T;
 }
 
+static void assert_contiguous_layout(const custom::Tensor& self) {
+    size_t expected_stride = 1;
+    for (int i = static_cast<int>(self.ndim) - 1; i >= 0; --i) {
+        HOST_ASSERT(self.strides[i] == expected_stride, "tensor.cpp: split requires contiguous tensors");
+        expected_stride *= self.shape[i];
+        if (i == 0) break;
+    }
+}
+
+std::vector<custom::Tensor> split(const custom::Tensor& self, size_t split_size, int dim, cudaStream_t stream, bool blocking) {
+    HOST_ASSERT(self.ndim > 0, "tensor.cpp: split requires non-empty tensor");
+    HOST_ASSERT(split_size > 0, "tensor.cpp: split_size must be > 0");
+    if (dim < 0) {
+        dim += self.ndim;
+    }
+    HOST_ASSERT(dim >= 0 && dim < self.ndim, "tensor.cpp: split dim out of range");
+    assert_contiguous_layout(self);
+
+    size_t dim_size = self.shape[dim];
+    size_t num_full = dim_size / split_size;
+    size_t remainder = dim_size % split_size;
+    size_t num_splits = num_full + (remainder > 0 ? 1 : 0);
+    std::vector<size_t> split_sizes;
+    split_sizes.reserve(num_splits);
+    for (size_t i = 0; i < num_full; ++i) {
+        split_sizes.push_back(split_size);
+    }
+    if (remainder > 0) {
+        split_sizes.push_back(remainder);
+    }
+    return split(self, split_sizes, dim, stream, blocking);
+}
+
+std::vector<custom::Tensor> split(const custom::Tensor& self, const std::vector<size_t>& split_sizes, int dim, cudaStream_t stream, bool blocking) {
+    HOST_ASSERT(self.ndim > 0, "tensor.cpp: split requires non-empty tensor");
+    if (dim < 0) {
+        dim += self.ndim;
+    }
+    HOST_ASSERT(dim >= 0 && dim < self.ndim, "tensor.cpp: split dim out of range");
+    assert_contiguous_layout(self);
+
+    size_t total = 0;
+    for (size_t size : split_sizes) {
+        HOST_ASSERT(size > 0, "tensor.cpp: split_sizes entries must be > 0");
+        total += size;
+    }
+    HOST_ASSERT(total == self.shape[dim], "tensor.cpp: split_sizes must sum to the split dimension");
+
+    size_t inner = 1;
+    for (int i = dim + 1; i < self.ndim; ++i) {
+        inner *= self.shape[i];
+    }
+    size_t outer = 1;
+    for (int i = 0; i < dim; ++i) {
+        outer *= self.shape[i];
+    }
+    size_t type_size = get_type_size(self.dtype);
+    std::vector<custom::Tensor> outputs;
+    outputs.reserve(split_sizes.size());
+
+    size_t start = 0;
+    for (size_t split_len : split_sizes) {
+        std::vector<size_t> new_shape(self.shape.begin(), self.shape.begin() + self.ndim);
+        new_shape[dim] = split_len;
+        custom::Tensor out = custom::empty(new_shape, self.dtype, self.device, stream);
+
+        for (size_t outer_idx = 0; outer_idx < outer; ++outer_idx) {
+            size_t src_elem_offset = (outer_idx * self.shape[dim] + start) * inner;
+            size_t dst_elem_offset = (outer_idx * split_len) * inner;
+            size_t elem_count = split_len * inner;
+            std::byte* src_ptr = self.data + src_elem_offset * type_size;
+            std::byte* dst_ptr = out.data + dst_elem_offset * type_size;
+            size_t bytes = elem_count * type_size;
+            if (self.device < 0) {
+                memcpy(dst_ptr, src_ptr, bytes);
+            }
+            else {
+                CUDA_CHECK(cudaMemcpyAsync(dst_ptr, src_ptr, bytes, cudaMemcpyDeviceToDevice, stream));
+            }
+        }
+        outputs.push_back(std::move(out));
+        start += split_len;
+    }
+
+    if (blocking && self.device >= 0) {
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+    }
+    return outputs;
+}
+
 custom::Tensor shallow_copy(custom::Tensor& self) {
     custom::Tensor copy({self.shape.begin(), self.shape.end()}, self.ndim, self.data, false, self.device, self.rank, self.dtype);
     copy.name = self.name + "_shallow_copy";

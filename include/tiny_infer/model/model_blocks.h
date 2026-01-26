@@ -197,12 +197,11 @@ struct GatedAttention : Attention {
 struct GatedDeltaNet : Block {
     std::vector<int> devices;
     // config information
-    size_t head_dim;
-    size_t linear_key_head_dim;
-    size_t linear_value_head_dim;
-    size_t linear_num_key_heads;
-    size_t linear_num_value_heads;
-
+    size_t k_head_dim;
+    size_t v_head_dim;
+    size_t num_k_heads;
+    size_t num_v_heads;
+    size_t group_size;
     // Weights
     custom::Weight A_log;
     custom::Weight conv1d;
@@ -215,6 +214,24 @@ struct GatedDeltaNet : Block {
     RMSNorm post_attention_norm;
     MixtureOfExperts moe;
     explicit GatedDeltaNet()  = default;
+
+    explicit GatedDeltaNet(
+        size_t k_head_dim,
+        size_t v_head_dim,
+        size_t num_k_heads,
+        size_t num_v_heads,
+        custom::Tensor& A_log,
+        custom::Tensor& conv1d,
+        RMSNorm& input_layernorm,
+        Linear& qkvz_proj, Linear& ba_proj, custom::Tensor& qk_norm, Linear& out_proj, RMSNorm& post_attention_norm, MixtureOfExperts& moe
+    )  : A_log(std::move(A_log)), conv1d(std::move(conv1d)), input_layernorm(std::move(input_layernorm)), qkvz_proj(std::move(qkvz_proj)), ba_proj(std::move(ba_proj)), qk_norm(std::move(qk_norm)), out_proj(std::move(out_proj)), post_attention_norm(std::move(post_attention_norm)), moe(std::move(moe)), k_head_dim(k_head_dim), v_head_dim(v_head_dim), num_k_heads(num_k_heads), num_v_heads(num_v_heads) {
+        this->device = qkvz_proj.device;
+        this->dtype = qkvz_proj.dtype;
+        this->group_size = num_v_heads / num_k_heads;
+        this->dt_bias = custom::Weight(custom::ones({num_v_heads}, this->dtype, this->device));
+
+
+    }
 
     custom::Tensor forward(
         custom::Tensor& input,

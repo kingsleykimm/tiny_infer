@@ -1,6 +1,7 @@
+#pragma once
 #include <cute/swizzle.hpp>
 #include <cute/config.hpp>
-
+#include <cute/atom/mma_traits_sm90_gmma.hpp>
 
 template <int kNumBits> 
 struct VEC_LOAD {
@@ -13,6 +14,9 @@ struct VEC_LOAD {
         }
         else if constexpr (kNumBits > 0 && kNumBits % 32 == 0) {
             return 0;
+        }
+        else if constexpr (kNumBits > 0 && kNumBits % 16 == 0) {
+            return (uint16_t) 0;
         }
         else {
             CUTE_STATIC_ASSERT(kNumBits > 0, "Invalid vectorization for kNumBits");
@@ -32,6 +36,9 @@ struct VEC_LOAD_PTR {
         }
         else if constexpr (kNumBits > 0 && kNumBits * kNumVec == 32) {
             return (uint32_t)0;
+        }
+        else if constexpr (kNumBits > 0 && kNumBits * kNumVec == 16) {
+            return (uint16_t) 0;
         }
         else {
             CUTE_STATIC_ASSERT(kNumBits > 0, "Invalid vectorization for kNumBits");
@@ -62,6 +69,24 @@ struct CUTE_SWIZZLE {
     using type = decltype(get_swizzle());
 };
 
+// Use ti_ prefix to avoid conflict with cutlass::ceil_div
+template <typename TA, typename TB> CUTE_HOST_DEVICE int ti_ceil_div(TA a, TB b) { return (a + b - 1) / b; }
+
+// align a to b
+template <typename TA, typename TB> CUTE_HOST_DEVICE int ti_align(TA a, TB b) { return ti_ceil_div(a, b) * b; }
+
+template <typename TA, typename TB> CUTE_HOST_DEVICE constexpr int constexpr_ti_ceil_div(TA a, TB b) {
+  return (a + b - 1) / b;
+}
+
+// align a to b
+template <typename TA, typename TB> CUTE_HOST_DEVICE constexpr int constexpr_ti_align(TA a, TB b) {
+  return constexpr_ti_ceil_div(a, b) * b;
+}
+
+template<typename TA, typename TB> __host__ __device__ constexpr TA constexpr_min(TA a, TB b) {
+    return (a <= b) ? a : b;
+}
 // Helper to apply swizzle with proper 128-bit normalization
 // NVIDIA swizzling operates at 128-bit (16-byte) granularity
 // returns the elem offset, NOT byte offset
@@ -172,6 +197,18 @@ __device__ __forceinline__ int2 tid_to_accum_row(int tid) {
     return make_int2(tid / 4, tid / 4 + 8);
 }
 
+
+__device__ __forceinline__ int2 get_accum_row_col(int tid, int val_idx) {
+
+    int warp_idx = tid / 32;
+    int lane_idx = tid & 0x1f;
+    int row_idx = lane_idx / 4 + warp_idx * 16 + (val_idx & 0x3) / 2 * 8;
+    int col_chunk = val_idx / 4;
+    int col_idx = col_chunk * 8 + (lane_idx & 0x3) * 2 + (val_idx & 0x1);
+
+    return make_int2(row_idx, col_idx);
+}
+
 #ifndef DEVICE_ASSERT
 #define DEVICE_ASSERT(cond) \
 do { \
@@ -233,3 +270,15 @@ inline const DeviceTypeFInfo& get_finfo_from_typename() {
         return kernel_finfo_table[0];
     }
 }
+
+
+template<typename Func_T>
+struct PatternVisitor {
+    Func_T func;
+
+    __host__ __device__ explicit PatternVisitor(Func_T&& func) : func(std::forward<Func_T>(func)) {};
+
+    __host__ __device__ auto operator[] (const uint32_t& i) {
+        return func(i);
+    }
+};

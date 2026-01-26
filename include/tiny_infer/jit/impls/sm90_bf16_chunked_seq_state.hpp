@@ -21,7 +21,6 @@ class SM90_BF16_GDN_State_Passing_Runtime : LaunchRuntime<SM90_BF16_GDN_State_Pa
             uint32_t num_math_threads, num_tma_threads;
             uint32_t num_blocks;
             uint32_t seq_len;
-
             bool is_var_len, is_initial_state;
 
             CUtensorMap k_tensor_map, u_tensor_map, w_tensor_map, state_tensor_map;
@@ -29,6 +28,7 @@ class SM90_BF16_GDN_State_Passing_Runtime : LaunchRuntime<SM90_BF16_GDN_State_Pa
             int shape_T;
             int * cu_seqlens;
             int * cu_chunks;
+            __nv_bfloat16* U_ptr;
 
             std::string compiled_dims;
             LaunchConfig launch_config;
@@ -62,7 +62,7 @@ static void __instantiate_kernel() {{
         static void launch_impl(KernelHandle& kernel, const LaunchConfigHandle& launch_config, const Args& args) {
             printf("Launching kernel\n"); fflush(stdout);
             CUDA_CHECK(launch_kernel(kernel, launch_config,
-                args.state_tensor_map, args.k_tensor_map, args.w_tensor_map, args.u_tensor_map,
+                args.state_tensor_map, args.k_tensor_map, args.w_tensor_map, args.u_tensor_map, args.U_ptr,
                 args.batch_size, args.shape_T, args.cu_seqlens, args.cu_chunks));
         }
 };
@@ -83,7 +83,7 @@ inline void sm90_bf16_chunked_seq_state_update(
     if (is_var_len) {
         // Variable length sequences: tensors are (total_seq_len, num_heads, head_dim)
         HOST_ASSERT(k.ndim == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
-        
+        HOST_ASSERT(state.ndim == 4, "Varlen expects state tensor to have shape (total_chunks, num_v_heads, shape_v, shape_k)");
         const uint32_t batch_size = static_cast<uint32_t>(cu_seqlens.size() - 1);
         const uint32_t total_seq_len = static_cast<uint32_t>(k.size(0));
         const uint32_t num_k_heads = static_cast<uint32_t>(k.size(1));
@@ -95,6 +95,7 @@ inline void sm90_bf16_chunked_seq_state_update(
 
         // Prepare chunk indices for varlen scheduling
         std::vector<int> cu_chunks = prepare_cu_chunks(cu_seqlens, chunk_size);
+
         
         const uint32_t total_chunks = cu_chunks.back();
         // Get kernel configuration from heuristics
@@ -155,9 +156,9 @@ inline void sm90_bf16_chunked_seq_state_update(
         args.num_tma_threads = gdn_config.num_tma_threads;
         args.swizzle_k_mode = gdn_config.swizzle_k_mode;
         args.swizzle_u_mode = gdn_config.swizzle_v_mode;
-        args.swizzle_s_mode = gdn_config.swizzle_k_mode;
+        args.swizzle_s_mode = gdn_config.swizzle_state_mode;
         args.swizzle_w_mode = gdn_config.swizzle_k_mode;
-        args.seq_len = 0;  // varlen doesn't use fixed seq_len
+        args.seq_len = total_seq_len;  // varlen doesn't use fixed seq_len
         args.is_var_len = true;
         args.k_tensor_map = k_tensor_map;
         args.u_tensor_map = u_tensor_map;
@@ -169,7 +170,9 @@ inline void sm90_bf16_chunked_seq_state_update(
         args.launch_config = launch_config;
         args.is_initial_state = is_initial_state;
         args.cu_chunks = d_cu_chunks;
+        args.U_ptr = u.get_data<__nv_bfloat16>();
         // Generate, build, and launch kernel
+        printf("Finished building config and args, compiling now \n"); fflush(stdout);
         const std::string code = LaunchRuntime<SM90_BF16_GDN_State_Passing_Runtime>::generate(args);
         std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_bf16_chunked_seq_state_update_varlen", code);
         LaunchRuntime<SM90_BF16_GDN_State_Passing_Runtime>::launch(runtime, args);
@@ -203,14 +206,14 @@ inline void sm90_bf16_chunked_seq_state_update(
 
         // Create TMA descriptors - reshape 4D to 3D view for TMA
         // K tensor: viewed as (batch*seq, num_k_heads, k_head_dim)
-        CUtensorMap k_tensor_map = make_tma_3d_desc(k, k_head_dim, num_k_heads, total_seq_len,
-            k.stride(2), k.stride(1), k_head_dim, 1, chunk_size, gdn_config.swizzle_k_mode, ti_align(k_head_dim * 2, 64));
+        CUtensorMap k_tensor_map = make_tma_4d_desc(k, k_head_dim, num_k_heads, seq_len, batch_size,
+            k.stride(2), k.stride(1), k.stride(0),k_head_dim, 1, chunk_size, 1 ,gdn_config.swizzle_k_mode, ti_align(k_head_dim * 2, 64));
         // U tensor: same layout as V (output)
-        CUtensorMap u_tensor_map = make_tma_3d_desc(u, v_head_dim, num_v_heads, total_seq_len,
-            u.stride(2), u.stride(1), gdn_config.block_v, 1, chunk_size, gdn_config.swizzle_v_mode, ti_align(gdn_config.block_v * 2, 64));
+        CUtensorMap u_tensor_map = make_tma_4d_desc(u, v_head_dim, num_v_heads, seq_len, batch_size,
+            u.stride(2), u.stride(1), u.stride(0), gdn_config.block_v, 1, chunk_size, 1 , gdn_config.swizzle_v_mode, ti_align(gdn_config.block_v * 2, 64));
         // W tensor: same layout as K (output)
-        CUtensorMap w_tensor_map = make_tma_3d_desc(w, k_head_dim, num_v_heads, total_seq_len,
-            w.stride(2), w.stride(1), k_head_dim, 1, chunk_size, gdn_config.swizzle_k_mode, ti_align(k_head_dim * 2, 64));
+        CUtensorMap w_tensor_map = make_tma_4d_desc(w, k_head_dim, num_v_heads, seq_len, batch_size,
+            w.stride(2), w.stride(1), w.stride(0), k_head_dim, 1, chunk_size, 1, gdn_config.swizzle_k_mode, ti_align(k_head_dim * 2, 64));
         
         CUtensorMap state_tensor_map = make_tma_4d_desc(state, k_head_dim, v_head_dim, num_v_heads, 
             num_chunks * batch_size, 
@@ -241,7 +244,7 @@ inline void sm90_bf16_chunked_seq_state_update(
         args.num_tma_threads = gdn_config.num_tma_threads;
         args.swizzle_k_mode = gdn_config.swizzle_k_mode;
         args.swizzle_u_mode = gdn_config.swizzle_v_mode;
-        args.swizzle_s_mode = gdn_config.swizzle_k_mode;
+        args.swizzle_s_mode = gdn_config.swizzle_state_mode;
         args.swizzle_w_mode = gdn_config.swizzle_k_mode;
         args.seq_len = seq_len;
         args.is_var_len = false;
@@ -255,6 +258,7 @@ inline void sm90_bf16_chunked_seq_state_update(
         args.launch_config = launch_config;
         args.is_initial_state = is_initial_state;
         args.cu_chunks = nullptr;
+        args.U_ptr = nullptr;
         // Generate, build, and launch kernel
         const std::string code = LaunchRuntime<SM90_BF16_GDN_State_Passing_Runtime>::generate(args);
         std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_bf16_chunked_seq_state_update_padded", code);

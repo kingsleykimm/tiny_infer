@@ -228,10 +228,11 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
   // For fixed: derives batch_idx and chunk_idx from linear index
   auto scheduler = [&]() {
     if constexpr (kIsVarLen) {
-      return ChunkGDNScheduler<kChunkSize, kNumVHeads, kNumKHeads, kNumBlocks, true>(batch_size, chunk_indices_length,
-                                                                                     cu_seqlens, chunk_indices);
+      return ChunkGDNScheduler<kChunkSize, kNumVHeads, kNumKHeads, kNumBlocks, SHAPE_V, true>(
+          batch_size, SHAPE_V, chunk_indices_length, cu_seqlens, chunk_indices);
     } else {
-      return ChunkGDNScheduler<kChunkSize, kNumVHeads, kNumKHeads, kNumBlocks, false>(batch_size, shape_T);
+      return ChunkGDNScheduler<kChunkSize, kNumVHeads, kNumKHeads, kNumBlocks, SHAPE_V, false>(batch_size, SHAPE_V,
+                                                                                               shape_T);
     }
   }();
 
@@ -245,7 +246,7 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
   int phase = 0;
   auto advance_pipeline = [&]() { phase ^= 1; };
   // Scheduler outputs
-  int chunk_idx, batch_idx, head_idx, seq_end_in_chunk;
+  int chunk_idx, batch_idx, head_idx, seq_end_in_chunk, v_block_idx;
 
   constexpr uint32_t TMA_U_BLOCK_N = kSwizzleVMode / sizeof(__nv_bfloat16);
   constexpr uint32_t TMA_W_BLOCK_N = kSwizzleKMode / sizeof(__nv_bfloat16);
@@ -261,7 +262,7 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
 
     // Track previous iteration's offset for stores (stores happen after we start next load)
 
-    while (scheduler.get_next_block(chunk_idx, batch_idx, head_idx, seq_end_in_chunk)) {
+    while (scheduler.get_next_block(chunk_idx, batch_idx, head_idx, seq_end_in_chunk, v_block_idx)) {
       // if (threadIdx.x == kNumMathThreads) {
       //   printf("getting next iteration of while block \n");
       // }
@@ -327,7 +328,7 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
     cutlass::arch::warpgroup_reg_alloc<kNumMathRegisters>();
     const uint32_t smem_k_desc_base = __shfl_sync(uint32_t(-1), smem_k_desc.reg32_[0], 0);
     int math_barrier_phase = 0;
-    while (scheduler.get_next_block(chunk_idx, batch_idx, head_idx, seq_end_in_chunk)) {
+    while (scheduler.get_next_block(chunk_idx, batch_idx, head_idx, seq_end_in_chunk, v_block_idx)) {
       auto math_barrier_arrive = [&]() {
         if constexpr (kNumTMAMulticast == 1) {
           (lane_idx == 0) ? math_barrier[0].arrive() : void();

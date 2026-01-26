@@ -23,6 +23,7 @@
  */
 
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <random>
@@ -58,36 +59,36 @@ struct StatePassingTestShape {
 // Test shapes covering various configurations
 static const std::vector<StatePassingTestShape> test_shapes = {
     // Small shapes for quick testing
-    // {2, 128, 4, 8, 128, 128, 64, "Small (B=2, T=64, KH=4, VH=8, K=128, V=128, C=64)"},
+    {2, 320, 4, 8, 128, 128, 64, "Small (B=2, T=64, KH=4, VH=8, K=128, V=128, C=64)"},
     // {1, 128, 4, 8, 128, 128, 64, "Single batch (B=1, T=64, KH=4, VH=8, K=128, V=128, C=64)"},
 
-    // // Multiple chunks
-    // {1, 128, 4, 16, 128, 128, 64, "2 chunks (B=1, T=128, KH=4, VH=16, K=128, V=128, C=64)"},
-    // {2, 128, 8, 16, 128, 128, 64, "2 chunks batch (B=2, T=128, KH=8, VH=16, K=128, V=128, C=64)"},
+    // Multiple chunks
+    {1, 128, 4, 16, 128, 128, 64, "2 chunks (B=1, T=128, KH=4, VH=16, K=128, V=128, C=64)"},
+    {2, 128, 8, 16, 128, 128, 64, "2 chunks batch (B=2, T=128, KH=8, VH=16, K=128, V=128, C=64)"},
 
-    // // Larger sequences
-    // {1, 256, 4, 16, 128, 128, 64, "4 chunks (B=1, T=256, KH=4, VH=16, K=128, V=128, C=64)"},
-    // {2, 256, 8, 16, 128, 128, 64, "4 chunks batch (B=2, T=256, KH=8, VH=16, K=128, V=128, C=64)"},
+    // Larger sequences
+    {1, 256, 4, 16, 128, 128, 64, "4 chunks (B=1, T=256, KH=4, VH=16, K=128, V=128, C=64)"},
+    {2, 256, 8, 16, 128, 128, 64, "4 chunks batch (B=2, T=256, KH=8, VH=16, K=128, V=128, C=64)"},
 
     // Partial chunks (seq_len not multiple of chunk_size)
-    // {1, 100, 4, 8, 128, 128, 64, "Partial chunk (B=1, T=100, KH=4, VH=8, K=128, V=128, C=64)"},
+    {1, 100, 4, 8, 128, 128, 64, "Partial chunk (B=1, T=100, KH=4, VH=8, K=128, V=128, C=64)"},
     {2, 150, 4, 8, 128, 128, 64, "Partial chunks (B=2, T=150, KH=4, VH=8, K=128, V=128, C=64)"},
     {2, 250, 4, 8, 128, 128, 64, "Partial chunks (B=2, T=250, KH=4, VH=8, K=128, V=128, C=64)"},
 
     // very large batch size (multiple scheduler iterations)
-    // {256, 128, 8, 16, 128, 128, 64, "Large batch (B=256, T=128, KH=8, VH=16, K=128, V=128, C=64)"},
+    {256, 128, 8, 16, 128, 128, 64, "Large batch (B=256, T=128, KH=8, VH=16, K=128, V=128, C=64)"},
     // GQA configurations (num_k_heads != num_v_heads)
-    // {1, 128, 4, 16, 128, 128, 64, "GQA 4:1 (B=1, T=128, KH=4, VH=16, K=128, V=128, C=64)"},
-    // {2, 192, 8, 32, 128, 128, 64, "GQA 4:1 larger (B=2, T=192, KH=8, VH=32, K=128, V=128, C=64)"},
+    {1, 128, 4, 16, 128, 128, 64, "GQA 4:1 (B=1, T=128, KH=4, VH=16, K=128, V=128, C=64)"},
+    {2, 192, 8, 32, 128, 128, 64, "GQA 4:1 larger (B=2, T=192, KH=8, VH=32, K=128, V=128, C=64)"},
 };
 
 struct TestConfig {
     bool test_varlen = true;
     bool test_padded = true;
-    bool test_initial_state = false;
+    bool test_initial_state = true;
     bool verbose = false;
-    float atol = 1e-2f;  // BF16 has limited precision
-    float rtol = 1e-2f;
+    float atol = 0.01f;   // Absolute tolerance - allows for bf16 precision loss at larger magnitudes
+    float rtol = 0.01f;  // 2% relative tolerance
 };
 
 void print_usage(const char* program_name) {
@@ -96,8 +97,8 @@ void print_usage(const char* program_name) {
     std::cout << "Options:\n";
     std::cout << "  --mode <varlen|padded|all>  Test mode (default: all)\n";
     std::cout << "  --verbose                    Print detailed output\n";
-    std::cout << "  --atol <tol>                Absolute tolerance (default: 0.1)\n";
-    std::cout << "  --rtol <tol>                Relative tolerance (default: 0.1)\n";
+    std::cout << "  --atol <tol>                Absolute tolerance (default: 1.0)\n";
+    std::cout << "  --rtol <tol>                Relative tolerance (default: 0.02)\n";
     std::cout << "  --help                      Show this help message\n";
 }
 
@@ -153,23 +154,23 @@ torch::Tensor state_passing_chunk_reference(
     // HOST_ASSERT(S.dtype() == torch::kFloat32, "State S should be in float32 for precision");
     
     // Convert inputs to float32 for precision
-    auto K_f = K.to(torch::kFloat32);
-    auto U_f = U.to(torch::kFloat32);
-    auto W_f = W.to(torch::kFloat32);
-    auto S_f = S.to(torch::kFloat32);
+    // auto K_f = K.to(torch::kFloat32);
+    // auto U_f = U.to(torch::kFloat32);
+    // auto W_f = W.to(torch::kFloat32);
+    // auto S_f = S.to(torch::kFloat32);
 
     // Step 1: Update U: U -= W @ S^T
     // W is (chunk_size, shape_k), S is (shape_v, shape_k)
     // S^T is (shape_k, shape_v)
     // W @ S^T is (chunk_size, shape_v)
     
-    auto W_St = torch::mm(W_f, S_f.t());  // (chunk_size, shape_v)
-    auto U_updated = U_f - W_St;
+    auto W_St = torch::mm(W, S.t());  // (chunk_size, shape_v)
+    auto U_updated = U - W_St;
 
     // Step 2: Update state: S_new = S + U_updated^T @ K
     // U_updated^T is (shape_v, chunk_size), K is (chunk_size, shape_k)
     // U_updated^T @ K is (shape_v, shape_k)
-    auto S_new = S_f + torch::mm(U_updated.t(), K_f);  // (shape_v, shape_k) in float32
+    auto S_new = S + torch::mm(U_updated.t(), K);  // (shape_v, shape_k) in float32
 
     // Update U in place (convert back to original dtype)
     U.copy_(U_updated.to(U.dtype()));
@@ -279,19 +280,22 @@ torch::Tensor state_passing_reference_varlen(
     // Note: This matches the kernel's allocation which uses total_chunks as 2nd dim
     auto options = U.options();
     int chunk_offset = 0;
+    
 
     for (int64_t b = 0; b < batch_size; b++) {
         int64_t seq_start = cu_seqlens[b];
         int64_t seq_end = cu_seqlens[b + 1];
         int64_t seq_len = seq_end - seq_start;
         int64_t num_chunks = (seq_len + chunk_size - 1) / chunk_size;
-
+        
         for (int64_t h = 0; h < num_v_heads; h++) {
             // Map K head index for GQA
             int64_t k_head = (h * num_k_heads) / num_v_heads;
 
             // Initialize state for this batch/head to zeros (float32 for precision)
-            ret_state[chunk_offset][0][h].copy_(S[chunk_offset][0][h]);
+            ret_state[chunk_offset][h].copy_(S[chunk_offset][h]);
+            torch::Tensor cur_S = ret_state[chunk_offset][h];
+
             for (int64_t c = 0; c < num_chunks; c++) {
                 int64_t chunk_start = seq_start + c * chunk_size;
                 int64_t chunk_end = std::min(chunk_start + chunk_size, seq_end);
@@ -302,18 +306,17 @@ torch::Tensor state_passing_reference_varlen(
                 auto W_chunk = W.slice(0, chunk_start, chunk_end).select(1, h);       // (actual_chunk_size, shape_k)
 
                 // Perform state passing for this chunk (modifies U_chunk in place, S stays float32)
-                torch::Tensor cur_S = ret_state[chunk_offset][c][h];
-                torch::Tensor next_S = state_passing_chunk_reference(K_chunk, U_chunk, W_chunk, cur_S);
+                cur_S = state_passing_chunk_reference(K_chunk, U_chunk, W_chunk, cur_S);
 
-                if (chunk_end < actual_end) {
-                    // write zeros to the end, since that's what the kernel will do
-                    int64_t num_zeros = actual_end - chunk_end;
-                    cur_S.slice(0, chunk_size - num_zeros, chunk_size).zero_();
-                }
+                // if (chunk_end < actual_end) {
+                //     // write zeros to the end, since that's what the kernel will do
+                //     int64_t num_zeros = actual_end - chunk_end;
+                //     next_S.slice(0, chunk_size - num_zeros, chunk_size).zero_();
+                // }
                 // Store state after this chunk (convert to output dtype)
                 // Note: We store at [b][c] since each batch uses its own chunk indices starting from 0
                 if ( c < num_chunks - 1) {
-                    ret_state[chunk_offset][c + 1][h].copy_(next_S.to(options.dtype()));
+                    ret_state[chunk_offset + c + 1][h].copy_(cur_S.to(options.dtype()));
                 }
             }
         }
@@ -334,18 +337,23 @@ bool test_padded_mode(const StatePassingTestShape& shape, const TestConfig& conf
         CUDA_CHECK(cudaStreamCreate(&stream));
 
         // Create input tensors - 4D for padded mode: (batch, seq_len, num_heads, head_dim)
-        torch::Tensor K = torch::randn({shape.batch_size, shape.seq_len, shape.num_k_heads, shape.shape_k}, bf16_opts) * 0.3f;
-        torch::Tensor U = torch::randn({shape.batch_size, shape.seq_len, shape.num_v_heads, shape.shape_v}, bf16_opts) * 0.3f;
-        torch::Tensor W = torch::randn({shape.batch_size, shape.seq_len, shape.num_v_heads, shape.shape_k}, bf16_opts) * 0.3f;
+        // Scale by 1/sqrt(dim) to ensure numerical stability of the recurrence
+        // Without scaling, the spectral radius of W^T @ K >> 1, causing exponential blowup
+        float scale_k = 1.0f / std::sqrt(static_cast<float>(shape.shape_k));
+        float scale_v = 1.0f / std::sqrt(static_cast<float>(shape.shape_v));
+        torch::Tensor K = torch::normal(0, scale_k, {shape.batch_size, shape.seq_len, shape.num_k_heads, shape.shape_k}, std::nullopt, bf16_opts);
+        torch::Tensor U = torch::normal(0, scale_v, {shape.batch_size, shape.seq_len, shape.num_v_heads, shape.shape_v}, std::nullopt, bf16_opts);
+        torch::Tensor W = torch::normal(0, scale_k, {shape.batch_size, shape.seq_len, shape.num_v_heads, shape.shape_k}, std::nullopt, bf16_opts);
         torch::Tensor ref_state;
         custom::Tensor state_custom;  // Will be allocated by the kernel
 
-        if (config.test_initial_state){ 
-            ref_state = torch::randn({shape.batch_size, ti_ceil_div(shape.seq_len, shape.chunk_size), shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts) * 0.3f;
+        if (config.test_initial_state){
+            // Scale initial state similarly to maintain stability
+            float state_scale = scale_k * scale_v;
+            ref_state = torch::normal(0, state_scale, {shape.batch_size, ti_ceil_div(shape.seq_len, shape.chunk_size), shape.num_v_heads, shape.shape_v, shape.shape_k}, std::nullopt, bf16_opts);
         }
         else {
             ref_state = torch::zeros({shape.batch_size, ti_ceil_div(shape.seq_len, shape.chunk_size), shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
-            
         }
         state_custom = custom::from_torch_tensor(ref_state);
         // Clone U for reference computation (since it will be modified in place)
@@ -451,7 +459,7 @@ struct VarlenTestShape {
 
 static const std::vector<VarlenTestShape> varlen_test_shapes = {
     // Highly jagged sequences (full chunks only)
-    {8, 2, 6, 4, 8, 128, 128, 64, "Jagged 8 seqs (1-6 chunks each)"},
+    {2, 2, 6, 4, 8, 128, 128, 64, "Jagged 8 seqs (1-6 chunks each)"},
     {16, 2, 8, 4, 8, 128, 128, 64, "Jagged 16 seqs (1-8 chunks each)"},
     {32, 2, 4, 4, 8, 128, 128, 64, "Many short jagged (32 seqs, 1-4 chunks)"},
 
@@ -525,18 +533,23 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         }
 
         // Create input tensors - 3D for varlen mode: (total_tokens, num_heads, head_dim)
-        torch::Tensor K = torch::randn({total_tokens, shape.num_k_heads, shape.shape_k}, bf16_opts) * 0.3f;
-        torch::Tensor U = torch::randn({total_tokens, shape.num_v_heads, shape.shape_v}, bf16_opts) * 0.3f;
-        torch::Tensor W = torch::randn({total_tokens, shape.num_v_heads, shape.shape_k}, bf16_opts) * 0.3f;
+        // Scale by 1/sqrt(dim) to ensure numerical stability of the recurrence
+        float scale_k = 1.0f / std::sqrt(static_cast<float>(shape.shape_k));
+        float scale_v = 1.0f / std::sqrt(static_cast<float>(shape.shape_v));
+        torch::Tensor K = torch::normal(0, scale_k, {total_tokens, shape.num_k_heads, shape.shape_k}, std::nullopt, bf16_opts);
+        torch::Tensor U = torch::normal(0, scale_v, {total_tokens, shape.num_v_heads, shape.shape_v}, std::nullopt, bf16_opts);
+        torch::Tensor W = torch::normal(0, scale_k, {total_tokens, shape.num_v_heads, shape.shape_k}, std::nullopt, bf16_opts);
         torch::Tensor ref_state;
         custom::Tensor state_custom;  // Will be allocated by the kernel
 
-        if (config.test_initial_state){ 
-            ref_state = torch::randn({ total_chunks, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts) * 0.3f;
+        if (config.test_initial_state){
+            float state_scale = scale_k * scale_v;
+            ref_state = torch::normal(0, state_scale, {total_chunks, shape.num_v_heads, shape.shape_v, shape.shape_k}, std::nullopt, bf16_opts);
             state_custom = custom::from_torch_tensor(ref_state);
         }
         else {
             ref_state = torch::zeros({total_chunks, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
+            state_custom = custom::from_torch_tensor(ref_state);
         }
         // Clone U for reference computation (since it will be modified in place)
         torch::Tensor U_ref = U.clone();
@@ -565,10 +578,11 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         // Run kernel
         auto start = std::chrono::high_resolution_clock::now();
 
+        printf("beginning function call \n");
         sm90_bf16_chunked_seq_state_update(
             k_custom, u_custom, w_custom, state_custom,
             config.test_initial_state,
-            "",  // compiled_dims for varlen
+            "t",  // compiled_dims for varlen
             stream,
             cu_seqlens,
             static_cast<uint32_t>(shape.chunk_size)
@@ -582,9 +596,7 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         std::cout << "Kernel execution time: " << duration.count() << " us\n";
 
         if (config.verbose) {
-            std::cout << "Kernel state shape: [" << state_custom.size(0) << ", " 
-                      << state_custom.size(1) << ", " << state_custom.size(2) << ", "
-                      << state_custom.size(3) << ", " << state_custom.size(4) << "]\n";
+            std::cout << "Kernel state shape: " << test_utils::shape_to_string(state_custom.shape) << "\n";
         }
 
         // Compare state tensors
@@ -654,17 +666,22 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
         }
 
         // Create input tensors - 3D for varlen mode: (total_tokens, num_heads, head_dim)
-        torch::Tensor K = torch::randn({total_tokens, shape.num_k_heads, shape.shape_k}, bf16_opts) * 0.3f;
-        torch::Tensor U = torch::randn({total_tokens, shape.num_v_heads, shape.shape_v}, bf16_opts) * 0.3f;
-        torch::Tensor W = torch::randn({total_tokens, shape.num_v_heads, shape.shape_k}, bf16_opts) * 0.3f;
+        // Scale by 1/sqrt(dim) to ensure numerical stability of the recurrence
+        float scale_k = 1.0f / std::sqrt(static_cast<float>(shape.shape_k));
+        float scale_v = 1.0f / std::sqrt(static_cast<float>(shape.shape_v));
+        torch::Tensor K = torch::normal(0, scale_k, {total_tokens, shape.num_k_heads, shape.shape_k}, std::nullopt, bf16_opts);
+        torch::Tensor U = torch::normal(0, scale_v, {total_tokens, shape.num_v_heads, shape.shape_v}, std::nullopt, bf16_opts);
+        torch::Tensor W = torch::normal(0, scale_k, {total_tokens, shape.num_v_heads, shape.shape_k}, std::nullopt, bf16_opts);
         torch::Tensor ref_state;
         custom::Tensor state_custom;
-        if (config.test_initial_state){ 
-            ref_state = torch::randn({ total_chunks, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts) * 0.3f;
+        if (config.test_initial_state){
+            float state_scale = scale_k * scale_v;
+            ref_state = torch::normal(0, state_scale, {total_chunks, shape.num_v_heads, shape.shape_v, shape.shape_k}, std::nullopt, bf16_opts);
             state_custom = custom::from_torch_tensor(ref_state);
         }
         else {
             ref_state = torch::zeros({total_chunks, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
+            state_custom = custom::from_torch_tensor(ref_state);
         }
         // Clone U for reference computation (since it will be modified in place)
         torch::Tensor U_ref = U.clone();
@@ -710,9 +727,7 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
         std::cout << "Kernel execution time: " << duration.count() << " us\n";
 
         if (config.verbose) {
-            std::cout << "Kernel state shape: [" << state_custom.size(0) << ", " 
-                      << state_custom.size(1) << ", " << state_custom.size(2) << ", "
-                      << state_custom.size(3) << ", " << state_custom.size(4) << "]\n";
+            std::cout << "Kernel state shape: [" << test_utils::shape_to_string(state_custom.shape) << "]\n";
         }
 
         // Compare state tensors

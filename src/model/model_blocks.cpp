@@ -438,6 +438,12 @@ custom::Tensor GatedDeltaNet::forward(
 
     int batch_size = input.shape[0];
     int seq_len = input.shape[1];
+    cudaStream_t stream_0;
+    streams.fetchStream(stream_0);
+
+    // check is decode or not
+    const bool& is_decode = cache_layer != nullptr && !cache_layer->prefill_stage;
+    const bool& is_varlen = input.ndim == 2;
 
     // perform linear passes first
     cudaStream_t qkvz_linear_stream;
@@ -448,6 +454,70 @@ custom::Tensor GatedDeltaNet::forward(
     
     custom::Tensor qkvz = this->qkvz_proj.forward(input, handle, workspace, workspace_size, qkvz_linear_stream);
     custom::Tensor ba = this->ba_proj.forward(input, handle, workspace, workspace_size, ba_linear_stream);
+
+
+    // separate the qkvz and ba using a method
+    // - actually the qkvz tensor has a shape (total_tokens, W_o)
+    // then we reshape to (total_tokens, num_k_heads, 2 * k_head_dim + 2 * v_head_dim * group_size)
+    // so it's the  Q K tensors concatenated, then groups of the V tensors concatenated, then groups of the gate (Z) tensors concatenated
+    std::vector<size_t> new_qkvz_shape = qkvz.sizes();
+    new_qkvz_shape.pop_back();
+    new_qkvz_shape.push_back(this->num_k_heads);
+    new_qkvz_shape.push_back(2 * this->k_head_dim + 2 * this->v_head_dim * this->group_size);
+
+    std::vector<size_t> split_qkvz_shape = {
+        this->k_head_dim,
+        this->k_head_dim,
+        this->v_head_dim * this->group_size,
+        this->v_head_dim * this->group_size,
+    };
+
+    std::vector<size_t> split_ba_shape = {
+        this->group_size,
+        this->group_size,
+    };
+
+    std::vector<size_t> new_ba_shape = ba.sizes();
+    new_ba_shape.pop_back();
+    new_ba_shape.push_back(this->num_k_heads);
+    new_ba_shape.push_back(2 * this->group_size);
+
+
+    std::vector<custom::Tensor> qkvz_splits = custom::split(qkvz, split_qkvz_shape, is_varlen ? 2 : 3, stream_0);
+    std::vector<custom::Tensor> ba_splits = custom::split(ba, split_ba_shape, is_varlen ? 2 : 3, stream_0);
+
+    custom::Tensor &query = qkvz_splits[0];
+    custom::Tensor& key = qkvz_splits[1];
+    custom::Tensor& value = qkvz_splits[2];
+    custom::Tensor& z_gate = qkvz_splits[3];
+
+    custom::Tensor &b  = ba_splits[0];
+    custom::Tensor &a = ba_splits[1];
+
+    if (is_varlen) {
+        // value is of shape (total_tokens, num_k_heads, head_dim * group_size)
+        value.reshape({value.size(0), this->num_v_heads, this->v_head_dim});
+        z_gate.reshape({z_gate.size(0), this->num_v_heads, this->v_head_dim});
+        b.reshape({b.size(0), this->num_v_heads});
+        a.reshape({a.size(0), this->num_v_heads});
+    }
+    else {
+        // value is of shape (batch_size, seq_len, num_k_heads, head_dim * group_size)
+        value.reshape({value.size(0), value.size(1), this->num_v_heads, this->v_head_dim});
+        z_gate.reshape({z_gate.size(0), z_gate.size(1), this->num_k_heads, this->group_size});
+        // b and a are of shape (batch_size, seq_len, num_k_heads, group_size), reshape to num_v_heads
+        b.reshape({b.size(0), b.size(1), this->num_v_heads});
+        a.reshape({a.size(0), a.size(1), this->num_v_heads});
+    }
+
+    // conv layer here
+
+
+    // if prefill, use the chunked kernel - need to do a manual qk2 norm for chunked case
+
+    // if decode, use the regular kernel
+
+    // write fusedRMSNORM kernel with gating, write a modified verison of the rmsnorm that passes in a function pointer to the gating function to use, or compile time it
 
 
 

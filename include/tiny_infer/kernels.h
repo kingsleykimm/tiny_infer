@@ -23,4 +23,5 @@
 #include <tiny_infer/kernels/softmax.cuh>
 #include <tiny_infer/kernels/swiglu.cuh>
 #include <tiny_infer/kernels/layout.cuh>
+#include <tiny_infer/kernels/conv1d.cuh>
 #include <tiny_infer/jit/api.hpp>
