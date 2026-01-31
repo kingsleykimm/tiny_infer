@@ -2,6 +2,9 @@
 #include <fstream>
 #include <filesystem>
 #include <nlohmann/json.hpp>
+#include <tiny_infer/utils/device.hpp>
+#include <tiny_infer/kernels.h>
+#include <tiny_infer/model/model_blocks.h>
 
 namespace fs = std::filesystem;
 
@@ -146,6 +149,166 @@ std::unique_ptr<Qwen3NextModel> Qwen3NextModel::load_qwen3_next_model(const std:
 
 std::unique_ptr<Qwen3NextModel> Qwen3NextModel::load_model(const std::string& model_path, std::vector<int> devices) {
     std::unique_ptr<Qwen3NextModel> model = std::make_unique<Qwen3NextModel>();
-
-
 }
+
+struct Qwen3NextGDNParams {
+    custom::Tensor input;
+    custom::Tensor cu_seqlens;
+    const Qwen3NextDynamicCache dynamic_cache;
+    GenerationConfig generation_config;
+    int num_actual_tokens;
+    int num_accepted_tokens;
+
+    
+};
+
+
+custom::Tensor Qwen3NextGatedDeltaNet::forward(
+    custom::Tensor& input,
+    const Qwen3NextDynamicCache& dynamic_cache,
+    custom::Tensor& cu_seqlens, // has to be a device pointer
+    StreamPool& streams) {
+        int batch_size = input.shape[0];
+    int seq_len = input.shape[1];
+    cudaStream_t stream_0;
+    streams.fetchStream(stream_0);
+
+
+    
+    auto& cache_layer =  dynamic_cache.linear_attention_layers[this->layer_idx];
+    // check is decode or not
+    const bool& is_varlen = input.ndim == 2;
+    
+    HOST_ASSERT(is_varlen && cu_seqlens.shape[0] > 0, "cu_seqlens must be a 1D tensor for varlen inputs");
+
+    // perform linear passes first
+    cudaStream_t qkvz_linear_stream;
+    cudaStream_t ba_linear_stream;
+
+    streams.fetchStream(qkvz_linear_stream);
+    streams.fetchStream(ba_linear_stream);
+    auto workspace = cublas_holder->cublas_workspace;
+    auto workspace_size = cublas_holder->workspace_size;
+    custom::Tensor qkvz = this->qkvz_proj.forward(input, *cublas_holder->handle_ptr, (std::byte *) workspace, workspace_size, qkvz_linear_stream);
+    custom::Tensor ba = this->ba_proj.forward(input, *cublas_holder->handle_ptr, (std::byte *) workspace, workspace_size, ba_linear_stream);
+
+
+    /* qkvz is of shape (..., num_k_heads * k_head_dim * 2 + num_v_heaads * v_head_dim)
+    ba is of shape (..., num_v_heads)
+    we reshape qkvz into (..., num_k_heads // self.tp_size, (k_head_dim +  k_head_dim + v_head_dim * 2) * group_size)
+    we reshape ba into (..., self.num_k_heads // tp_size, 2 * group_size), where group_size = num_v_heads // num_k_heads
+    then we split qkvz into:
+        query : (..., num_k_heads // self.tp_size, k_head_dim),
+        key : (..., num_k_heads // self.tp_size, k_head_dim),
+        value : (..., num_k_heads, self.group_size * v_head_dim),
+        z_gate : (..., num_v_heads // self.tp_size, self.group_size * v_head_dim),
+    and ba into:
+        b : (..., self.num_k_heads, self.group_size),
+        a : (..., self.num_k_heads, self.group_size))
+    */
+    std::vector<size_t> new_qkvz_shape = qkvz.sizes();
+    new_qkvz_shape.pop_back();
+    new_qkvz_shape.push_back(this->num_k_heads);
+    new_qkvz_shape.push_back(2 * this->k_head_dim + 2 * this->v_head_dim * this->group_size);
+
+    std::vector<size_t> split_qkvz_shape = {
+        this->k_head_dim,
+        this->k_head_dim,
+        this->v_head_dim * this->group_size,
+        this->v_head_dim * this->group_size,
+    };
+
+    std::vector<size_t> split_ba_shape = {
+        this->group_size,
+        this->group_size,
+    };
+
+    std::vector<size_t> new_ba_shape = ba.sizes();
+    new_ba_shape.pop_back();
+    new_ba_shape.push_back(this->num_k_heads);
+    new_ba_shape.push_back(2 * this->group_size);
+
+
+    std::vector<custom::Tensor> qkvz_splits = custom::split(qkvz, split_qkvz_shape, is_varlen ? 2 : 3, stream_0);
+    std::vector<custom::Tensor> ba_splits = custom::split(ba, split_ba_shape, is_varlen ? 2 : 3, stream_0);
+
+    custom::Tensor &query = qkvz_splits[0];
+    custom::Tensor& key = qkvz_splits[1];
+    custom::Tensor& value = qkvz_splits[2];
+    custom::Tensor& z_gate = qkvz_splits[3];
+
+    custom::Tensor &b  = ba_splits[0];
+    custom::Tensor &a = ba_splits[1];
+
+    if (is_varlen) {
+        // value is of shape (total_tokens, num_k_heads, head_dim * group_size)
+        value.reshape({value.size(0), this->num_v_heads * this->v_head_dim});
+        query.reshape({query.size(0), this->num_k_heads * this->k_head_dim});
+        key.reshape({key.size(0), this->num_k_heads * this->k_head_dim});
+        z_gate.reshape({z_gate.size(0), this->num_v_heads, this->v_head_dim});
+        b.reshape({b.size(0), this->num_v_heads});
+        a.reshape({a.size(0), this->num_v_heads});
+    }
+    else {
+        // value is of shape (batch_size, seq_len, num_k_heads, head_dim * group_size)
+        value.reshape({value.size(0), value.size(1), this->num_v_heads * this->v_head_dim});
+        query.reshape({query.size(0), query.size(1), this->num_k_heads * this->k_head_dim});
+        key.reshape({key.size(0), key.size(1), this->num_k_heads * this->k_head_dim});
+        z_gate.reshape({z_gate.size(0), z_gate.size(1), this->num_v_heads * this->v_head_dim});
+        // b and a are of shape (batch_size, seq_len, num_k_heads, group_size), reshape to num_v_heads
+        b.reshape({b.size(0), b.size(1), this->num_v_heads});
+        a.reshape({a.size(0), a.size(1), this->num_v_heads});
+    }
+
+    custom::Tensor mixed_qkv = custom::concat({&query, &key, &value}, -1, stream_0);
+    // conv layer here
+    bool has_conv = cache_layer->conv_state.has_value() && seq_len == 1;
+    std::optional<custom::Tensor> new_conv_state = std::make_optional(custom::empty_like(cache_layer->conv_state.value()));
+
+    if (dynamic_cache.inference_mode == InferenceMode::Prefill) {
+        if (is_varlen) {
+            std::optional<custom::Tensor> bias = std::nullopt;
+            std::optional<custom::Tensor> seq_idx_tensor = std::nullopt;
+            mixed_qkv = causal_conv1d_varlen_fwd(mixed_qkv, conv1d.storage, bias, cu_seqlens, cache_layer->conv_state, 
+                new_conv_state, this->conv1d_kernel_width, true, stream_0);
+        }
+        else {
+            std::optional<custom::Tensor> bias = std::nullopt;
+            std::optional<custom::Tensor> seq_idx_tensor = std::nullopt;
+            mixed_qkv = causal_conv1d_channellast_fwd(mixed_qkv, conv1d.storage, bias, cache_layer->conv_state, 
+                new_conv_state, seq_idx_tensor, this->conv1d_kernel_width, true, stream_0);
+        }
+    }
+    else if (dynamic_cache.inference_mode == InferenceMode::Decode || dynamic_cache.inference_mode == InferenceMode::SpecVerify) {
+        std::optional<custom::Tensor> nullopt = std::nullopt;
+        // varlen NOT supported for this)
+        mixed_qkv = causal_conv1d_update(mixed_qkv, cache_layer->conv_state.value(), conv1d.storage, nullopt, nullopt, 
+            nullopt, this->conv1d_kernel_width, true, stream_0);
+    }
+
+    std::vector<size_t> split_mixed_qkv_shape = {
+        this->num_k_heads * this->k_head_dim,
+        this->num_k_heads * this->k_head_dim,
+        this->num_v_heads * this->v_head_dim,
+    };
+
+    std::vector<custom::Tensor> mixed_qkv_splits = custom::split(mixed_qkv, split_mixed_qkv_shape, -1, stream_0);
+    // custom::Tensor& query = mixed_qkv_splits[0];
+    // custom::Tensor& key = mixed_qkv_splits[1];
+    // custom::Tensor& value = mixed_qkv_splits[2];
+
+    const auto [beta, g] = GatedDeltaNet::fused_gdn_gating(this->A_log.storage, a, b, is_varlen, stream_0);
+    if (dynamic_cache.inference_mode == InferenceMode::Prefill) {
+        // TODO: implement a general gdn in model_blocks.h/cpp that we can call here with the appropriate paramteres
+    }
+
+
+
+    // if prefill, use the chunked kernel - need to do a manual qk2 norm for chunked case
+
+    // if decode, use the regular kernel
+
+    // write fusedRMSNORM kernel with gating, write a modified verison of the rmsnorm that passes in a function pointer to the gating function to use, or compile time it
+
+
+    }

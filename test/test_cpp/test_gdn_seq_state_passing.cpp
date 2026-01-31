@@ -86,6 +86,7 @@ struct TestConfig {
     bool test_varlen = true;
     bool test_padded = true;
     bool test_initial_state = true;
+    bool output_final_state = true;  // Test final state output
     bool verbose = false;
     float atol = 0.01f;   // Absolute tolerance - allows for bf16 precision loss at larger magnitudes
     float rtol = 0.01f;  // 2% relative tolerance
@@ -183,11 +184,14 @@ torch::Tensor state_passing_chunk_reference(
 // U: (batch, seq_len, num_v_heads, shape_v) - modified in place
 // W: (batch, seq_len, num_v_heads, shape_k)
 // Returns: state tensor (batch, num_chunks, num_v_heads, shape_v, shape_k)
+// Also fills final_state (batch, num_v_heads, shape_v, shape_k) if output_final_state is true
 torch::Tensor state_passing_reference_padded(
     const torch::Tensor& K,
     torch::Tensor& U,  // Modified in place
     const torch::Tensor& W,
     torch::Tensor& state,
+    torch::Tensor& final_state,  // Output: (batch, num_v_heads, shape_v, shape_k)
+    bool output_final_state,
     int64_t chunk_size
 ) {
     int64_t batch_size = K.size(0);
@@ -227,14 +231,20 @@ torch::Tensor state_passing_reference_padded(
                 // Perform state passing for this chunk (modifies U_chunk in place, S stays float32)
                 cur_S = state_passing_chunk_reference(K_chunk, U_chunk, W_chunk, cur_S);
 
-                if (chunk_end < actual_end) {
-                    // write zeros to the end, since that's what the kernel will do
-                    int64_t num_zeros = actual_end - chunk_end;
-                    cur_S.slice(0, chunk_size - num_zeros, chunk_size).zero_();
-                }
+                // if (chunk_end < actual_end) {
+                //     // write zeros to the end, since that's what the kernel will do
+                //     int64_t num_zeros = actual_end - chunk_end;
+                //     cur_S.slice(0, chunk_size - num_zeros, chunk_size).zero_();
+                // }
                 // Store state after this chunk (convert to output dtype)
                 if (c < num_chunks - 1) {
                     ret_state[b][c+1][h].copy_(cur_S.to(options.dtype()));
+                }
+                
+                // If this is the final chunk and we need to output final state
+                if (output_final_state && c == num_chunks - 1) {
+                    // final_state shape: (batch, num_v_heads, shape_v, shape_k)
+                    final_state[b][h].copy_(cur_S.to(options.dtype()));
                 }
             }
         }
@@ -257,12 +267,15 @@ int64_t calculate_total_chunks(const std::vector<int>& cu_seqlens, int64_t chunk
 // U: (total_tokens, num_v_heads, shape_v) - modified in place
 // W: (total_tokens, num_v_heads, shape_k)
 // Returns: state tensor (batch, total_chunks, num_v_heads, shape_v, shape_k)
+// Also fills final_state (batch, num_v_heads, shape_v, shape_k) if output_final_state is true
 // Note: The kernel allocates state with total_chunks as 2nd dim (matching prepare_chunk_indices)
 torch::Tensor state_passing_reference_varlen(
     const torch::Tensor& K,
     torch::Tensor& U,  // Modified in place
     const torch::Tensor& W,
     torch::Tensor& S,
+    torch::Tensor& final_state,  // Output: (batch, num_v_heads, shape_v, shape_k)
+    bool output_final_state,
     int64_t chunk_size,
     const std::vector<int>& cu_seqlens
 ) {
@@ -318,6 +331,12 @@ torch::Tensor state_passing_reference_varlen(
                 if ( c < num_chunks - 1) {
                     ret_state[chunk_offset + c + 1][h].copy_(cur_S.to(options.dtype()));
                 }
+                
+                // If this is the final chunk and we need to output final state
+                if (output_final_state && c == num_chunks - 1) {
+                    // final_state shape: (batch, num_v_heads, shape_v, shape_k)
+                    final_state[b][h].copy_(cur_S.to(options.dtype()));
+                }
             }
         }
         chunk_offset += num_chunks;
@@ -356,6 +375,13 @@ bool test_padded_mode(const StatePassingTestShape& shape, const TestConfig& conf
             ref_state = torch::zeros({shape.batch_size, ti_ceil_div(shape.seq_len, shape.chunk_size), shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
         }
         state_custom = custom::from_torch_tensor(ref_state);
+
+        // Create final_state tensors for both reference and kernel
+        // Shape: (batch_size, num_v_heads, shape_v, shape_k)
+        torch::Tensor final_state_ref = torch::zeros({shape.batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
+        torch::Tensor final_state_kernel = torch::zeros({shape.batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
+        custom::Tensor final_state_custom = from_torch_tensor(final_state_kernel);
+
         // Clone U for reference computation (since it will be modified in place)
         torch::Tensor U_ref = U.clone();
         torch::Tensor U_kernel = U.clone();
@@ -364,10 +390,11 @@ bool test_padded_mode(const StatePassingTestShape& shape, const TestConfig& conf
             std::cout << "K shape: " << shape_to_string(K.sizes().vec()) << "\n";
             std::cout << "U shape: " << shape_to_string(U.sizes().vec()) << "\n";
             std::cout << "W shape: " << shape_to_string(W.sizes().vec()) << "\n";
+            std::cout << "Final state shape: " << shape_to_string(final_state_ref.sizes().vec()) << "\n";
         }
 
-        // Compute reference (modifies U_ref in place)
-        torch::Tensor final_state = state_passing_reference_padded(K, U_ref, W, ref_state, shape.chunk_size);
+        // Compute reference (modifies U_ref in place, fills final_state_ref if output_final_state)
+        torch::Tensor intermediate_state = state_passing_reference_padded(K, U_ref, W, ref_state, final_state_ref, config.output_final_state, shape.chunk_size);
 
         if (config.verbose) {
             std::cout << "Reference state shape: " << shape_to_string(ref_state.sizes().vec()) << "\n";
@@ -383,12 +410,14 @@ bool test_padded_mode(const StatePassingTestShape& shape, const TestConfig& conf
         printf("Beginning kernel launch : from test file \n");
         auto start = std::chrono::high_resolution_clock::now();
         
+        std::optional<custom::Tensor> cu_seqlens_opt = std::nullopt;  // empty for padded
         sm90_bf16_chunked_seq_state_update(
-            k_custom, u_custom, w_custom, state_custom,
+            k_custom, u_custom, w_custom, state_custom, final_state_custom,
             config.test_initial_state,
+            config.output_final_state,
             "t",  // compiled_dims
             stream,
-            {},  // cu_seqlens empty for padded
+            cu_seqlens_opt,
             static_cast<uint32_t>(shape.chunk_size)
         );
 
@@ -413,11 +442,26 @@ bool test_padded_mode(const StatePassingTestShape& shape, const TestConfig& conf
         test_utils::inspect_tensor(u_custom, shape.shape_v * shape.num_v_heads * (shape.seq_len), shape.shape_v * shape.num_v_heads * (shape.seq_len) + 10);
         // Compare state tensors
         std::cout << "Checking State:\n";
-        bool state_passed = check_tensor_close<__nv_bfloat16>(final_state, state_custom, config.atol, config.rtol);
+        bool state_passed = check_tensor_close<__nv_bfloat16>(intermediate_state, state_custom, config.atol, config.rtol);
 
         // Compare U tensors
         std::cout << "Checking U (updated):\n";
         bool u_passed = check_tensor_close<__nv_bfloat16>(U_ref, u_custom, config.atol, config.rtol);
+
+        // Compare final state tensors if output_final_state is enabled
+        bool final_state_passed = true;
+        if (config.output_final_state) {
+            std::cout << "Checking Final State:\n";
+            final_state_passed = check_tensor_close<__nv_bfloat16>(final_state_ref, final_state_custom, config.atol, config.rtol);
+            
+            if (config.verbose) {
+                std::cout << "\nSample final state values (first 10 elements):\n";
+                std::cout << "Reference:\n";
+                test_utils::inspect_tensor(final_state_ref, 10);
+                std::cout << "Kernel:\n";
+                test_utils::inspect_tensor(final_state_custom, 10);
+            }
+        }
 
         if (config.verbose) {
             // Inspect some values for debugging
@@ -436,7 +480,7 @@ bool test_padded_mode(const StatePassingTestShape& shape, const TestConfig& conf
 
         CUDA_CHECK(cudaStreamDestroy(stream));
 
-        return state_passed && u_passed;
+        return state_passed && u_passed && final_state_passed;
 
     } catch (const std::exception& e) {
         std::cerr << "\033[0;31mError: " << e.what() << "\033[0m\n";
@@ -551,6 +595,13 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
             ref_state = torch::zeros({total_chunks, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
             state_custom = custom::from_torch_tensor(ref_state);
         }
+
+        // Create final_state tensors for both reference and kernel
+        // Shape: (batch_size, num_v_heads, shape_v, shape_k)
+        torch::Tensor final_state_ref = torch::zeros({shape.batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
+        torch::Tensor final_state_kernel = torch::zeros({shape.batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
+        custom::Tensor final_state_custom = from_torch_tensor(final_state_kernel);
+
         // Clone U for reference computation (since it will be modified in place)
         torch::Tensor U_ref = U.clone();
         torch::Tensor U_kernel = U.clone();
@@ -559,14 +610,15 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
             std::cout << "K shape: " << shape_to_string(K.sizes().vec()) << "\n";
             std::cout << "U shape: " << shape_to_string(U.sizes().vec()) << "\n";
             std::cout << "W shape: " << shape_to_string(W.sizes().vec()) << "\n";
+            std::cout << "Final state shape: " << shape_to_string(final_state_ref.sizes().vec()) << "\n";
         }
 
-        // Compute reference (modifies U_ref in place)
-        torch::Tensor final_state = state_passing_reference_varlen(K, U_ref, W, ref_state, shape.chunk_size, cu_seqlens);
+        // Compute reference (modifies U_ref in place, fills final_state_ref if output_final_state)
+        torch::Tensor intermediate_state = state_passing_reference_varlen(K, U_ref, W, ref_state, final_state_ref, config.output_final_state, shape.chunk_size, cu_seqlens);
 
         if (config.verbose) {
-            int64_t total_chunks = calculate_total_chunks(cu_seqlens, shape.chunk_size);
-            std::cout << "Total chunks across all sequences: " << total_chunks << "\n";
+            int64_t total_chunks_computed = calculate_total_chunks(cu_seqlens, shape.chunk_size);
+            std::cout << "Total chunks across all sequences: " << total_chunks_computed << "\n";
             std::cout << "Reference state shape: " << shape_to_string(ref_state.sizes().vec()) << "\n";
         }
 
@@ -579,12 +631,18 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         auto start = std::chrono::high_resolution_clock::now();
 
         printf("beginning function call \n");
+        // Create cu_seqlens tensor on device
+        torch::Tensor cu_seqlens_torch = torch::tensor(cu_seqlens, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
+        custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
+        std::optional<custom::Tensor> cu_seqlens_opt = std::make_optional(cu_seqlens_custom);
+        
         sm90_bf16_chunked_seq_state_update(
-            k_custom, u_custom, w_custom, state_custom,
+            k_custom, u_custom, w_custom, state_custom, final_state_custom,
             config.test_initial_state,
+            config.output_final_state,
             "t",  // compiled_dims for varlen
             stream,
-            cu_seqlens,
+            cu_seqlens_opt,
             static_cast<uint32_t>(shape.chunk_size)
         );
 
@@ -601,11 +659,26 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
 
         // Compare state tensors
         std::cout << "Checking State:\n";
-        bool state_passed = check_tensor_close<__nv_bfloat16>(final_state, state_custom, config.atol, config.rtol);
+        bool state_passed = check_tensor_close<__nv_bfloat16>(intermediate_state, state_custom, config.atol, config.rtol);
 
         // Compare U tensors
         std::cout << "Checking U (updated):\n";
         bool u_passed = check_tensor_close<__nv_bfloat16>(U_ref, u_custom, config.atol, config.rtol);
+
+        // Compare final state tensors if output_final_state is enabled
+        bool final_state_passed = true;
+        if (config.output_final_state) {
+            std::cout << "Checking Final State:\n";
+            final_state_passed = check_tensor_close<__nv_bfloat16>(final_state_ref, final_state_custom, config.atol, config.rtol);
+            
+            if (config.verbose) {
+                std::cout << "\nSample final state values (first 10 elements):\n";
+                std::cout << "Reference:\n";
+                test_utils::inspect_tensor(final_state_ref, 10);
+                std::cout << "Kernel:\n";
+                test_utils::inspect_tensor(final_state_custom, 10);
+            }
+        }
 
         if (config.verbose) {
             // Inspect some values for debugging
@@ -624,7 +697,7 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
 
         CUDA_CHECK(cudaStreamDestroy(stream));
 
-        return state_passed && u_passed;
+        return state_passed && u_passed && final_state_passed;
 
     } catch (const std::exception& e) {
         std::cerr << "\033[0;31mError: " << e.what() << "\033[0m\n";
@@ -683,6 +756,13 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
             ref_state = torch::zeros({total_chunks, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
             state_custom = custom::from_torch_tensor(ref_state);
         }
+
+        // Create final_state tensors for both reference and kernel
+        // Shape: (batch_size, num_v_heads, shape_v, shape_k)
+        torch::Tensor final_state_ref = torch::zeros({batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
+        torch::Tensor final_state_kernel = torch::zeros({batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
+        custom::Tensor final_state_custom = from_torch_tensor(final_state_kernel);
+
         // Clone U for reference computation (since it will be modified in place)
         torch::Tensor U_ref = U.clone();
         torch::Tensor U_kernel = U.clone();
@@ -691,14 +771,15 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
             std::cout << "K shape: " << shape_to_string(K.sizes().vec()) << "\n";
             std::cout << "U shape: " << shape_to_string(U.sizes().vec()) << "\n";
             std::cout << "W shape: " << shape_to_string(W.sizes().vec()) << "\n";
+            std::cout << "Final state shape: " << shape_to_string(final_state_ref.sizes().vec()) << "\n";
         }
 
-        // Compute reference (modifies U_ref in place)
-        torch::Tensor final_state = state_passing_reference_varlen(K, U_ref, W, ref_state, shape.chunk_size, cu_seqlens);
+        // Compute reference (modifies U_ref in place, fills final_state_ref if output_final_state)
+        torch::Tensor intermediate_state = state_passing_reference_varlen(K, U_ref, W, ref_state, final_state_ref, config.output_final_state, shape.chunk_size, cu_seqlens);
 
         if (config.verbose) {
-            int64_t total_chunks = calculate_total_chunks(cu_seqlens, shape.chunk_size);
-            std::cout << "Total chunks across all sequences: " << total_chunks << "\n";
+            int64_t total_chunks_computed = calculate_total_chunks(cu_seqlens, shape.chunk_size);
+            std::cout << "Total chunks across all sequences: " << total_chunks_computed << "\n";
             std::cout << "Reference state shape: " << shape_to_string(ref_state.sizes().vec()) << "\n";
         }
 
@@ -710,12 +791,18 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
         // Run kernel
         auto start = std::chrono::high_resolution_clock::now();
 
+        // Create cu_seqlens tensor on device
+        torch::Tensor cu_seqlens_torch = torch::tensor(cu_seqlens, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
+        custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
+        std::optional<custom::Tensor> cu_seqlens_opt = std::make_optional(cu_seqlens_custom);
+
         sm90_bf16_chunked_seq_state_update(
-            k_custom, u_custom, w_custom, state_custom,
+            k_custom, u_custom, w_custom, state_custom, final_state_custom,
             config.test_initial_state,
+            config.output_final_state,
             "",  // compiled_dims for varlen
             stream,
-            cu_seqlens,
+            cu_seqlens_opt,
             static_cast<uint32_t>(shape.chunk_size)
         );
 
@@ -732,11 +819,26 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
 
         // Compare state tensors
         std::cout << "Checking State:\n";
-        bool state_passed = check_tensor_close<__nv_bfloat16>(final_state, state_custom, config.atol, config.rtol);
+        bool state_passed = check_tensor_close<__nv_bfloat16>(intermediate_state, state_custom, config.atol, config.rtol);
 
         // Compare U tensors
         std::cout << "Checking U (updated):\n";
         bool u_passed = check_tensor_close<__nv_bfloat16>(U_ref, u_custom, config.atol, config.rtol);
+
+        // Compare final state tensors if output_final_state is enabled
+        bool final_state_passed = true;
+        if (config.output_final_state) {
+            std::cout << "Checking Final State:\n";
+            final_state_passed = check_tensor_close<__nv_bfloat16>(final_state_ref, final_state_custom, config.atol, config.rtol);
+            
+            if (config.verbose) {
+                std::cout << "\nSample final state values (first 10 elements):\n";
+                std::cout << "Reference:\n";
+                test_utils::inspect_tensor(final_state_ref, 10);
+                std::cout << "Kernel:\n";
+                test_utils::inspect_tensor(final_state_custom, 10);
+            }
+        }
 
         if (config.verbose) {
             // Inspect some values for debugging
@@ -755,7 +857,7 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
 
         CUDA_CHECK(cudaStreamDestroy(stream));
 
-        return state_passed && u_passed;
+        return state_passed && u_passed && final_state_passed;
 
     } catch (const std::exception& e) {
         std::cerr << "\033[0;31mError: " << e.what() << "\033[0m\n";

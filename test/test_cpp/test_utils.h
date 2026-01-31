@@ -147,6 +147,17 @@ inline custom::Tensor from_torch_tensor(const torch::Tensor &tensor) {
         case torch::kBFloat16:
             dtype = TensorDType::BF16;
             break;
+        case torch::kInt32:
+            dtype = TensorDType::INT32;
+            break;
+        case torch::kInt64:
+            dtype = TensorDType::INT64;
+            break;
+        case torch::kBool:
+            dtype = TensorDType::BOOL;
+            break;
+        default:
+            throw std::runtime_error("Unsupported tensor type");
     }
 
     int device;

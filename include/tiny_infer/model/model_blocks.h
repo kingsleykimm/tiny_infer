@@ -212,7 +212,6 @@ struct GatedDeltaNet : Block {
     custom::Weight qk_norm;
     Linear out_proj;
     RMSNorm post_attention_norm;
-    MixtureOfExperts moe;
     explicit GatedDeltaNet()  = default;
 
     explicit GatedDeltaNet(
@@ -223,8 +222,8 @@ struct GatedDeltaNet : Block {
         custom::Tensor& A_log,
         custom::Tensor& conv1d,
         RMSNorm& input_layernorm,
-        Linear& qkvz_proj, Linear& ba_proj, custom::Tensor& qk_norm, Linear& out_proj, RMSNorm& post_attention_norm, MixtureOfExperts& moe
-    )  : A_log(std::move(A_log)), conv1d(std::move(conv1d)), input_layernorm(std::move(input_layernorm)), qkvz_proj(std::move(qkvz_proj)), ba_proj(std::move(ba_proj)), qk_norm(std::move(qk_norm)), out_proj(std::move(out_proj)), post_attention_norm(std::move(post_attention_norm)), moe(std::move(moe)), k_head_dim(k_head_dim), v_head_dim(v_head_dim), num_k_heads(num_k_heads), num_v_heads(num_v_heads) {
+        Linear& qkvz_proj, Linear& ba_proj, custom::Tensor& qk_norm, Linear& out_proj, RMSNorm& post_attention_norm
+    )  : A_log(std::move(A_log)), conv1d(std::move(conv1d)), input_layernorm(std::move(input_layernorm)), qkvz_proj(std::move(qkvz_proj)), ba_proj(std::move(ba_proj)), qk_norm(std::move(qk_norm)), out_proj(std::move(out_proj)), post_attention_norm(std::move(post_attention_norm)), k_head_dim(k_head_dim), v_head_dim(v_head_dim), num_k_heads(num_k_heads), num_v_heads(num_v_heads) {
         this->device = qkvz_proj.device;
         this->dtype = qkvz_proj.dtype;
         this->group_size = num_v_heads / num_k_heads;
@@ -233,11 +232,44 @@ struct GatedDeltaNet : Block {
 
     }
 
-    custom::Tensor forward(
-        custom::Tensor& input,
-        std::shared_ptr<CacheLayer> cache_layer,
-        cublasLtContext* handle, 
-        std::byte* workspace, 
-        size_t workspace_size, 
+    /*
+    A_log is of shape (num_v_heads // tp_size)
+    a is shape (..., num_v_heads // tp_size)
+    b is of shape (..., num_v_heads // tp_size)
+    
+    Implements -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
+    and beta = b.sigmoid()
+    */
+    static std::pair<custom::Tensor, custom::Tensor> fused_gdn_gating(
+        custom::Tensor& A_log,
+        custom::Tensor& a,
+        custom::Tensor& b,
+        bool is_var_len,
+        cudaStream_t stream
+    );
+
+    static std::pair<custom::Tensor, custom::Tensor> recurrent_forward(
+        custom::Tensor& query,
+        custom::Tensor& key,
+        custom::Tensor& value,
+        custom::Tensor & state,
+        custom::Tensor &beta,
+        std::optional<custom::Tensor> &gate,
+        std::optional<custom::Tensor> & cu_seqlens, // has to be a device pointer
+        std::optional<custom::Tensor> & num_accepted_tokens,
+        InferenceMode inference_mode,
+        cudaStream_t stream,
+        bool is_qk_norm = false
+    );
+
+
+    static custom::Tensor chunked_forward(
+        custom::Tensor& query,
+        custom::Tensor& key,
+        custom::Tensor& value,
+        custom::Tensor &beta,
+        custom::Tensor &g,
+        custom::Tensor & state,
+        std::vector<int> cu_seqlens, // has to be a device pointer
         StreamPool& streams);
 };

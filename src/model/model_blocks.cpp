@@ -1,6 +1,9 @@
+#include "tiny_infer/jit/api.hpp"
 #include <tiny_infer/model/model_blocks.h>
 #include <tiny_infer/kernels_api.h>
+#include <tiny_infer/kernels.h>
 #include <cuda_runtime_api.h>
+
 
 /*
 Linear layer forward pass, input should be of shape (batch_size, seq_len, in_dim)
@@ -428,97 +431,100 @@ custom::Tensor Embedding::forward(custom::Tensor &input, cudaStream_t stream) {
 }
 
 
-custom::Tensor GatedDeltaNet::forward(
-    custom::Tensor& input,
-    std::shared_ptr<CacheLayer> cache_layer,
-    cublasLtContext* handle, 
-    std::byte* workspace, 
-    size_t workspace_size, 
-    StreamPool& streams) {
+static std::pair<custom::Tensor, custom::Tensor> recurrent_forward(
+    custom::Tensor& query,
+    custom::Tensor& key,
+    custom::Tensor& value,
+    custom::Tensor & state,
+    custom::Tensor &beta,
+    std::optional<custom::Tensor> &gate,
+    std::optional<custom::Tensor> & cu_seqlens, // has to be a device pointer
+    std::optional<custom::Tensor> & num_accepted_tokens,
+    InferenceMode inference_mode,
+    cudaStream_t stream,
+    bool is_qk_norm = false
+) {
 
-    int batch_size = input.shape[0];
-    int seq_len = input.shape[1];
-    cudaStream_t stream_0;
-    streams.fetchStream(stream_0);
+        // inference mode is mostly Decode, SpecVerify, or SpecDecode
+        // in rare cases when the prefill size is less than 32, we can have it be prefill as well, and initial_state is false
+        // for normal decode, we do not store step state
+        // for spec verify we store per step state
+        // for spec decode we do not store step state, but we need to pass the number of accepted tokens so we know how many times to do the recurrent
 
-    // check is decode or not
-    const bool& is_decode = cache_layer != nullptr && !cache_layer->prefill_stage;
-    const bool& is_varlen = input.ndim == 2;
+        // we return the final state
 
-    // perform linear passes first
-    cudaStream_t qkvz_linear_stream;
-    cudaStream_t ba_linear_stream;
-
-    streams.fetchStream(qkvz_linear_stream);
-    streams.fetchStream(ba_linear_stream);
-    
-    custom::Tensor qkvz = this->qkvz_proj.forward(input, handle, workspace, workspace_size, qkvz_linear_stream);
-    custom::Tensor ba = this->ba_proj.forward(input, handle, workspace, workspace_size, ba_linear_stream);
-
-
-    // separate the qkvz and ba using a method
-    // - actually the qkvz tensor has a shape (total_tokens, W_o)
-    // then we reshape to (total_tokens, num_k_heads, 2 * k_head_dim + 2 * v_head_dim * group_size)
-    // so it's the  Q K tensors concatenated, then groups of the V tensors concatenated, then groups of the gate (Z) tensors concatenated
-    std::vector<size_t> new_qkvz_shape = qkvz.sizes();
-    new_qkvz_shape.pop_back();
-    new_qkvz_shape.push_back(this->num_k_heads);
-    new_qkvz_shape.push_back(2 * this->k_head_dim + 2 * this->v_head_dim * this->group_size);
-
-    std::vector<size_t> split_qkvz_shape = {
-        this->k_head_dim,
-        this->k_head_dim,
-        this->v_head_dim * this->group_size,
-        this->v_head_dim * this->group_size,
-    };
-
-    std::vector<size_t> split_ba_shape = {
-        this->group_size,
-        this->group_size,
-    };
-
-    std::vector<size_t> new_ba_shape = ba.sizes();
-    new_ba_shape.pop_back();
-    new_ba_shape.push_back(this->num_k_heads);
-    new_ba_shape.push_back(2 * this->group_size);
+        bool store_step_state = inference_mode == InferenceMode::SpecVerify;
+        bool is_varlen = cu_seqlens.has_value();
+        custom::Tensor final_state;
+        if (store_step_state) {
+            if (is_varlen) {
+                // (total_tokens, num_v_heads, shape_v, shape_k)
+                final_state = custom::empty({
+                    value.size(0), value.size(1), value.size(2), query.size(2);
+                }, state.dtype, state.device);
+            }
+            else {
+                // size (batch_size, seq_len, num_v_heads, shape_v, shape_k)
+                final_state = custom::empty({
+                    query.size(0), query.size(1), value.size(2), value.size(-1), query.size(-1)
+                }, state.dtype, state.device);
+            }
+        }
+        else {
+           final_state = custom::empty_like(state);
+        }
+        custom::Tensor out = custom::empty_like(value);
+        bf16_gdn_recurrent(query, key, value, state, 
+            final_state, out, gate,
+             beta, "kv", stream, cu_seqlens, num_accepted_tokens, 
+             inference_mode == InferenceMode::Prefill ? false : true, store_step_state, is_qk_norm);
+        return std::make_pair(std::move(out), std::move(final_state));
+    }
 
 
-    std::vector<custom::Tensor> qkvz_splits = custom::split(qkvz, split_qkvz_shape, is_varlen ? 2 : 3, stream_0);
-    std::vector<custom::Tensor> ba_splits = custom::split(ba, split_ba_shape, is_varlen ? 2 : 3, stream_0);
+static custom::Tensor chunked_forward(
+    custom::Tensor& query,
+    custom::Tensor& key,
+    custom::Tensor& value,
+    custom::Tensor &beta,
+    std::optional<custom::Tensor> &gate,
+    custom::Tensor & state,
+    std::optional<custom::Tensor> & cu_seqlens, // has to be a device pointer
+    cudaStream_t stream) {
 
-    custom::Tensor &query = qkvz_splits[0];
-    custom::Tensor& key = qkvz_splits[1];
-    custom::Tensor& value = qkvz_splits[2];
-    custom::Tensor& z_gate = qkvz_splits[3];
+        // I don't think there is a case where InferenceMode != Prefill
+        custom::Tensor u = custom::empty_like(value);
+        custom::Tensor w = custom::empty_like(key);
+        bf16_gdn_compute_u_w(key, value, u, w, beta, "t", stream, cu_seqlens);
 
-    custom::Tensor &b  = ba_splits[0];
-    custom::Tensor &a = ba_splits[1];
 
-    if (is_varlen) {
-        // value is of shape (total_tokens, num_k_heads, head_dim * group_size)
-        value.reshape({value.size(0), this->num_v_heads, this->v_head_dim});
-        z_gate.reshape({z_gate.size(0), this->num_v_heads, this->v_head_dim});
-        b.reshape({b.size(0), this->num_v_heads});
-        a.reshape({a.size(0), this->num_v_heads});
+
+    }
+
+std::pair<custom::Tensor, custom::Tensor> GatedDeltaNet::fused_gdn_gating(
+    custom::Tensor& A_log,
+    custom::Tensor& a,
+    custom::Tensor& b,
+    bool is_var_len,
+    cudaStream_t stream
+) {
+    custom::Tensor beta = custom::empty_like(b);
+    custom::Tensor g = custom::empty_like(A_log);
+
+    size_t seqlen = is_var_len ? 1 : A_log.size(1); // (batch_size, seq_len)
+    size_t batch_size = A_log.size(0);
+    size_t num_v_heads = A_log.size(-1);
+
+    if (A_log.dtype == TensorDType::FP32) {
+
+        kernel_api::gdn_gating<float, float>(A_log, a, b, beta, g, num_v_heads, batch_size, seqlen, stream);
+    }
+    else if (A_log.dtype == TensorDType::BF16) {
+        kernel_api::gdn_gating<__nv_bfloat16, __nv_bfloat16>(A_log, a, b, beta, g, num_v_heads, batch_size, seqlen, stream);
     }
     else {
-        // value is of shape (batch_size, seq_len, num_k_heads, head_dim * group_size)
-        value.reshape({value.size(0), value.size(1), this->num_v_heads, this->v_head_dim});
-        z_gate.reshape({z_gate.size(0), z_gate.size(1), this->num_k_heads, this->group_size});
-        // b and a are of shape (batch_size, seq_len, num_k_heads, group_size), reshape to num_v_heads
-        b.reshape({b.size(0), b.size(1), this->num_v_heads});
-        a.reshape({a.size(0), a.size(1), this->num_v_heads});
+        HOST_ASSERT(false, "Unsupported dtype for GDN Gating");
     }
-
-    // conv layer here
-
-
-    // if prefill, use the chunked kernel - need to do a manual qk2 norm for chunked case
-
-    // if decode, use the regular kernel
-
-    // write fusedRMSNORM kernel with gating, write a modified verison of the rmsnorm that passes in a function pointer to the gating function to use, or compile time it
-
 
 
 }

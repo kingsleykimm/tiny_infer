@@ -17,7 +17,11 @@ To-Do today:
 ## 📝 Roadmap
 - [ ] Implement GDN forward pass
     - [ ] Then need to implement Gated Delta Rule kernel
-    
+    - [ ] Improve TMA staging, maybe make two different staging barriers for chunk_fwd_O
+    - [ ] Implement kv / state caching for the gdn forward pass, using DynamicCache
+    - [ ] Finish gdn_gating kernel, then set up GDN core with a model block
+        - [ ] Need to augment the gdn kernels to have a gating portion
+    - [ ] 
 
     - [ ] Look at flash linear attention library, but probably can fuse the 1D Conv on QK with L2 Norm
 - [ ] Implement MoE
@@ -27,7 +31,8 @@ To-Do today:
 - [ ] Gated Attention
     - [ ] All that is different from normal attention looks like an output gate that can be fused into the existing kernel.
 - [ ] Multi-Token Prediction
-    - [ ] Don't know yet TBH
+    - [ ] This is just a recrusive MTP module, essentially an unrolled RNN
+    - [ ] Allow user to specify spec-token amount, and then perform K passes of MTP module, and then one large forward pass verification
 - [ ] Split-KV / Flash Decoding
     - [ ] Implement an optimized bf16 attention kernel for decoding scenarios with small batch size
 - [ ] Implement cluster reduction for all reduction kernels
@@ -35,8 +40,9 @@ To-Do today:
     - [ ] Augment sm90_attention to take in an optional mask for padding, should be straightforward
     - [ ] Augment attention and other kernels to have var len properties
 - [ ] insert cuda graphs into inference
+    - [ ] Set up padded tensors for most of inference to aovid allocations
 - [ ] Fix multicast SwiGLU and Hopper Attention for edge case (m = seq_len) cases
-
+- [ ] Varlen Causal Conv1d Update kernel needs to be implemented
 - [ ] Quantized inference
 - [ ] Implement Gated Delta Net -> Kimi Linear Attention
 

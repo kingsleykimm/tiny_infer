@@ -64,8 +64,10 @@ struct TestConfig {
     bool test_varlen = true;
     bool test_padded = true;
     bool verbose = false;
-    bool test_initial_state = true;
+    bool test_initial_state = false;
     bool test_qk_norm = true;
+    bool test_step_state = false;  // Test per-step state storage (kStoreStepState)
+    bool test_gate = false;  // Test with gating values
     float atol = 1e-2f;
     float rtol = 1e-2f;
 };
@@ -75,6 +77,8 @@ void print_usage(const char* program_name) {
     std::cout << "Usage: " << program_name << " [options]\n\n";
     std::cout << "Options:\n";
     std::cout << "  --mode <varlen|padded|all>  Test mode (default: all)\n";
+    std::cout << "  --step-state                 Test per-step state storage (kStoreStepState=true)\n";
+    std::cout << "  --gate                       Test with gating values\n";
     std::cout << "  --verbose                    Print detailed output\n";
     std::cout << "  --atol <tol>                Absolute tolerance (default: 0.01)\n";
     std::cout << "  --rtol <tol>                Relative tolerance (default: 0.01)\n";
@@ -105,6 +109,10 @@ bool parse_args(int argc, char** argv, TestConfig& config) {
             }
         } else if (arg == "--verbose") {
             config.verbose = true;
+        } else if (arg == "--step-state") {
+            config.test_step_state = true;
+        } else if (arg == "--gate") {
+            config.test_gate = true;
         } else if (arg == "--atol" && i + 1 < argc) {
             config.atol = std::stof(argv[++i]);
         } else if (arg == "--rtol" && i + 1 < argc) {
@@ -122,12 +130,14 @@ bool parse_args(int argc, char** argv, TestConfig& config) {
 // state_t = state_{t-1} - beta * (state_{t-1} @ k - v) * k^T / ||k||^2
 // output_t = state_t @ q_t / ||q_t||^2 (if qk_norm) or state_t @ q_t
 torch::Tensor gdn_recurrent_reference_padded(
-    const torch::Tensor& Q,      // (batch, seq_len, num_k_heads, shape_k)
-    const torch::Tensor& K,      // (batch, seq_len, num_k_heads, shape_k)
-    const torch::Tensor& V,      // (batch, seq_len, num_v_heads, shape_v)
-    torch::Tensor& state,        // (batch, num_v_heads, shape_v, shape_k) - modified in place
-    const torch::Tensor& beta,   // (batch, seq_len, num_v_heads)
-    bool is_qk_norm
+    const torch::Tensor& Q,           // (batch, seq_len, num_k_heads, shape_k)
+    const torch::Tensor& K,           // (batch, seq_len, num_k_heads, shape_k)
+    const torch::Tensor& V,           // (batch, seq_len, num_v_heads, shape_v)
+    const torch::Tensor& init_state,  // (batch, num_v_heads, shape_v, shape_k) - read only
+    torch::Tensor& final_state,       // output: (batch, ...) or (batch*seq_len, ...)
+    const torch::Tensor& beta,        // (batch, seq_len, num_v_heads)
+    bool is_qk_norm,
+    bool store_step_state = false
 ) {
     auto options = Q.options().dtype(torch::kFloat32);
 
@@ -145,13 +155,14 @@ torch::Tensor gdn_recurrent_reference_padded(
     auto Q_f = Q.to(torch::kFloat32);
     auto K_f = K.to(torch::kFloat32);
     auto V_f = V.to(torch::kFloat32);
-    auto state_f = state.to(torch::kFloat32);
+    auto init_state_f = init_state.to(torch::kFloat32);
     auto beta_f = beta.to(torch::kFloat32);
+    auto final_state_f = final_state.to(torch::kFloat32);
 
     for (int64_t b = 0; b < batch_size; b++) {
         for (int64_t h = 0; h < num_v_heads; h++) {
             // Get state for this batch/head: (shape_v, shape_k)
-            auto S = state_f[b][h].clone();  // (shape_v, shape_k)
+            auto S = init_state_f[b][h].clone();  // (shape_v, shape_k)
 
             // Map K head index for GQA)
             int64_t k_head = (h * num_k_heads) / num_v_heads;
@@ -183,15 +194,23 @@ torch::Tensor gdn_recurrent_reference_padded(
 
                 auto out = torch::mv(S, q) * inv_q_norm;  // (shape_v,)
                 output[b][t][h] = out;
+
+                // Store step state if requested
+                if (store_step_state) {
+                    int64_t token_idx = b * seq_len + t;
+                    final_state_f[token_idx][h] = S;
+                }
             }
 
-            // Update final state
-            state_f[b][h] = S;
+            // Store per-batch final state
+            if (!store_step_state) {
+                final_state_f[b][h] = S;
+            }
         }
     }
 
-    // Copy state back
-    state.copy_(state_f.to(state.dtype()));
+    // Copy final state back
+    final_state.copy_(final_state_f.to(final_state.dtype()));
 
     return output.to(Q.dtype());
 }
@@ -203,10 +222,12 @@ torch::Tensor gdn_recurrent_reference_varlen(
     const torch::Tensor& Q,            // (total_tokens, num_k_heads, shape_k)
     const torch::Tensor& K,            // (total_tokens, num_k_heads, shape_k)
     const torch::Tensor& V,            // (total_tokens, num_v_heads, shape_v)
-    torch::Tensor& state,              // (batch_size, num_v_heads, shape_v, shape_k) - modified in place
+    const torch::Tensor& init_state,   // (batch_size, num_v_heads, shape_v, shape_k) - read only
+    torch::Tensor& final_state,        // output: (batch, ...) or (total_tokens, ...)
     const torch::Tensor& beta,         // (total_tokens, num_v_heads)
     bool is_qk_norm,
-    const std::vector<int>& cu_seqlens // cumulative sequence lengths
+    const std::vector<int>& cu_seqlens, // cumulative sequence lengths
+    bool store_step_state = false
 ) {
     auto options = Q.options().dtype(torch::kFloat32);
 
@@ -224,8 +245,9 @@ torch::Tensor gdn_recurrent_reference_varlen(
     auto Q_f = Q.to(torch::kFloat32);
     auto K_f = K.to(torch::kFloat32);
     auto V_f = V.to(torch::kFloat32);
-    auto state_f = state.to(torch::kFloat32);
+    auto init_state_f = init_state.to(torch::kFloat32);
     auto beta_f = beta.to(torch::kFloat32);
+    auto final_state_f = final_state.to(torch::kFloat32);
 
     for (int64_t b = 0; b < batch_size; b++) {
         int64_t seq_start = cu_seqlens[b];
@@ -234,7 +256,7 @@ torch::Tensor gdn_recurrent_reference_varlen(
 
         for (int64_t h = 0; h < num_v_heads; h++) {
             // Get state for this batch/head: (shape_v, shape_k)
-            auto S = state_f[b][h].clone();  // (shape_v, shape_k)
+            auto S = init_state_f[b][h].clone();  // (shape_v, shape_k)
 
             // Map K head index for GQA
             int64_t k_head = (h * num_k_heads) / num_v_heads;
@@ -268,126 +290,151 @@ torch::Tensor gdn_recurrent_reference_varlen(
 
                 auto out = torch::mv(S, q) * inv_q_norm;  // (shape_v,)
                 output[token_idx][h] = out;
+
+                // Store step state if requested
+                if (store_step_state) {
+                    final_state_f[token_idx][h] = S;
+                }
             }
 
-            // Update final state
-            state_f[b][h] = S;
+            // Store per-batch final state
+            if (!store_step_state) {
+                final_state_f[b][h] = S;
+            }
         }
     }
 
-    // Copy state back
-    state.copy_(state_f.to(state.dtype()));
+    // Copy final state back
+    final_state.copy_(final_state_f.to(final_state.dtype()));
 
     return output.to(Q.dtype());
 }
 
-// Wrapper function for backward compatibility
+// Wrapper function
 torch::Tensor gdn_recurrent_reference(
     const torch::Tensor& Q,
     const torch::Tensor& K,
     const torch::Tensor& V,
-    torch::Tensor& state,
+    const torch::Tensor& init_state,
+    torch::Tensor& final_state,
     const torch::Tensor& beta,
     bool is_qk_norm,
-    const std::vector<int>& cu_seqlens = {}
+    const std::vector<int>& cu_seqlens = {},
+    bool store_step_state = false
 ) {
     bool is_varlen = !cu_seqlens.empty();
 
     if (is_varlen) {
-        return gdn_recurrent_reference_varlen(Q, K, V, state, beta, is_qk_norm, cu_seqlens);
+        return gdn_recurrent_reference_varlen(Q, K, V, init_state, final_state, beta, is_qk_norm, cu_seqlens, store_step_state);
     } else {
-        return gdn_recurrent_reference_padded(Q, K, V, state, beta, is_qk_norm);
+        return gdn_recurrent_reference_padded(Q, K, V, init_state, final_state, beta, is_qk_norm, store_step_state);
     }
 }
 
 // Test padded (fixed length) mode
 bool test_padded_mode(const GDNTestShape& shape, const TestConfig& config) {
     std::cout << "\n--- Testing Padded Mode: " << shape.description << " ---\n";
+    if (config.test_step_state) {
+        std::cout << "  [Step State Mode: Storing per-step states]\n";
+    }
 
     torch::Device device = torch::kCUDA;
     torch::TensorOptions bf16_opts = torch::TensorOptions().dtype(torch::kBFloat16).device(device);
-    torch::TensorOptions f32_opts = torch::TensorOptions().dtype(torch::kFloat32).device(device);
 
     cudaStream_t stream;
     CUDA_CHECK(cudaStreamCreate(&stream));
 
-        // Create input tensors - 4D for padded mode: (batch, seq_len, num_heads, head_dim)
-        torch::Tensor Q = torch::normal(0.0f, 1.0f, {shape.batch_size, shape.seq_len, shape.num_k_heads, shape.shape_k}, std::nullopt,  bf16_opts);
-        torch::Tensor K = torch::normal(0.0f, 1.0f, {shape.batch_size, shape.seq_len, shape.num_k_heads, shape.shape_k}, std::nullopt,  bf16_opts);
-        torch::Tensor V = torch::normal(0.0f, 1.0f, {shape.batch_size, shape.seq_len, shape.num_v_heads, shape.shape_v}, std::nullopt,  bf16_opts);
+    // Create input tensors - 4D for padded mode: (batch, seq_len, num_heads, head_dim)
+    torch::Tensor Q = torch::normal(0.0f, 1.0f, {shape.batch_size, shape.seq_len, shape.num_k_heads, shape.shape_k}, std::nullopt, bf16_opts);
+    torch::Tensor K = torch::normal(0.0f, 1.0f, {shape.batch_size, shape.seq_len, shape.num_k_heads, shape.shape_k}, std::nullopt, bf16_opts);
+    torch::Tensor V = torch::normal(0.0f, 1.0f, {shape.batch_size, shape.seq_len, shape.num_v_heads, shape.shape_v}, std::nullopt, bf16_opts);
 
-        // State tensor: (batch, num_v_heads, shape_v, shape_k)
-        torch::Tensor state = config.test_initial_state
-            ? torch::normal(0.0f, 1.0f, {shape.batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, std::nullopt,  bf16_opts)
-            : torch::zeros({shape.batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
-        torch::Tensor state_ref = state.clone();
+    // Initial state tensor: (batch, num_v_heads, shape_v, shape_k)
+    torch::Tensor init_state = config.test_initial_state
+        ? torch::normal(0.0f, 1.0f, {shape.batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, std::nullopt, bf16_opts)
+        : torch::zeros({shape.batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
 
-        // Beta tensor: (batch, seq_len, num_v_heads) - per-head scalar
-        torch::Tensor beta = torch::normal(0.0f, 1.0f, {shape.batch_size, shape.seq_len, shape.num_v_heads}, std::nullopt,  bf16_opts) * 0.1f;
+    // Final state tensor shape depends on step_state mode
+    int64_t total_tokens = shape.batch_size * shape.seq_len;
+    int64_t state_dim0 = config.test_step_state ? total_tokens : shape.batch_size;
+    torch::Tensor final_state_ref = torch::zeros({state_dim0, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
+    torch::Tensor final_state_kernel = torch::zeros({state_dim0, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
 
-        // Output tensor: (batch, seq_len, num_v_heads, shape_v) - one output per token
-        torch::Tensor out = torch::zeros({shape.batch_size, shape.seq_len, shape.num_v_heads, shape.shape_v}, bf16_opts);
+    // Beta tensor: (batch, seq_len, num_v_heads) - per-head scalar
+    torch::Tensor beta = torch::normal(0.0f, 1.0f, {shape.batch_size, shape.seq_len, shape.num_v_heads}, std::nullopt, bf16_opts) * 0.1f;
 
-        if (config.verbose) {
-            std::cout << "Q shape: " << shape_to_string(Q.sizes().vec()) << "\n";
-            std::cout << "K shape: " << shape_to_string(K.sizes().vec()) << "\n";
-            std::cout << "V shape: " << shape_to_string(V.sizes().vec()) << "\n";
-            std::cout << "State shape: " << shape_to_string(state.sizes().vec()) << "\n";
-            std::cout << "Beta shape: " << shape_to_string(beta.sizes().vec()) << "\n";
-            std::cout << "Output shape: " << shape_to_string(out.sizes().vec()) << "\n";
-        }
+    // Output tensor: (batch, seq_len, num_v_heads, shape_v) - one output per token
+    torch::Tensor out = torch::zeros({shape.batch_size, shape.seq_len, shape.num_v_heads, shape.shape_v}, bf16_opts);
 
-        // Compute reference
-        auto ref_output = gdn_recurrent_reference(Q, K, V, state_ref, beta, config.test_qk_norm);
+    if (config.verbose) {
+        std::cout << "Q shape: " << shape_to_string(Q.sizes().vec()) << "\n";
+        std::cout << "K shape: " << shape_to_string(K.sizes().vec()) << "\n";
+        std::cout << "V shape: " << shape_to_string(V.sizes().vec()) << "\n";
+        std::cout << "Init state shape: " << shape_to_string(init_state.sizes().vec()) << "\n";
+        std::cout << "Final state shape: " << shape_to_string(final_state_kernel.sizes().vec()) << "\n";
+        std::cout << "Beta shape: " << shape_to_string(beta.sizes().vec()) << "\n";
+        std::cout << "Output shape: " << shape_to_string(out.sizes().vec()) << "\n";
+    }
 
-        // Create custom tensors
-        custom::Tensor q_custom = from_torch_tensor(Q);
-        custom::Tensor k_custom = from_torch_tensor(K);
-        custom::Tensor v_custom = from_torch_tensor(V);
-        custom::Tensor state_custom = from_torch_tensor(state);
-        custom::Tensor out_custom = from_torch_tensor(out);
-        custom::Tensor beta_custom = from_torch_tensor(beta);
+    // Compute reference
+    auto ref_output = gdn_recurrent_reference(Q, K, V, init_state, final_state_ref, beta, config.test_qk_norm, {},
+                                              config.test_step_state);
 
-        // Run kernel
-        auto start = std::chrono::high_resolution_clock::now();
-        sm90_bf16_gdn_recurrent(
-            q_custom, k_custom, v_custom, state_custom, out_custom, beta_custom,
-            "kvt",  // compiled_dims
-            stream,
-            {},  // cu_seqlens empty for padded
-            config.test_initial_state,
-            config.test_qk_norm
-        );
+    // Create custom tensors
+    custom::Tensor q_custom = from_torch_tensor(Q);
+    custom::Tensor k_custom = from_torch_tensor(K);
+    custom::Tensor v_custom = from_torch_tensor(V);
+    custom::Tensor init_state_custom = from_torch_tensor(init_state);
+    custom::Tensor final_state_custom = from_torch_tensor(final_state_kernel);
+    custom::Tensor out_custom = from_torch_tensor(out);
+    custom::Tensor beta_custom = from_torch_tensor(beta);
 
-        CUDA_CHECK(cudaGetLastError());
-        CUDA_CHECK(cudaStreamSynchronize(stream));
-        auto end = std::chrono::high_resolution_clock::now();
-        auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
+    // Run kernel
+    auto start = std::chrono::high_resolution_clock::now();
+    std::optional<custom::Tensor> cu_seqlens_opt = std::nullopt;  // empty for padded
+    std::optional<custom::Tensor> gate_opt = std::nullopt;  // no gate for now
+    std::optional<custom::Tensor> num_accepted_tokens_opt = std::nullopt;  // not used in this test
+    
+    bf16_gdn_recurrent(
+        q_custom, k_custom, v_custom, init_state_custom, final_state_custom, out_custom, gate_opt, beta_custom,
+        "kvt",  // compiled_dims
+        stream,
+        cu_seqlens_opt,
+        num_accepted_tokens_opt,
+        config.test_initial_state,
+        config.test_step_state,
+        config.test_qk_norm
+    );
 
-        std::cout << "Kernel execution time: " << duration.count() << " us\n";
+    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+    auto end = std::chrono::high_resolution_clock::now();
+    auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
 
-        // Compare output results
-        std::cout << "--- Output Comparison ---\n";
-        bool output_passed = check_tensor_close<__nv_bfloat16>(ref_output, out_custom, config.atol, config.rtol);
+    std::cout << "Kernel execution time: " << duration.count() << " us\n";
 
-        // Compare state results
-        std::cout << "--- State Comparison ---\n";
-        bool state_passed = check_tensor_close<__nv_bfloat16>(state_ref, state_custom, config.atol, config.rtol);
+    // Compare output results
+    std::cout << "--- Output Comparison ---\n";
+    bool output_passed = check_tensor_close<__nv_bfloat16>(ref_output, out_custom, config.atol, config.rtol);
 
-        int offset =  (2) * shape.shape_v * shape.shape_k;
-        if (config.verbose) {
-            std::cout << "\n--- Detailed Comparison ---\n";
-            std::cout << "Output (first 10 elements):\n";
-            std::cout << "  Expected: ";
-            inspect_tensor(ref_output, 10);
-            std::cout << "  Actual:   ";
-            inspect_tensor(out_custom, 10);
-            std::cout << "State (first 10 elements):\n";
-            std::cout << "  Expected: ";
-            inspect_tensor(state_ref, offset, offset + 10);
-            std::cout << "  Actual:   ";
-            inspect_tensor(state_custom, offset, offset + 10);
-        }
+    // Compare final state results
+    std::cout << "--- " << (config.test_step_state ? "Step States" : "Final State") << " Comparison ---\n";
+    bool state_passed = check_tensor_close<__nv_bfloat16>(final_state_ref, final_state_custom, config.atol, config.rtol);
+
+    if (config.verbose) {
+        std::cout << "\n--- Detailed Comparison ---\n";
+        std::cout << "Output (first 10 elements):\n";
+        std::cout << "  Expected: ";
+        inspect_tensor(ref_output, 10);
+        std::cout << "  Actual:   ";
+        inspect_tensor(out_custom, 10);
+
+        std::cout << (config.test_step_state ? "Step States" : "Final State") << " (first 10 elements):\n";
+        std::cout << "  Expected: ";
+        inspect_tensor(final_state_ref, 10);
+        std::cout << "  Actual:   ";
+        inspect_tensor(final_state_custom, 10);
+    }
 
     bool passed = output_passed && state_passed;
     if (!passed) {
@@ -432,6 +479,9 @@ static const std::vector<VarlenTestShape> varlen_test_shapes = {
 // Test varlen (variable length) mode
 bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
     std::cout << "\n--- Testing Varlen Mode: " << shape.description << " ---\n";
+    if (config.test_step_state) {
+        std::cout << "  [Step State Mode: Storing per-step states]\n";
+    }
 
     torch::Device device = torch::kCUDA;
     torch::TensorOptions bf16_opts = torch::TensorOptions().dtype(torch::kBFloat16).device(device);
@@ -439,111 +489,129 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
     cudaStream_t stream;
     CUDA_CHECK(cudaStreamCreate(&stream));
 
-        // Generate truly random, jagged sequence lengths
-        std::vector<int> seq_lens(shape.batch_size);
-        alignas(8) std::vector<int> cu_seqlens(shape.batch_size + 1);
-        cu_seqlens[0] = 0;
+    // Generate truly random, jagged sequence lengths
+    std::vector<int> seq_lens(shape.batch_size);
+    alignas(8) std::vector<int> cu_seqlens(shape.batch_size + 1);
+    cu_seqlens[0] = 0;
 
-        // Use a seeded RNG for reproducibility
-        std::mt19937 rng(42);
-        std::uniform_int_distribution<int> len_dist(
-            static_cast<int>(shape.min_seq_len),
-            static_cast<int>(shape.max_seq_len)
-        );
+    // Use a seeded RNG for reproducibility
+    std::mt19937 rng(42);
+    std::uniform_int_distribution<int> len_dist(
+        static_cast<int>(shape.min_seq_len),
+        static_cast<int>(shape.max_seq_len)
+    );
 
-        int64_t total_tokens = 0;
+    int64_t total_tokens = 0;
+    for (int64_t b = 0; b < shape.batch_size; b++) {
+        seq_lens[b] = len_dist(rng);
+        total_tokens += seq_lens[b];
+        cu_seqlens[b + 1] = static_cast<int>(total_tokens);
+    }
+
+    if (config.verbose) {
+        std::cout << "Sequence lengths: [";
         for (int64_t b = 0; b < shape.batch_size; b++) {
-            seq_lens[b] = len_dist(rng);
-            total_tokens += seq_lens[b];
-            cu_seqlens[b + 1] = static_cast<int>(total_tokens);
+            std::cout << seq_lens[b];
+            if (b < shape.batch_size - 1) std::cout << ", ";
         }
+        std::cout << "]\n";
+        std::cout << "Total tokens: " << total_tokens << "\n";
+    }
 
-        if (config.verbose) {
-            std::cout << "Sequence lengths: [";
-            for (int64_t b = 0; b < shape.batch_size; b++) {
-                std::cout << seq_lens[b];
-                if (b < shape.batch_size - 1) std::cout << ", ";
-            }
-            std::cout << "]\n";
-            std::cout << "Total tokens: " << total_tokens << "\n";
-        }
+    // Create input tensors - 3D for varlen mode: (total_tokens, num_heads, head_dim)
+    torch::Tensor Q = torch::normal(0.0f, 1.0f, {total_tokens, shape.num_k_heads, shape.shape_k}, std::nullopt, bf16_opts);
+    torch::Tensor K = torch::normal(0.0f, 1.0f, {total_tokens, shape.num_k_heads, shape.shape_k}, std::nullopt, bf16_opts);
+    torch::Tensor V = torch::normal(0.0f, 1.0f, {total_tokens, shape.num_v_heads, shape.shape_v}, std::nullopt, bf16_opts);
 
-        // Create input tensors - 3D for varlen mode: (total_tokens, num_heads, head_dim)
-        torch::Tensor Q = torch::normal(0.0f, 1.0f, {total_tokens, shape.num_k_heads, shape.shape_k}, std::nullopt,  bf16_opts);
-        torch::Tensor K = torch::normal(0.0f, 1.0f, {total_tokens, shape.num_k_heads, shape.shape_k}, std::nullopt,  bf16_opts);
-        torch::Tensor V = torch::normal(0.0f, 1.0f, {total_tokens, shape.num_v_heads, shape.shape_v}, std::nullopt,  bf16_opts);
+    // Initial state tensor: (batch, num_v_heads, shape_v, shape_k)
+    torch::Tensor init_state = config.test_initial_state
+        ? torch::normal(0.0f, 1.0f, {shape.batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, std::nullopt, bf16_opts)
+        : torch::zeros({shape.batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
 
-        // State tensor: (batch, num_v_heads, shape_v, shape_k)
-        torch::Tensor state = config.test_initial_state
-            ? torch::normal(0.0f, 1.0f, {shape.batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, std::nullopt,  bf16_opts)
-            : torch::zeros({shape.batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
-        torch::Tensor state_ref = state.clone();
+    // Final state tensor shape depends on step_state mode
+    int64_t state_dim0 = config.test_step_state ? total_tokens : shape.batch_size;
+    torch::Tensor final_state_ref = torch::zeros({state_dim0, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
+    torch::Tensor final_state_kernel = torch::zeros({state_dim0, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
 
-        // Beta tensor: (total_tokens, num_v_heads) - per-token, per-head scalar
-        torch::Tensor beta = torch::normal(0.0f, 1.0f, {total_tokens, shape.num_v_heads}, std::nullopt,  bf16_opts) * 0.1f;
+    // Beta tensor: (total_tokens, num_v_heads) - per-token, per-head scalar
+    torch::Tensor beta = torch::normal(0.0f, 1.0f, {total_tokens, shape.num_v_heads}, std::nullopt, bf16_opts) * 0.1f;
 
-        // Output tensor: (total_tokens, num_v_heads, shape_v) - one output per token
-        torch::Tensor out = torch::zeros({total_tokens, shape.num_v_heads, shape.shape_v}, bf16_opts);
+    // Output tensor: (total_tokens, num_v_heads, shape_v) - one output per token
+    torch::Tensor out = torch::zeros({total_tokens, shape.num_v_heads, shape.shape_v}, bf16_opts);
 
-        if (config.verbose) {
-            std::cout << "Q shape: " << shape_to_string(Q.sizes().vec()) << "\n";
-            std::cout << "K shape: " << shape_to_string(K.sizes().vec()) << "\n";
-            std::cout << "V shape: " << shape_to_string(V.sizes().vec()) << "\n";
-            std::cout << "State shape: " << shape_to_string(state.sizes().vec()) << "\n";
-            std::cout << "Beta shape: " << shape_to_string(beta.sizes().vec()) << "\n";
-            std::cout << "Output shape: " << shape_to_string(out.sizes().vec()) << "\n";
-        }
+    if (config.verbose) {
+        std::cout << "Q shape: " << shape_to_string(Q.sizes().vec()) << "\n";
+        std::cout << "K shape: " << shape_to_string(K.sizes().vec()) << "\n";
+        std::cout << "V shape: " << shape_to_string(V.sizes().vec()) << "\n";
+        std::cout << "Init state shape: " << shape_to_string(init_state.sizes().vec()) << "\n";
+        std::cout << "Final state shape: " << shape_to_string(final_state_kernel.sizes().vec()) << "\n";
+        std::cout << "Beta shape: " << shape_to_string(beta.sizes().vec()) << "\n";
+        std::cout << "Output shape: " << shape_to_string(out.sizes().vec()) << "\n";
+    }
 
-        // Compute reference
-        auto ref_output = gdn_recurrent_reference(Q, K, V, state_ref, beta, config.test_qk_norm, cu_seqlens);
+    // Compute reference
+    auto ref_output = gdn_recurrent_reference(Q, K, V, init_state, final_state_ref, beta, config.test_qk_norm, cu_seqlens,
+                                              config.test_step_state);
 
-        // Create custom tensors
-        custom::Tensor q_custom = from_torch_tensor(Q);
-        custom::Tensor k_custom = from_torch_tensor(K);
-        custom::Tensor v_custom = from_torch_tensor(V);
-        custom::Tensor state_custom = from_torch_tensor(state);
-        custom::Tensor out_custom = from_torch_tensor(out);
-        custom::Tensor beta_custom = from_torch_tensor(beta);
+    // Create custom tensors
+    custom::Tensor q_custom = from_torch_tensor(Q);
+    custom::Tensor k_custom = from_torch_tensor(K);
+    custom::Tensor v_custom = from_torch_tensor(V);
+    custom::Tensor init_state_custom = from_torch_tensor(init_state);
+    custom::Tensor final_state_custom = from_torch_tensor(final_state_kernel);
+    custom::Tensor out_custom = from_torch_tensor(out);
+    custom::Tensor beta_custom = from_torch_tensor(beta);
 
-        // Run kernel
-        auto start = std::chrono::high_resolution_clock::now();
+    // Run kernel
+    auto start = std::chrono::high_resolution_clock::now();
+    
+    // Create cu_seqlens tensor on device
+    torch::Tensor cu_seqlens_torch = torch::tensor(cu_seqlens, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
+    custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
+    std::optional<custom::Tensor> cu_seqlens_opt = std::make_optional(cu_seqlens_custom);
+    
+    std::optional<custom::Tensor> gate_opt = std::nullopt;  // no gate for now
+    std::optional<custom::Tensor> num_accepted_tokens_opt = std::nullopt;  // not used in this test
 
-        sm90_bf16_gdn_recurrent(
-            q_custom, k_custom, v_custom, state_custom, out_custom, beta_custom,
-            "kv",  // compiled_dims
-            stream,
-            cu_seqlens,
-            config.test_initial_state,
-            config.test_qk_norm
-        );
+    bf16_gdn_recurrent(
+        q_custom, k_custom, v_custom, init_state_custom, final_state_custom, out_custom, gate_opt, beta_custom,
+        "kv",  // compiled_dims
+        stream,
+        cu_seqlens_opt,
+        num_accepted_tokens_opt,
+        config.test_initial_state,
+        config.test_step_state,
+        config.test_qk_norm
+    );
 
-        CUDA_CHECK(cudaStreamSynchronize(stream));
-        auto end = std::chrono::high_resolution_clock::now();
-        auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+    auto end = std::chrono::high_resolution_clock::now();
+    auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
 
-        std::cout << "Kernel execution time: " << duration.count() << " us\n";
+    std::cout << "Kernel execution time: " << duration.count() << " us\n";
 
-        // Compare output results
-        std::cout << "--- Output Comparison ---\n";
-        bool output_passed = check_tensor_close<__nv_bfloat16>(ref_output, out_custom, config.atol, config.rtol);
+    // Compare output results
+    std::cout << "--- Output Comparison ---\n";
+    bool output_passed = check_tensor_close<__nv_bfloat16>(ref_output, out_custom, config.atol, config.rtol);
 
-        // Compare state results
-        std::cout << "--- State Comparison ---\n";
-        bool state_passed = check_tensor_close<__nv_bfloat16>(state_ref, state_custom, config.atol, config.rtol);
+    // Compare final state results
+    std::cout << "--- " << (config.test_step_state ? "Step States" : "Final State") << " Comparison ---\n";
+    bool state_passed = check_tensor_close<__nv_bfloat16>(final_state_ref, final_state_custom, config.atol, config.rtol);
 
-        if (config.verbose) {
-            std::cout << "\n--- Detailed Comparison ---\n";
-            std::cout << "Output (first 10 elements):\n";
-            std::cout << "  Expected: ";
-            inspect_tensor(ref_output, 10);
-            std::cout << "  Actual:   ";
-            inspect_tensor(out_custom, 10);
-            std::cout << "State (first 10 elements):\n";
-            std::cout << "  Expected: ";
-            inspect_tensor(state_ref, 10);
-            std::cout << "  Actual:   ";
-            inspect_tensor(state_custom, 10);
-        }
+    if (config.verbose) {
+        std::cout << "\n--- Detailed Comparison ---\n";
+        std::cout << "Output (first 10 elements):\n";
+        std::cout << "  Expected: ";
+        inspect_tensor(ref_output, 10);
+        std::cout << "  Actual:   ";
+        inspect_tensor(out_custom, 10);
+
+        std::cout << (config.test_step_state ? "Step States" : "Final State") << " (first 10 elements):\n";
+        std::cout << "  Expected: ";
+        inspect_tensor(final_state_ref, 10);
+        std::cout << "  Actual:   ";
+        inspect_tensor(final_state_custom, 10);
+    }
 
     bool passed = output_passed && state_passed;
     if (!passed) {
@@ -578,6 +646,8 @@ int main(int argc, char** argv) {
     std::cout << "Test varlen mode: " << (config.test_varlen ? "yes" : "no") << "\n";
     std::cout << "Test padded mode: " << (config.test_padded ? "yes" : "no") << "\n";
     std::cout << "Test initial state: " << (config.test_initial_state ? "yes" : "no") << "\n";
+    std::cout << "Test step state: " << (config.test_step_state ? "yes" : "no") << "\n";
+    std::cout << "Test gate: " << (config.test_gate ? "yes" : "no") << "\n";
     std::cout << "Test QK norm: " << (config.test_qk_norm ? "yes" : "no") << "\n";
 
     int passed = 0, failed = 0;

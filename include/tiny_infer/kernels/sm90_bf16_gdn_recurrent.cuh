@@ -12,13 +12,16 @@
 
 template <uint32_t SHAPE_K, uint32_t SHAPE_V, uint32_t kNumVHeads, uint32_t kNumKHeads, uint32_t BLOCK_V,
           uint32_t kNumBlocks, uint32_t kNumTMAMulticast, uint32_t kNumTMAThreads, uint32_t kNumMathThreads,
-          uint32_t kSeqLen, bool kIsVarLen, bool kIsInitialState, bool kIsQKNorm>
-__global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT cute::TmaDescriptor q_tensor_map,
-                                                      const CUTE_GRID_CONSTANT cute::TmaDescriptor k_tensor_map,
-                                                      const CUTE_GRID_CONSTANT cute::TmaDescriptor v_tensor_map,
-                                                      const CUTE_GRID_CONSTANT cute::TmaDescriptor state_tensor_map,
-                                                      __nv_bfloat16 *out, const __nv_bfloat16 *beta_ptr, int batch_size,
-                                                      int shape_k, int shape_v, int *cu_seqlens) {
+          uint32_t kSeqLen, bool kIsVarLen, bool kIsInitialState, bool kStoreStepState, bool kIsQKNorm, bool kUseGate>
+__global__ void
+fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT cute::TmaDescriptor q_tensor_map,
+                                      const CUTE_GRID_CONSTANT cute::TmaDescriptor k_tensor_map,
+                                      const CUTE_GRID_CONSTANT cute::TmaDescriptor v_tensor_map,
+                                      const CUTE_GRID_CONSTANT cute::TmaDescriptor state_tensor_map,
+                                      const CUTE_GRID_CONSTANT cute::TmaDescriptor final_state_tensor_map,
+                                      __nv_bfloat16 *out, const __nv_bfloat16 *beta_ptr, __nv_bfloat16 *g_ptr,
+                                      int *num_accepted_tokens_ptr, int batch_size, int shape_k, int shape_v,
+                                      int *cu_seqlens) {
   CUTE_STATIC_ASSERT(BLOCK_V >= 64, "BLOCK_V >= 64 In order for TMA-aligned loads");
   CUTE_STATIC_ASSERT(kNumBlocks % kNumTMAMulticast == 0, "kNumBlocks must be divisible by kNumTMAMulticast");
   CUTE_STATIC_ASSERT(kNumVHeads >= kNumKHeads);
@@ -26,6 +29,7 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
   CUTE_STATIC_ASSERT(kIsVarLen ^ (kSeqLen > 0), "Exactly one of kIsVarLen or fixed kSeqLen must be active");
   DEVICE_ASSERT(!kIsVarLen || cu_seqlens != nullptr);
   DEVICE_ASSERT(uintptr_t(beta_ptr) % 8 == 0);
+  DEVICE_ASSERT(!kUseGate || g_ptr != nullptr);
 
   auto lane_predicate = cute::elect_one_sync();
   int warpIdx = threadIdx.x / 32;
@@ -39,6 +43,7 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
     if constexpr (kIsInitialState) {
       cute::prefetch_tma_descriptor(&state_tensor_map);
     }
+    cute::prefetch_tma_descriptor(&final_state_tensor_map);
   }
   __syncwarp();
   // set up shared memory
@@ -100,6 +105,12 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
         bos = batch_index * kSeqLen;
         eos = (batch_index + 1) * kSeqLen;
       }
+
+      size_t global_state_offset = kStoreStepState ? bos : batch_index;
+
+      if (num_accepted_tokens_ptr != nullptr) {
+        T = __ldg(num_accepted_tokens_ptr + batch_index);
+      }
       // inner_idx should be the offset
       if (warpIdx == kNumMathThreads / 32 && lane_predicate) {
 
@@ -123,9 +134,8 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
 
           if (seq_idx == 0) {
             if constexpr (kIsInitialState) {
-              tma_copy<SHAPE_K, BLOCK_V, 0, __nv_bfloat16, 2>(
-                  &state_tensor_map, &barrier, state, 0,
-                  (batch_index * kNumVHeads + v_head_idx) * SHAPE_V + v_block_idx * BLOCK_V, 1);
+              tma_copy<SHAPE_K, BLOCK_V, 0, __nv_bfloat16, 4>(&state_tensor_map, &barrier, state, 0,
+                                                              v_block_idx * BLOCK_V, 1, v_head_idx, batch_index);
               barrier.arrive_and_expect_tx(SMEM_HIDDEN_SIZE + SMEM_Q_SIZE + SMEM_K_SIZE + SMEM_V_SIZE);
             } else {
               barrier.arrive_and_expect_tx(SMEM_Q_SIZE + SMEM_K_SIZE + SMEM_V_SIZE);
@@ -183,12 +193,21 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
         bos = batch_index * kSeqLen;
         eos = (batch_index + 1) * kSeqLen;
       }
+
+      if (num_accepted_tokens_ptr != nullptr) {
+        T = __ldg(num_accepted_tokens_ptr + batch_index);
+      }
+      size_t global_state_offset = kStoreStepState ? bos : batch_index;
       float state_regs[SHAPE_K / 32 * numRowsPerWarp];
       float key_regs[SHAPE_K / 32];
       cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
       // wait for the previous tma store to finish before we can start writing into the new state shared memory
       for (int seq_idx = 0; seq_idx < T; seq_idx++, advance_pipeline()) {
         __nv_bfloat16 beta = __ldg(beta_ptr + (bos + seq_idx) * kNumVHeads + v_head_idx);
+        __nv_bfloat16 g;
+        if constexpr (kUseGate) {
+          g = __ldg(g_ptr + (bos + seq_idx) * kNumVHeads + v_head_idx);
+        }
         tma_barrier[0].wait(phase);
         // initial state load from gmem -> smem -> rmem
         if (seq_idx == 0) {
@@ -261,6 +280,9 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
           for (int col = lane_idx * kNumVec; col < SHAPE_K; col += threadLoadSize) {
 #pragma unroll
             for (int j = 0; j < kNumVec; j++) {
+              if constexpr (kUseGate) {
+                shifted_state[j] *= __bfloat162float(g);
+              }
               shifted_state[j] -= __bfloat162float(beta) * row_val * shifted_key[j] * inv_k2_norm;
             }
             shifted_state += kNumVec;
@@ -313,7 +335,38 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
         if (seq_idx < T - 1) {
           math_barrier_arrive();
         }
-        cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
+        if constexpr (kStoreStepState) {
+          if (warpIdx == 0 && lane_predicate) {
+            cute::tma_store_wait<0>();
+          }
+          cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
+#pragma unroll
+          for (int row_offset = 0; row_offset < numRowsPerWarp; row_offset++) {
+            int row = warpIdx + row_offset * kNumMathWarps;
+            float *shifted_state = state_regs + SHAPE_K / 32 * row_offset;
+#pragma unroll
+            for (int col = lane_idx * kNumVec; col < SHAPE_K; col += threadLoadSize) {
+              uint32_t offset = row * SHAPE_K + col;
+              __nv_bfloat16 state_bf16[kNumVec];
+#pragma unroll
+              for (int j = 0; j < kNumVec; j++) {
+                state_bf16[j] = __float2bfloat16(shifted_state[j]);
+              }
+              st_shared(reinterpret_cast<const vec_load_ptr *>(state + offset),
+                        *reinterpret_cast<vec_load_ptr *>(&state_bf16[0]));
+            }
+          }
+          cute::tma_store_fence();
+          cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
+          if (warpIdx == 0 && lane_predicate) {
+            cute::SM90_TMA_STORE_4D::copy(&final_state_tensor_map, state, 0, v_block_idx * BLOCK_V, v_head_idx,
+                                          bos + seq_idx);
+            cute::tma_store_arrive();
+          }
+        }
+      }
+
+      if constexpr (!kStoreStepState) {
 #pragma unroll
         for (int row_offset = 0; row_offset < numRowsPerWarp; row_offset++) {
           int row = warpIdx + row_offset * kNumMathWarps;
@@ -330,16 +383,21 @@ __global__ void fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT c
                       *reinterpret_cast<vec_load_ptr *>(&state_bf16[0]));
           }
         }
+        cute::tma_store_fence();
+        cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
+        if (warpIdx == 0 && lane_predicate) {
+          cute::SM90_TMA_STORE_4D::copy(&final_state_tensor_map, state, 0, v_block_idx * BLOCK_V, v_head_idx,
+                                        batch_index);
+          cute::tma_store_arrive();
+        }
+        // Signal TMA warp AFTER TMA store is issued to prevent race condition
+        // where TMA warp's tma_store_wait<0>() executes before store is issued
+        cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
       }
-      cute::tma_store_fence();
-      cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
+
       if (warpIdx == 0 && lane_predicate) {
-        cute::SM90_TMA_STORE_2D::copy(&state_tensor_map, state, 0,
-                                      (batch_index * kNumVHeads + v_head_idx) * SHAPE_V + v_block_idx * BLOCK_V);
-        cute::tma_store_arrive();
+        cute::tma_store_wait<0>();
       }
-      // Signal TMA warp AFTER TMA store is issued to prevent race condition
-      // where TMA warp's tma_store_wait<0>() executes before store is issued
       cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
       math_barrier_arrive();
     }

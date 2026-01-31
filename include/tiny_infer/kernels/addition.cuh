@@ -2,12 +2,12 @@
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
-#include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/utils/error.hpp>
+#include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/utils/utils.h>
 
 // Float32 kernel
-__global__ inline void add_kernel(float *A, float *B, float *C, int N) {
+__global__ void add_kernel(float *A, float *B, float *C, int N) {
   if (N % 4 == 0) {
     int idx = (blockIdx.x * blockDim.x + threadIdx.x) * 4;
     if (idx + 4 <= N) {
@@ -32,8 +32,7 @@ __global__ inline void add_kernel(float *A, float *B, float *C, int N) {
 }
 
 // 16-bit template kernel (bfloat16/half)
-template <typename T> 
-__global__ inline void add_kernel_16(T *A, T *B, T *C, int N) {
+template <typename T> __global__ void add_kernel_16(T *A, T *B, T *C, int N) {
   if (N % 8 == 0) {
     int idx = (blockIdx.x * blockDim.x + threadIdx.x) * 8;
     if (idx + 8 <= N) {
@@ -74,7 +73,7 @@ inline void add_kernel_f32(float *A, float *B, float *C, int N, dim3 grid, dim3 
   add_kernel<<<grid, block, 0, stream>>>(A, B, C, N);
 }
 
-template <typename T> 
+template <typename T>
 inline void add_kernel_16bit(T *A, T *B, T *C, int N, dim3 grid, dim3 block, cudaStream_t stream) {
   add_kernel_16<T><<<grid, block, 0, stream>>>(A, B, C, N);
 }
@@ -105,7 +104,8 @@ inline void add(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C, cudaStr
     } else if (A.nelem() % 2 == 0) {
       grid = dim3(((A.nelem() / 2) + 1024 - 1) / 1024);
     }
-    add_kernel_16bit<__half>(A.get_data<__half>(), B.get_data<__half>(), C.get_data<__half>(), A.nelem(), grid, block, stream);
+    add_kernel_16bit<__half>(A.get_data<__half>(), B.get_data<__half>(), C.get_data<__half>(), A.nelem(), grid, block,
+                             stream);
     CUDA_SYNC_DEBUG();
   } else if (A.dtype == TensorDType::BF16) {
     if (A.nelem() % 8 == 0) {
@@ -116,7 +116,7 @@ inline void add(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C, cudaStr
       grid = dim3(((A.nelem() / 2) + 1024 - 1) / 1024);
     }
     add_kernel_16bit<__nv_bfloat16>(A.get_data<__nv_bfloat16>(), B.get_data<__nv_bfloat16>(),
-                                     C.get_data<__nv_bfloat16>(), A.nelem(), grid, block, stream);
+                                    C.get_data<__nv_bfloat16>(), A.nelem(), grid, block, stream);
     CUDA_SYNC_DEBUG();
   } else {
     HOST_ERROR("addition.cu: Unsupported data type");

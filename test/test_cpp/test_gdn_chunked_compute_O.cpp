@@ -356,11 +356,12 @@ bool test_padded_mode(const ComputeOTestShape& shape, const TestConfig& config) 
         std::cout << "Beginning kernel launch...\n";
         auto start = std::chrono::high_resolution_clock::now();
 
+        std::optional<custom::Tensor> cu_seqlens_opt = std::nullopt;  // empty for padded
         bf16_gdn_chunked_compute_O(
             q_custom, s_custom, k_custom, u_custom, o_custom,
             "t",  // compiled_dims
             stream,
-            {},  // cu_seqlens empty for padded
+            cu_seqlens_opt,
             static_cast<uint32_t>(shape.chunk_size)
         );
 
@@ -528,11 +529,15 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         std::cout << "Beginning kernel launch...\n";
         auto start = std::chrono::high_resolution_clock::now();
 
+        // Create cu_seqlens tensor on device
+        torch::Tensor cu_seqlens_torch = torch::tensor(cu_seqlens, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
+        custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
+        std::optional<custom::Tensor> cu_seqlens_opt = std::make_optional(cu_seqlens_custom);
         bf16_gdn_chunked_compute_O(
             q_custom, s_custom, k_custom, u_custom, o_custom,
             "t",  // compiled_dims for varlen
             stream,
-            cu_seqlens,
+            cu_seqlens_opt,
             static_cast<uint32_t>(shape.chunk_size)
         );
 
@@ -649,11 +654,15 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
         std::cout << "Beginning kernel launch...\n";
         auto start = std::chrono::high_resolution_clock::now();
 
+        // Create cu_seqlens tensor on device
+        torch::Tensor cu_seqlens_torch = torch::tensor(cu_seqlens, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
+        custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
+        std::optional<custom::Tensor> cu_seqlens_opt = std::make_optional(cu_seqlens_custom);
         bf16_gdn_chunked_compute_O(
             q_custom, s_custom, k_custom, u_custom, o_custom,
             "t",  // compiled_dims for varlen
             stream,
-            cu_seqlens,
+            cu_seqlens_opt,
             static_cast<uint32_t>(shape.chunk_size)
         );
 

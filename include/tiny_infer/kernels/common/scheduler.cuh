@@ -3,6 +3,7 @@ Based off of DeepGEMM Scheduler
 */
 #include "cute/config.hpp"
 #include "cutlass/detail/helper_macros.hpp"
+#include <tiny_infer/kernels/common/common.hpp>
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
 #include <tiny_infer/utils/types.h>
 
@@ -242,9 +243,6 @@ struct RecurrentGDNScheduler {
     this->actual_num_blocks = num_v_blocks * kNumVHeads * batch_size;
     // Pad total work items to multiple of kNumTMAMulticast to ensure whole clusters stay alive
     this->num_blocks = ti_align(actual_num_blocks, kNumTMAMulticast);
-    if (cute::thread0()) {
-      printf("actual_num_blocks: %d, num_blocks: %d\n", actual_num_blocks, num_blocks);
-    }
   }
 
   __device__ __forceinline__ bool get_next_block(int &v_block_idx, int &v_head_idx, int &k_head_idx, int &batch_index) {

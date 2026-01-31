@@ -95,25 +95,33 @@ inline void sm90_bf16_compute_u_w(
     custom::Tensor& beta, // NOTE: (batch_size, num_v_heads), or (len(cu_seqlens) -1, num_v_heads) - we don't use a seqlen tensor here
     const std::string& compiled_dims,
     cudaStream_t stream,
-    std::vector<int> cu_seqlens,
+    std::optional<custom::Tensor>& cu_seqlens,
     const uint32_t chunk_size = 64
 ) {
-    bool is_var_len = cu_seqlens.size() > 0;
+    bool is_var_len = cu_seqlens.has_value();
     HOST_ASSERT(beta.size(-1) >= 8, "Number of beta heads must be at least 8 for TMA load requirements, gmem_stride must be at least 8 * 2 = 16");
 
     if (is_var_len) {
         // Variable length sequences: tensors are (total_seq_len, num_heads, head_dim)
         HOST_ASSERT(k.ndim == 3 && v.ndim == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
         
-        const uint32_t batch_size = static_cast<uint32_t>(cu_seqlens.size() - 1);
+        custom::Tensor& cu_seqlens_tensor = cu_seqlens.value();
+        HOST_ASSERT(cu_seqlens_tensor.ndim == 1, "cu_seqlens must be a 1D tensor");
+        
+        const uint32_t batch_size = static_cast<uint32_t>(cu_seqlens_tensor.size(0) - 1);
         const uint32_t total_seq_len = static_cast<uint32_t>(k.size(0));
         const uint32_t num_k_heads = static_cast<uint32_t>(k.size(1));
         const uint32_t num_v_heads = static_cast<uint32_t>(v.size(1));
         const uint32_t k_head_dim = static_cast<uint32_t>(k.size(2));
         const uint32_t v_head_dim = static_cast<uint32_t>(v.size(2));
 
+        // Convert cu_seqlens tensor to std::vector for prepare_chunk_indices
+        std::vector<int> cu_seqlens_vec(batch_size + 1);
+        CUDA_CHECK(cudaMemcpy(cu_seqlens_vec.data(), cu_seqlens_tensor.get_data<int>(), 
+                             (batch_size + 1) * sizeof(int), cudaMemcpyDeviceToHost));
+        
         // Prepare chunk indices for varlen scheduling
-        std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens, chunk_size);
+        std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens_vec, chunk_size);
         HOST_ASSERT(chunk_indices.size() > 0, "chunk_indices is empty - no valid chunks to process");
         HOST_ASSERT(chunk_indices.size() % 2 == 0, "chunk_indices must contain pairs of (batch_idx, chunk_idx)");
 
@@ -149,13 +157,12 @@ inline void sm90_bf16_compute_u_w(
 
         // Copy chunk indices to device
         int* d_chunk_indices = nullptr;
-        int* d_cu_seqlens = nullptr;
         CUDA_CHECK(cudaMallocAsync(&d_chunk_indices, chunk_indices.size() * sizeof(int), stream));
-        CUDA_CHECK(cudaMallocAsync(&d_cu_seqlens, cu_seqlens.size() * sizeof(int), stream));
         CUDA_CHECK(cudaMemcpyAsync(d_chunk_indices, chunk_indices.data(),
             chunk_indices.size() * sizeof(int), cudaMemcpyHostToDevice, stream));
-        CUDA_CHECK(cudaMemcpyAsync(d_cu_seqlens, cu_seqlens.data(),
-            cu_seqlens.size() * sizeof(int), cudaMemcpyHostToDevice, stream));
+        
+        // cu_seqlens is already on device as a tensor
+        int* d_cu_seqlens = cu_seqlens_tensor.get_data<int>();
 
         // Build Args struct
         SM90_BF16_GDN_Compute_U_W_Runtime::Args args;
@@ -194,7 +201,6 @@ inline void sm90_bf16_compute_u_w(
 
         // Free device memory after kernel completes
         CUDA_CHECK(cudaFreeAsync(d_chunk_indices, stream));
-        CUDA_CHECK(cudaFreeAsync(d_cu_seqlens, stream));
     }
     else {
         // Fixed length sequences: tensors are (batch_size, seq_len, num_heads, head_dim)

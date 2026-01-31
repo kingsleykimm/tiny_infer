@@ -27,3 +27,10 @@ enum ScaleFactor {
     Scale1D_128,
     Scale2D_128
 };
+
+enum InferenceMode {
+    Prefill = 0,
+    Decode,
+    SpecVerify,
+    SpecDeocde
+};

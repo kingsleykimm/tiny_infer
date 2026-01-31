@@ -37,15 +37,20 @@ class SM90_BF16_GDN_Recurrent_Runtime : public LaunchRuntime<SM90_BF16_GDN_Recur
             uint32_t seq_len;
             bool is_var_len;
             bool is_initial_state;
+            bool store_step_state;
             bool is_qk_norm;
+            bool use_gate;
 
             // Runtime arguments (passed to kernel)
             CUtensorMap q_tensor_map;
             CUtensorMap k_tensor_map;
             CUtensorMap v_tensor_map;
             CUtensorMap state_tensor_map;
+            CUtensorMap final_state_tensor_map;
             __nv_bfloat16* out;
             __nv_bfloat16* beta;
+            __nv_bfloat16 * gate;
+            int * num_accepted_tokens;
             int batch_size;
             int* cu_seqlens;
 
@@ -63,7 +68,7 @@ static void __instantiate_kernel() {{
         {}, {}, {}, {},
         {}, {},
         {}, {}, {},
-        {}, {}, {}, {}
+        {}, {}, {}, {}, {}, {}
     >);
 }}
             )",
@@ -79,7 +84,9 @@ static void __instantiate_kernel() {{
                 get_compiled_dim(args.compiled_dims, 't', args.seq_len),
                 args.is_var_len ? "true" : "false",
                 args.is_initial_state ? "true" : "false",
-                args.is_qk_norm ? "true" : "false");
+                args.store_step_state ? "true" : "false",
+                args.is_qk_norm ? "true" : "false",
+                args.use_gate ? "true" : "false");
             return code;
         }
 
@@ -92,8 +99,11 @@ static void __instantiate_kernel() {{
                 args.k_tensor_map,
                 args.v_tensor_map,
                 args.state_tensor_map,
+                args.final_state_tensor_map,
                 args.out,
                 args.beta,
+                args.gate,
+                args.num_accepted_tokens,
                 args.batch_size,
                 static_cast<int>(args.shape_k),
                 static_cast<int>(args.shape_v),
@@ -108,28 +118,39 @@ inline void sm90_bf16_gdn_recurrent(
     custom::Tensor& k,
     custom::Tensor& v,
     custom::Tensor& state,     // [batch, num_v_heads, shape_k, shape_v] hidden state
+    custom::Tensor & final_state,
     custom::Tensor& out,       // [batch, num_v_heads, shape_v] output
+    std::optional<custom::Tensor> & gate, // [batch, seq_len, num_v_heads] gating values
     custom::Tensor& beta,
     const std::string& compiled_dims,
     cudaStream_t stream,
-    std::vector<int> cu_seqlens = {},
+    std::optional<custom::Tensor>& cu_seqlens,
+    std::optional<custom::Tensor>& num_accepted_tokens,
     bool is_initial_state = false,
+    bool store_step_state = false,
     bool is_qk_norm = false
 ) {
-    bool is_var_len = cu_seqlens.size() > 0;
+    bool is_var_len = cu_seqlens.has_value();
     if (is_var_len) {
         // Variable length: tensors are (total_seq_len, num_heads, head_dim)
         HOST_ASSERT(q.ndim == 3 && k.ndim == 3 && v.ndim == 3,
             "Variable length expects 3D tensors (total_seq, heads, dim)");
         HOST_ASSERT(state.ndim == 4, "State should be 4D (batch, heads, v_dim, k_dim)");
 
-        const uint32_t batch_size = static_cast<uint32_t>(cu_seqlens.size() - 1);
+        custom::Tensor& cu_seqlens_tensor = cu_seqlens.value();
+        HOST_ASSERT(cu_seqlens_tensor.ndim == 1, "cu_seqlens must be a 1D tensor");
+        
+        const uint32_t batch_size = static_cast<uint32_t>(cu_seqlens_tensor.size(0) - 1);
         const uint32_t total_seq_len = static_cast<uint32_t>(q.size(0));
         const uint32_t num_k_heads = static_cast<uint32_t>(q.size(1));
         const uint32_t num_v_heads = static_cast<uint32_t>(v.size(1));
         const uint32_t shape_k = static_cast<uint32_t>(q.size(2));
         const uint32_t shape_v = static_cast<uint32_t>(v.size(2));
 
+        uint32_t state_size = batch_size;
+        if (store_step_state) {
+            state_size = total_seq_len;
+        }
         // Get kernel configuration
         GDNConfig gdn_config = get_recurrent_config(shape_k, shape_v, num_v_heads, num_k_heads, batch_size);
         // Create TMA descriptors
@@ -142,10 +163,12 @@ inline void sm90_bf16_gdn_recurrent(
         // V: (total_seq_len, num_v_heads, shape_v) - load 1D vectors of block_v
         CUtensorMap v_tensor_map = make_tma_2d_desc(v, shape_v, num_v_heads * total_seq_len,
             v.stride(1), gdn_config.block_v, 1, 0, ti_align(gdn_config.block_v * 2, 64));
-        // State: (batch, num_v_heads, shape_v, shape_k) - load 2D blocks, no swizzle
-        CUtensorMap state_tensor_map = make_tma_2d_desc(state, shape_k, shape_v * num_v_heads * batch_size,
-            state.stride(2), shape_k, gdn_config.block_v, 0, ti_align(shape_k * 2, 64));
-
+        // State: (batch, num_v_heads, shape_v, shape_k) - load 2D blocks, no swizzle or (total_tokens, num-v_heads, shape_v, shape_k)
+        CUtensorMap state_tensor_map = make_tma_4d_desc(state, shape_k, shape_v, num_v_heads, batch_size,
+            state.stride(-2), state.stride(-3), state.stride(-4) ,shape_k, gdn_config.block_v, 1,  1, 0, ti_align(shape_k * 2, 64));
+        // Step State: (batch, num_v_heads, shape_v, shape_k) - load 2D blocks, no swizzle
+        CUtensorMap final_state_tensor_map = make_tma_4d_desc(final_state, shape_k, shape_v, num_v_heads, state_size,
+            final_state.stride(-2), final_state.stride(-3), final_state.stride(-4), shape_k, gdn_config.block_v, 1,  1, 0, ti_align(shape_k * 2, 64));
         // Launch configuration
         LaunchConfig launch_config;
         launch_config.blockDim = dim3(gdn_config.num_math_threads + gdn_config.num_tma_threads, 1, 1);
@@ -154,11 +177,8 @@ inline void sm90_bf16_gdn_recurrent(
         launch_config.smem_size = static_cast<int>(gdn_config.smem_size);
         launch_config.num_multicast = 1;
 
-        // Copy cu_seqlens to device
-        int* d_cu_seqlens = nullptr;
-        CUDA_CHECK(cudaMallocAsync(&d_cu_seqlens, cu_seqlens.size() * sizeof(int), stream));
-        CUDA_CHECK(cudaMemcpyAsync(d_cu_seqlens, cu_seqlens.data(),
-            cu_seqlens.size() * sizeof(int), cudaMemcpyHostToDevice, stream));
+        // cu_seqlens is already on device as a tensor
+        int* d_cu_seqlens = cu_seqlens_tensor.get_data<int>();
 
         // Build Args
         SM90_BF16_GDN_Recurrent_Runtime::Args args;
@@ -175,12 +195,17 @@ inline void sm90_bf16_gdn_recurrent(
         args.is_var_len = true;
         args.is_initial_state = is_initial_state;
         args.is_qk_norm = is_qk_norm;
+        args.store_step_state = store_step_state;
+        args.use_gate = gate.has_value();
         args.q_tensor_map = q_tensor_map;
         args.k_tensor_map = k_tensor_map;
         args.v_tensor_map = v_tensor_map;
         args.state_tensor_map = state_tensor_map;
+        args.final_state_tensor_map = final_state_tensor_map;
         args.out = out.get_data<__nv_bfloat16>();
         args.beta = beta.get_data<__nv_bfloat16>();
+        args.gate = gate.has_value() ? gate->get_data<__nv_bfloat16>() : nullptr;
+        args.num_accepted_tokens = num_accepted_tokens.has_value() ? num_accepted_tokens->get_data<int>() : nullptr;
         args.batch_size = static_cast<int>(batch_size);
         args.cu_seqlens = d_cu_seqlens;
         args.compiled_dims = compiled_dims;
@@ -190,8 +215,6 @@ inline void sm90_bf16_gdn_recurrent(
         const std::string code = LaunchRuntime<SM90_BF16_GDN_Recurrent_Runtime>::generate(args);
         std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_bf16_gdn_recurrent_varlen", code);
         LaunchRuntime<SM90_BF16_GDN_Recurrent_Runtime>::launch(runtime, args);
-
-        CUDA_CHECK(cudaFreeAsync(d_cu_seqlens, stream));
     }
     else {
         // Fixed length: tensors are (batch, seq_len, num_heads, head_dim)
@@ -207,7 +230,10 @@ inline void sm90_bf16_gdn_recurrent(
         const uint32_t shape_v = static_cast<uint32_t>(v.size(3));
 
         const uint32_t total_seq_len = batch_size * seq_len;
-
+        uint32_t state_size = batch_size;
+        if (store_step_state) {
+            state_size = total_seq_len;
+        }
         // Get kernel configuration
 
         GDNConfig gdn_config = get_recurrent_config(shape_k, shape_v, num_v_heads, num_k_heads, batch_size);
@@ -223,26 +249,14 @@ inline void sm90_bf16_gdn_recurrent(
         CUtensorMap v_tensor_map = make_tma_2d_desc(v, shape_v, num_v_heads * total_seq_len,
             v.stride(2), gdn_config.block_v, 1, 0, ti_align(gdn_config.block_v * 2, 64));
         // State: (batch, num_v_heads, shape_v, shape_k) - load 2D blocks, no swizzle
-        CUtensorMap state_tensor_map = make_tma_2d_desc(state, shape_k, shape_v * num_v_heads * batch_size,
-            state.stride(2), shape_k, gdn_config.block_v, 0, ti_align(shape_k * 2, 64));
+        CUtensorMap state_tensor_map = make_tma_4d_desc(state, shape_k, shape_v, num_v_heads, batch_size,
+            state.stride(-2), state.stride(-3), state.stride(-4) ,shape_k, gdn_config.block_v, 1,  1, 0, ti_align(shape_k * 2, 64));
+        // Step State: (batch, num_v_heads, shape_v, shape_k) - load 2D blocks, no swizzle
+        CUtensorMap final_state_tensor_map = make_tma_4d_desc(final_state, shape_k, shape_v, num_v_heads, state_size,
+            final_state.stride(-2), final_state.stride(-3), final_state.stride(-4), shape_k, gdn_config.block_v, 1,  1, 0, ti_align(shape_k * 2, 64));
 
 
         uint32_t total_work = ti_ceil_div(shape_v, gdn_config.block_v) * num_v_heads * batch_size;
-        printf("=== Launch Config Debug ===\n");
-        printf("  Grid: num_blocks=%u, multicast=%u\n", gdn_config.num_blocks, gdn_config.num_tma_multicast);
-        printf("  Block: math_threads=%u, tma_threads=%u, total=%u\n", 
-               gdn_config.num_math_threads, gdn_config.num_tma_threads, 
-               gdn_config.num_math_threads + gdn_config.num_tma_threads);
-        printf("  Smem: %u bytes\n", gdn_config.smem_size);
-        printf("  Work: batch=%u, v_heads=%u, v_blocks=%u, total_work=%u\n",
-               batch_size, num_v_heads, ti_ceil_div(shape_v, gdn_config.block_v), total_work);
-        printf("  Template params: shape_k=%u, shape_v=%u, num_k_heads=%u, num_v_heads=%u, block_v=%u\n",
-               shape_k, shape_v, num_k_heads, num_v_heads, gdn_config.block_v);
-        printf("  Strides (bytes): Q/K=%zu, V=%zu, State=%zu\n", 
-               q.stride(2) * 2, v.stride(2) * 2, state.stride(2) * 2);
-        printf("  Grid %% cluster = %u (must be 0)\n", gdn_config.num_blocks % gdn_config.num_tma_multicast);
-        printf("  Persistent iters per CTA = %u\n", ti_ceil_div(total_work, gdn_config.num_blocks));
-        fflush(stdout);
 
         // Verify grid divisibility by cluster
         HOST_ASSERT(gdn_config.num_blocks % gdn_config.num_tma_multicast == 0,
@@ -271,12 +285,17 @@ inline void sm90_bf16_gdn_recurrent(
         args.is_var_len = false;
         args.is_initial_state = is_initial_state;
         args.is_qk_norm = is_qk_norm;
+        args.store_step_state = store_step_state;
+        args.use_gate = gate.has_value();
         args.q_tensor_map = q_tensor_map;
         args.k_tensor_map = k_tensor_map;
         args.v_tensor_map = v_tensor_map;
         args.state_tensor_map = state_tensor_map;
+        args.final_state_tensor_map = final_state_tensor_map;
         args.out = out.get_data<__nv_bfloat16>();
         args.beta = beta.get_data<__nv_bfloat16>();
+        args.gate = gate.has_value() ? gate->get_data<__nv_bfloat16>() : nullptr;
+        args.num_accepted_tokens = num_accepted_tokens.has_value() ? num_accepted_tokens->get_data<int>() : nullptr;
         args.batch_size = static_cast<int>(batch_size);
         args.cu_seqlens = nullptr;
         args.compiled_dims = compiled_dims;

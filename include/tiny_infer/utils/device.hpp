@@ -46,7 +46,7 @@ struct DeviceProps {
 struct CublasHolder {
     void * cublas_workspace;
     std::shared_ptr<cublasLtHandle_t> handle_ptr;
-
+    const size_t workspace_size = cublaslt_workspace_size;
     CublasHolder() {};
 
     std::shared_ptr<cublasLtHandle_t> get_handle() {

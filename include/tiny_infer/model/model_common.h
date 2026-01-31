@@ -45,9 +45,10 @@ struct GenerationConfig {
     float temperature;
     float top_p;
     int top_k;
+    int num_spec_tokens = 1;
     std::string transformers_version;
     GenerationConfig() {};
-    GenerationConfig(bool do_sample, std::vector<int> eos_token_id, float repetition_penalty, float temperature, float top_p, int top_k, std::string transformers_version) : do_sample(do_sample), eos_token_id(eos_token_id), repetition_penalty(repetition_penalty), temperature(temperature), top_p(top_p), top_k(top_k), transformers_version(transformers_version) {};
+    GenerationConfig(bool do_sample, std::vector<int> eos_token_id, float repetition_penalty, float temperature, float top_p, int top_k, int num_spec_tokens, std::string transformers_version) : do_sample(do_sample), eos_token_id(eos_token_id), repetition_penalty(repetition_penalty), temperature(temperature), top_p(top_p), top_k(top_k), num_spec_tokens(num_spec_tokens), transformers_version(transformers_version) {};
     std::string to_str() {
         std::ostringstream stream;
         stream << "do_sample " << do_sample << " \n";

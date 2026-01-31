@@ -1,6 +1,8 @@
 #pragma once
 
 #include "model_common.h"
+#include "tiny_infer/model/kv_cache.h"
+
 
 
 struct QuantizationConfig {
@@ -9,6 +11,7 @@ struct QuantizationConfig {
     std::string quant_method;
     std::vector<std::string> unconverted_modules;
 };
+
 
 
 struct Qwen3NextModelConfig  {
@@ -72,6 +75,117 @@ struct Qwen3NextModelConfig  {
         stream << "router_aux_loss_coef " << router_aux_loss_coef << " \n";
         return stream.str();
     }
+};
+
+
+class Qwen3NextDynamicCache {
+
+   public:
+     InferenceMode inference_mode; // should be set true for first prefill stage and for any speculative decoding verification
+     Qwen3NextModelConfig config;
+     std::vector<std::shared_ptr<LinearAttentionLayer>> linear_attention_layers;
+     std::vector<std::shared_ptr<KVLayerTensor>> kv_layers;
+     int num_layers;
+     int num_attention_layers;
+     int num_la_layers;
+     int attention_interval;
+     int max_batch_size;
+     int spec_num_tokens;
+     int max_state_len;
+     
+     Qwen3NextDynamicCache(Qwen3NextModelConfig config, int max_batch_size, int spec_num_tokens, int max_state_len, InferenceMode inference_mode) : config(config), max_batch_size(max_batch_size), inference_mode(inference_mode) {
+        num_layers = config.num_hidden_layers;
+        attention_interval = config.full_attention_interval;
+        num_attention_layers = num_layers / attention_interval;
+
+        for (int i = 0; i < num_attention_layers; i++) {
+            auto shared_ptr = std::make_shared<LinearAttentionLayer>(config.linear_key_head_dim, config.linear_value_head_dim, config.linear_conv_kernel_dim, config.linear_num_value_heads, spec_num_tokens, max_state_len);
+            linear_attention_layers.push_back(shared_ptr);
+        }
+        for (int i = 0; i < num_attention_layers; i++) {
+            auto shared_ptr = std::make_shared<KVLayerTensor>(max_batch_size, config.max_position_embeddings, false);
+            kv_layers.push_back(shared_ptr);
+        }
+     }
+     
+     // only used for kv cache layers, for linear attention layers we will update the tensor in place
+     void update_kv_layer(
+        const int kv_layer_idx,
+        custom::Tensor key,
+        custom::Tensor value,
+        int seq_dim,
+        cudaStream_t k_stream,
+        cudaStream_t v_stream
+     ) {
+        if (this->inference_mode == InferenceMode::Prefill) {
+            kv_layers[kv_layer_idx]->prefill_cache(std::move(key), std::move(value), seq_dim, k_stream, v_stream);
+        } else {
+            kv_layers[kv_layer_idx]->update_cache(std::move(key), std::move(value), seq_dim, k_stream, v_stream);
+        }
+     }
+
+     void update_linear_attention_layer(
+        const int la_layer_idx,
+        custom::Tensor conv_state,
+        custom::Tensor recurrent_state,
+        int seq_dim,
+        cudaStream_t conv_stream,
+        cudaStream_t recurrent_stream
+     ) {
+        linear_attention_layers[la_layer_idx]->update(std::move(conv_state), std::move(recurrent_state), this->inference_mode, seq_dim, conv_stream, recurrent_stream);
+     }
+
+};
+
+
+
+
+struct Qwen3NextGatedDeltaNet : Block {
+    std::vector<int> devices;
+    // config information
+    size_t k_head_dim;
+    size_t v_head_dim;
+    size_t num_k_heads;
+    size_t num_v_heads;
+    size_t group_size;
+    int layer_idx;
+    // Weights
+    custom::Weight A_log;
+    custom::Weight conv1d;
+    int conv1d_kernel_width;
+    custom::Weight dt_bias;
+    RMSNorm input_layernorm;
+    Linear qkvz_proj; // this can be split as well, but it looks like Qwen3-Next unifies it
+    Linear ba_proj; // alpha beta proj
+    custom::Weight qk_norm;
+    Linear out_proj;
+    RMSNorm post_attention_norm;
+    MixtureOfExperts moe;
+    explicit Qwen3NextGatedDeltaNet()  = default;
+
+    explicit Qwen3NextGatedDeltaNet(
+        const int layer_idx,
+        size_t k_head_dim,
+        size_t v_head_dim,
+        size_t num_k_heads,
+        size_t num_v_heads,
+        custom::Tensor& A_log,
+        custom::Tensor& conv1d,
+        RMSNorm& input_layernorm,
+        Linear& qkvz_proj, Linear& ba_proj, custom::Tensor& qk_norm, Linear& out_proj, RMSNorm& post_attention_norm, MixtureOfExperts& moe
+    )  : A_log(std::move(A_log)), conv1d(std::move(conv1d)), input_layernorm(std::move(input_layernorm)), qkvz_proj(std::move(qkvz_proj)), ba_proj(std::move(ba_proj)), qk_norm(std::move(qk_norm)), out_proj(std::move(out_proj)), post_attention_norm(std::move(post_attention_norm)), moe(std::move(moe)), k_head_dim(k_head_dim), v_head_dim(v_head_dim), num_k_heads(num_k_heads), num_v_heads(num_v_heads), layer_idx(layer_idx) {
+        this->device = qkvz_proj.device;
+        this->dtype = qkvz_proj.dtype;
+        this->group_size = num_v_heads / num_k_heads;
+        this->dt_bias = custom::Weight(custom::ones({num_v_heads}, this->dtype, this->device));
+        this->conv1d_kernel_width = conv1d.size(-1);
+    }
+
+    custom::Tensor forward(
+        custom::Tensor& input,
+        const Qwen3NextDynamicCache& dynamic_cache,
+        custom::Tensor& cu_seqlens, // has to be a device pointer
+        StreamPool& streams);
 };
 
 class Qwen3NextModel : public Model {

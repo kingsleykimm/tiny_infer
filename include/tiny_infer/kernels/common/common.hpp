@@ -49,6 +49,8 @@ struct VEC_LOAD_PTR {
 
 
 
+
+
 template<uint32_t kSwizzleMode>
 struct CUTE_SWIZZLE {
     static auto get_swizzle() {

@@ -29,13 +29,16 @@ __device__ __forceinline__ auto create_chunk_head_tensor(dtype_t *ptr) {
 template <uint32_t kBatchSize, uint32_t kChunkSize, uint32_t kNumKHeads, uint32_t kNumVHeads, uint32_t SHAPE_K,
           uint32_t BLOCK_K, uint32_t SHAPE_V, uint32_t BLOCK_V, uint32_t kSwizzleKMode, uint32_t kSwizzleUMode,
           uint32_t kSwizzleWMode, uint32_t kSwizzleSMode, uint32_t kNumMathThreads, uint32_t kNumTMAThreads,
-          uint32_t kNumBlocks, uint32_t kNumTMAMulticast, bool kIsInitialState, bool kIsVarLen, uint32_t kSeqLen>
+          uint32_t kNumBlocks, uint32_t kNumTMAMulticast, bool kIsInitialState, bool kIsVarLen, uint32_t kSeqLen,
+          bool kOutputFinalState, bool kUseGate>
 __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
     sm90_bf16_chunked_seq_state_update(CUTE_GRID_CONSTANT const cute::TmaDescriptor state_tensor_map,
                                        CUTE_GRID_CONSTANT const cute::TmaDescriptor k_tensor_map,
                                        CUTE_GRID_CONSTANT const cute::TmaDescriptor w_tensor_map,
-                                       CUTE_GRID_CONSTANT const cute::TmaDescriptor u_tensor_map, __nv_bfloat16 *U_ptr,
-                                       int batch_size, int shape_T, int *cu_seqlens, int *cu_chunks) {
+                                       CUTE_GRID_CONSTANT const cute::TmaDescriptor u_tensor_map,
+                                       CUTE_GRID_CONSTANT const cute::TmaDescriptor final_state_tensor_map,
+                                       __nv_bfloat16 *U_ptr, float *gate_ptr, int batch_size, int shape_T,
+                                       int *cu_seqlens, int *cu_chunks) {
   CUTE_STATIC_ASSERT(SHAPE_V <= 256 && SHAPE_K <= 256, "Head dim too large");
   CUTE_STATIC_ASSERT(SHAPE_K == SHAPE_V, "Different K dim and V dim not supported yet");
   CUTE_STATIC_ASSERT(BLOCK_K % 16 == 0, "Needs to be divisible by WGMMA::K atom size");
@@ -84,6 +87,7 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
     cute::prefetch_tma_descriptor(&k_tensor_map);
     cute::prefetch_tma_descriptor(&u_tensor_map);
     cute::prefetch_tma_descriptor(&w_tensor_map);
+    cute::prefetch_tma_descriptor(&final_state_tensor_map);
   }
   __syncwarp();
 
@@ -233,8 +237,23 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
 
       float state_accum[STATE_MMA::kNumAccum];
       float ws_accum[WSMMA::kNumAccum];
+      float gate[kChunkSize];
+
       for (int chunk_idx = 0; chunk_idx < num_chunks; chunk_idx++) {
         global_row_offset = seq_start + chunk_idx * kChunkSize;
+        int last_idx = min(global_row_offset + kChunkSize, seq_end) - 1;
+        if constexpr (kUseGate) {
+          if (threadIdx.x < kChunkSize)
+
+            if (global_row_offset + threadIdx.x < seq_end) {
+              // gate is stored head first
+              gate[threadIdx.x] = __ldg(gate_ptr + (global_row_offset + threadIdx.x) * kNumVHeads + v_head_idx);
+            } else {
+              gate[threadIdx.x] = 0.0f;
+            }
+        }
+        float gate_last = __ldg(gate_ptr + last_idx * kNumVHeads + v_head_idx);
+        cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
         tma_barrier_ws[0].wait(phase);
 
         // we only do the smem -> rmem copy at the very beginning - after this the registers will hold the copies to
@@ -314,9 +333,14 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
         }
         int dist_to_end = seq_end - global_row_offset;
         bool full_chunk = dist_to_end >= kChunkSize; // end of chunk
+                                                     // if (full_chunk || !kIsVarLen) {
+                                                     //   if (cute::thread0()) {
+        //     printf("storing U for chunk %d, full_chunk: %d, kIsVarLen: %d\n", chunk_idx, full_chunk, kIsVarLen);
+        // }
         store_accum_to_swizzled_smem<BLOCK_V, kChunkSize, kSwizzleUMode, WGMMA_M_PER_WARP>(ws_accum, sU, warpIdx,
                                                                                            lane_idx);
         cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
+        // }
 
         if constexpr (kIsVarLen) {
           if (!full_chunk) {
@@ -327,6 +351,9 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
               bool pred = global_row_offset + row_idx < seq_end;
               __nv_bfloat16 *U_offset = U_ptr + (global_row_offset + row_idx) * kNumVHeads * SHAPE_V +
                                         v_head_idx * SHAPE_V + v_block_idx * BLOCK_V + col_idx;
+              if (!pred) {
+                ws_accum[val_idx] = 0.f;
+              }
               cutlass::arch::global_store<__nv_bfloat16, sizeof(__nv_bfloat16)>(__float2bfloat16_rn(ws_accum[val_idx]),
                                                                                 U_offset, pred);
             }
@@ -348,8 +375,51 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
           }
         }
 
+        if constexpr (kUseGate) {
+// now that V is fully updated, we multiply the V with the gate values
+#pragma unroll
+          for (int val_idx = 0; val_idx < WSMMA::kNumAccum; val_idx++) {
+            auto [row_idx, col_idx] = get_accum_row_col(threadIdx.x, val_idx);
+            bool pred = global_row_offset + row_idx < seq_end;
+            if (pred) {
+              ws_accum[val_idx] *= __expf(gate_last - gate[row_idx]); // gating decay
+            }
+          }
+
+#pragma unroll
+          for (int i = 0; i < STATE_MMA::kNumAccum; i++) {
+            state_accum[i] *= __expf(gate_last); // gating decay
+          }
+        }
+
         tma_barrier_k[0].wait(phase);
 
+        // now that K is loaded, on ragged tiles we need to zero out the K as well, but only if we care about outputting
+        // the final state
+        if constexpr (kIsVarLen && kOutputFinalState) {
+          // zero out the K tensor on ragged tiles, and store back
+          // so this ensures that the rows are zeroed out for ragged tiles for the A operand
+          if (!full_chunk) {
+            store_accum_to_swizzled_smem<BLOCK_V, kChunkSize, kSwizzleUMode, WGMMA_M_PER_WARP>(ws_accum, sU, warpIdx,
+                                                                                               lane_idx);
+            // we now need to ensure for K that they are zeroed out
+            constexpr int kNumMathWarps = kNumMathThreads / 32;
+            float sK_accum[SHAPE_K / 2];
+            load_swizzled_smem_to_accum<SHAPE_K, kChunkSize, kSwizzleKMode, WGMMA_M_PER_WARP>(sK, sK_accum, warpIdx,
+                                                                                              lane_idx);
+#pragma unroll
+            for (int val_idx = 0; val_idx < SHAPE_K / 8; val_idx++) {
+              const auto [row_idx, col_idx] = get_accum_row_col(threadIdx.x, val_idx);
+              bool pred = global_row_offset + row_idx < seq_end;
+              if (!pred) {
+                sK_accum[val_idx] = 0.f;
+              }
+            }
+            store_accum_to_swizzled_smem<SHAPE_K, kChunkSize, kSwizzleKMode, WGMMA_M_PER_WARP>(sK_accum, sK, warpIdx,
+                                                                                               lane_idx);
+            cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
+          }
+        }
         auto smem_u_desc = create_wgmma_desc<Major::MN, BLOCK_V, kChunkSize, kSwizzleUMode>(sU);
         auto smem_k_desc = create_wgmma_desc<Major::MN, SHAPE_K, kChunkSize, kSwizzleKMode>(sK);
         const auto smem_u_desc_base = __shfl_sync(uint32_t(-1), smem_u_desc.reg32_[0], 0);
@@ -384,6 +454,7 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
           cute::warpgroup_fence_operand(state_accum[i]);
         }
         cute::warpgroup_wait<0>();
+
         // once this is done, we store the new state_{i+1} tensor back into smem, for the state load and then begin next
         // iteration
         store_accum_to_swizzled_smem<SHAPE_K, BLOCK_V, kSwizzleSMode, WGMMA_M_PER_WARP>(state_accum, sState, warpIdx,
@@ -402,6 +473,15 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
           advance_pipeline();
           math_barrier_arrive();
         } else {
+          if constexpr (kOutputFinalState) {
+            if (warpIdx == 0 && lane_idx < NUM_S_TMA_BLOCKS) {
+              auto smem_offset = sState + lane_idx * TMA_S_BLOCK_N * BLOCK_V;
+              cute::SM90_TMA_STORE_4D::copy(&final_state_tensor_map, smem_offset, lane_idx * TMA_S_BLOCK_N,
+                                            v_block_idx * BLOCK_V, v_head_idx,
+                                            batch_index); // write state to next chunk, since we're calcing S_{i+1}
+              cute::tma_store_arrive();
+            }
+          }
           // at the end of the current (batch_idx, head_idx) iteration, we want to wait for all state stores to finish
           // before we overwrite, just in case a new tma load for the next while loop iteration overwrites our current
           // stores

@@ -142,3 +142,44 @@ void KVCache::set_prefill_stage(bool prefill_stage) {
         layers[i]->prefill_stage = prefill_stage;
     }
 }
+
+LinearAttentionLayer::LinearAttentionLayer(size_t shape_k, size_t shape_v, size_t conv_kernel_dim, size_t num_value_heads, size_t spec_num_tokens, size_t max_state_len) noexcept {
+  this->shape_k = shape_k;
+  this->shape_v = shape_v;
+  this->conv_kernel_dim = conv_kernel_dim;
+  this->num_value_heads = num_value_heads;
+  this->spec_num_tokens = spec_num_tokens;
+  this->max_state_len = max_state_len;
+
+  HOST_ASSERT(max_state_len >= spec_num_tokens, "LinearAttentionLayer.cpp: Max state length is less than spec num tokens");
+}
+
+std::pair<custom::Tensor *, custom::Tensor *> LinearAttentionLayer::initialize_cache(custom::Tensor conv_state, custom::Tensor recurrent_state, cudaStream_t conv_stream, cudaStream_t recurrent_stream) {
+  // initialize the conv state and recurrent state tensors
+  HOST_ASSERT(conv_state.size(-1) >= conv_kernel_dim, "LinearAttentionLayer.cpp: Conv state dimension is less than conv kernel dimension");
+  HOST_ASSERT(recurrent_state.size(-1) == shape_v, "LinearAttentionLayer.cpp: Recurrent state dimension is not equal to shape_v");
+  HOST_ASSERT(recurrent_state.size(1) == num_value_heads, "LinearAttentionLayer.cpp: Recurrent state dimension is not equal to num_value_heads");
+  this->conv_state = std::make_optional<custom::Tensor>(std::move(conv_state));
+  this->recurrent_state = std::make_optional<custom::Tensor>(std::move(recurrent_state));
+  return std::make_pair(&this->conv_state.value(), &this->recurrent_state.value()); // return pointers to ensure permanence
+}
+
+void LinearAttentionLayer::update(custom::Tensor conv_state, custom::Tensor recurrent_state, InferenceMode inference_mode, int seq_dim, cudaStream_t conv_stream, cudaStream_t recurrent_stream) {
+  // @TODO:  multiple issues here when doing spec verify, since the conv state and recurrent state are not per seq dim tensors, they are just standalone tensors
+  // for spec verify only the final state is calculated in the recurrent kernel - this is an issue since we need to go back and truncate the conv state and recurrent state to the last accepted token
+    // this means we edit thre recurrent kernel to calculate per token states and copy back
+  // look into conv kernel on if they calculate per token states, for update case
+  // and if not all the tokens are accepted in  we should make a method for qwen3nextdynamic cache that comes back and truncates the cache
+  if (inference_mode == InferenceMode::Prefill) {
+    this->conv_state = std::make_optional<custom::Tensor>(std::move(conv_state));
+    this->recurrent_state = std::make_optional<custom::Tensor>(std::move(recurrent_state));
+  }
+  // during the spec verify stage, we are going to get num_draft_tokens more, but we don't need to append, since on the next decode stage we are going to modify the state in place by moving in the new token embeddings
+  else if (inference_mode == InferenceMode::SpecVerify) {
+    this->conv_state = custom::concat({&this->conv_state.value(), &conv_state}, seq_dim, conv_stream);
+    this->recurrent_state = custom::concat({&this->recurrent_state.value(), &recurrent_state}, seq_dim, recurrent_stream);
+  }
+  else {
+    HOST_ASSERT(false, "LinearAttentionLayer.cpp: Invalid inference mode");
+  }
+}

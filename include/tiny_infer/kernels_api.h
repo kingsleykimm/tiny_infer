@@ -83,27 +83,11 @@ void cutlass_attention_bf16_fp32(custom::Tensor &Query, custom::Tensor &Key, cus
 void permute(custom::Tensor &inp, custom::Tensor &out, int dim1, int dim2, cudaStream_t stream);
 
 // ============================================================================
-// Conv1d operations (from conv1d.cuh)
-// Based on Tri Dao's causal-conv1d implementation
+
 // ============================================================================
-void conv1d_channellast_fwd(custom::Tensor &input, custom::Tensor &weight,
-                            std::optional<custom::Tensor> &bias, custom::Tensor &output,
-                            std::optional<custom::Tensor> &initial_states,
-                            std::optional<custom::Tensor> &final_states,
-                            std::optional<custom::Tensor> &seq_idx,
-                            int width, bool silu_activation, cudaStream_t stream);
-
-void conv1d_update(custom::Tensor &input, custom::Tensor &conv_state,
-                   custom::Tensor &weight, std::optional<custom::Tensor> &bias,
-                   custom::Tensor &output, std::optional<custom::Tensor> &conv_state_indices,
-                   std::optional<custom::Tensor> &cache_seqlens,
-                   int width, bool silu_activation, cudaStream_t stream);
-
-void conv1d_varlen_fwd(custom::Tensor &input, custom::Tensor &weight,
-                       std::optional<custom::Tensor> &bias, custom::Tensor &output,
-                       custom::Tensor &cu_seqlens,
-                       std::optional<custom::Tensor> &initial_states,
-                       std::optional<custom::Tensor> &final_states,
-                       int width, bool silu_activation, cudaStream_t stream);
-
+// GDN Gating operations
+// ============================================================================
+template <typename input_t, typename output_t>
+void gdn_gating(custom::Tensor &A_log, custom::Tensor &a, custom::Tensor &b, custom::Tensor &beta, custom::Tensor &g,
+                int num_v_heads, int batch_size, int seqlen, cudaStream_t stream, float threshold = 20.0);
 } // namespace kernel_api
