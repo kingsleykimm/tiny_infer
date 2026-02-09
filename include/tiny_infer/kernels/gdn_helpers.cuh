@@ -1,6 +1,4 @@
 #pragma once
-#include "tiny_infer/jit/utils/common.hpp"
-#include <cstdint>
 #include <cub/cub.cuh>
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -17,7 +15,7 @@ template <typename from_t> __forceinline__ __host__ __device__ float to_float(fr
   } else if constexpr (std::is_same_v<from_t, float>) {
     return val;
   } else {
-    static_assert(false, "Unsupported type");
+    static_assert(sizeof(from_t) == 0, "Unsupported type");
   }
 }
 
@@ -31,12 +29,13 @@ template <typename to_t> __forceinline__ __host__ __device__ to_t from_float(flo
   }
 }
 
-template <typename input_t, typename output_t> struct GDNGatingParams {
-  input_t *A_log_ptr;
-  input_t *b_ptr;
-  input_t *a_ptr;
-  output_t *beta_ptr;
-  output_t *g_ptr;
+template <typename input_t_, typename output_t_> struct GDNGatingParams {
+  input_t_ *A_log_ptr;
+  input_t_ *dt_bias_ptr;
+  input_t_ *b_ptr;
+  input_t_ *a_ptr;
+  output_t_ *beta_ptr;
+  output_t_ *g_ptr;
 
   float threshold;
   float beta = 1.0;
@@ -48,11 +47,14 @@ template <typename input_t, typename output_t> struct GDNGatingParams {
 
   int num_seq_per_block;
 
+  using input_t = input_t_;
+  using output_t = output_t_;
+
   static constexpr int vec_load_size = 8;
 };
 
 // could jit this kernel for num_v_heads, maybe later
-template <class kParams> __global__ void __launch_bounds__(1024, 1) gdn_gating_kernel(kParams params) {
+template <class kParams> __global__ void __launch_bounds__(256, 1) gdn_gating_kernel(kParams params) {
 
   int seq_block_idx = blockIdx.x;
   int v_head_block_idx = blockIdx.y;
@@ -73,77 +75,59 @@ template <class kParams> __global__ void __launch_bounds__(1024, 1) gdn_gating_k
 
   // Calculate offsets
   // A_log: shape [num_v_heads, block_head_size]
-  auto A_off = params.A_log_ptr + v_head_start * params.block_head_size;
+  input_t *A_log_arr = params.A_log_ptr + v_head_start;
+  input_t *dt_bias_arr = params.dt_bias_ptr + v_head_start;
 
   // a, b, g, beta: shape [seqlen, num_v_heads, block_head_size]
-  int base_offset =
-      actual_seq_idx * params.num_v_heads * params.block_head_size + v_head_start * params.block_head_size;
+  int base_offset = actual_seq_idx * params.num_v_heads + v_head_start;
 
-  auto a_off = params.a_ptr + base_offset;
-  auto b_off = params.b_ptr + base_offset;
+  input_t *a_arr = params.a_ptr + base_offset;
+  input_t *b_arr = params.b_ptr + base_offset;
   auto g_ptr = params.g_ptr + base_offset;
   auto beta_ptr = params.beta_ptr + base_offset;
 
   // we assume here that dt_bias = 1 for all
-  using vec_load_t = typename VEC_LOAD<sizeof(input_t) * kParams::vec_load_size * 8>::ptr_type;
-
-  vec_load_t A_log_vec_load;
-  vec_load_t a_vec_load;
-  vec_load_t b_vec_load;
-
-  A_log_vec_load = __ldg(reinterpret_cast<const vec_load_t *>(A_off));
-  a_vec_load = __ldg(reinterpret_cast<const vec_load_t *>(a_off));
-  b_vec_load = __ldg(reinterpret_cast<const vec_load_t *>(b_off));
-
-  input_t *A_log_arr = reinterpret_cast<input_t *>(&A_log_vec_load);
-  input_t *a_arr = reinterpret_cast<input_t *>(&a_vec_load);
-  input_t *b_arr = reinterpret_cast<input_t *>(&b_vec_load);
-
-  output_t g_vals[kParams::vec_load_size];
-  output_t beta_vals[kParams::vec_load_size];
 
 #pragma unroll
-  for (int i = 0; i < kParams::vec_load_size; i++) {
-    input_t A_log_val = A_log_arr[i];
-    input_t a_val = a_arr[i];
-    input_t b_val = b_arr[i];
+  for (int i = 0; i < 8; i++) {
+    input_t A_log_val = __ldg(A_log_arr + i);
+    input_t a_val = __ldg(a_arr + i);
+    input_t b_val = __ldg(b_arr + i);
 
-    float x = to_float(a_val) + 1.f;
+    float x = to_float(a_val) + to_float(dt_bias_arr[i]);
     float softplus_x =
         (params.beta * x <= params.threshold) ? (1 / params.beta) * __logf(1 + __expf(params.beta * x)) : x;
     float g = -1.f * __expf(to_float(A_log_val)) * softplus_x;
     float beta_full = 1 / (1 + __expf(-to_float(b_val)));
 
-    g_vals[i] = from_float<output_t>(g);
-    beta_vals[i] = from_float<output_t>(beta_full);
+    g_ptr[i] = g;
+    beta_ptr[i] = beta_full;
   }
-
-  // store
-  *reinterpret_cast<vec_load_t *>(g_ptr) = *reinterpret_cast<vec_load_t *>(&g_vals[0]);
-  *reinterpret_cast<vec_load_t *>(beta_ptr) = *reinterpret_cast<vec_load_t *>(&beta_vals[0]);
 }
 
 template <typename input_t, typename output_t = float>
-inline void fused_gdn_gating_kernel_launch(input_t *A_log_ptr, input_t *a_ptr, input_t *b_ptr, output_t *beta_ptr,
-                                           output_t *g_ptr, int num_v_heads, int batch_size, int seqlen,
-                                           cudaStream_t stream, float threshold) {
+inline void fused_gdn_gating_kernel_launch(input_t *A_log_ptr, input_t *dt_bias_ptr, input_t *a_ptr, input_t *b_ptr,
+                                           output_t *beta_ptr, output_t *g_ptr, int num_v_heads, int batch_size,
+                                           int seqlen, cudaStream_t stream, float threshold = 20.f) {
   // Each block handles 32 sequences (one warp) and 8 v_heads
   int num_seq_per_block = 32;
   int total_seqlen = batch_size * seqlen;
-  dim3 blockDim = dim3(32);
+  dim3 blockDim = dim3(32 * 8);
   dim3 gridDim = dim3((total_seqlen + 31) / 32, (num_v_heads + 7) / 8);
-  GDNGatingParams params = {.A_log_ptr = A_log_ptr,
-                            .a_ptr = a_ptr,
-                            .b_ptr = b_ptr,
-                            .beta_ptr = beta_ptr,
-                            .g_ptr = g_ptr,
-                            .threshold = threshold,
-                            .num_v_heads = num_v_heads,
-                            .block_head_size = 8,
-                            .batch_size = 1,
-                            .seqlen = total_seqlen,
-                            .num_seq_per_block = num_seq_per_block,
-                            .beta = 1.0};
+  GDNGatingParams<input_t, output_t> params;
+  params.A_log_ptr = A_log_ptr;
+  params.dt_bias_ptr = dt_bias_ptr;
+  params.a_ptr = a_ptr;
+  params.b_ptr = b_ptr;
+  params.beta_ptr = beta_ptr;
+  params.g_ptr = g_ptr;
+  params.threshold = threshold;
+  params.num_v_heads = num_v_heads;
+  params.block_head_size = 8;
+  params.batch_size = 1;
+  params.seqlen = total_seqlen;
+  params.num_seq_per_block = num_seq_per_block;
+  params.beta = 1.0;
   // right now num_v_heads and block_head_size are hardcoded to 8
   HOST_ASSERT(num_v_heads >= 8, "num_v_heads must be greater than or equal to vec_load_size");
   HOST_ASSERT(num_v_heads % 8 == 0, "num_v_heads must be a multiple of 8");
@@ -151,66 +135,101 @@ inline void fused_gdn_gating_kernel_launch(input_t *A_log_ptr, input_t *a_ptr, i
   gdn_gating_kernel<<<gridDim, blockDim, 0, stream>>>(params);
 }
 
+template <typename input_t_, int kChunkSize_ = 64> struct ChunkLocalCumsumParams {
+  using input_t = input_t_;
+  static constexpr int kChunkSize = kChunkSize_;
+  static constexpr int kThreads = kChunkSize_;
+
+  input_t *g_ptr;
+  float *output_ptr;
+  int *cu_seqlens_ptr;    // device pointer, nullptr for fixed length
+  int *chunk_indices_ptr; // device pointer, nullptr for fixed length
+
+  int seq_len;
+  int num_heads;
+};
+
+// referenced from FLA's chunk local cumsum implementation (cumsum.py)
+// grid: (num_chunks, batch_size * num_heads), block: (kChunkSize)
+// gate layout is non-head-first: (total_seq, num_heads) with stride num_heads between timesteps
 template <class kParams>
 __global__ void __launch_bounds__(kParams::kThreads) chunk_local_cumsum_kernel(kParams params) {
 
   using input_t = typename kParams::input_t;
+  constexpr int kChunkSize = kParams::kChunkSize;
 
   int chunk_idx = blockIdx.x;
   int batch_head_idx = blockIdx.y;
 
-  int batch_idx = batch_head_idx / params.num_v_heads;
-  int head_idx = batch_head_idx % params.num_v_heads;
-  bool is_varlen = params.cu_seqlens != nullptr;
+  int head_idx = batch_head_idx % params.num_heads;
+  int batch_idx = batch_head_idx / params.num_heads;
+  bool is_varlen = params.cu_seqlens_ptr != nullptr;
 
-  int bos, eos, T;
+  int bos, eos, local_chunk_idx;
 
   if (is_varlen) {
     int batch_index = __ldg(params.chunk_indices_ptr + chunk_idx * 2);
-    int chunk_index = __ldg(params.chunk_indices_ptr + chunk_idx * 2 + 1);
+    local_chunk_idx = __ldg(params.chunk_indices_ptr + chunk_idx * 2 + 1);
     bos = __ldg(params.cu_seqlens_ptr + batch_index);
     eos = __ldg(params.cu_seqlens_ptr + batch_index + 1);
-    T = eos - bos;
   } else {
     bos = batch_idx * params.seq_len;
-    T = params.seq_len;
+    eos = bos + params.seq_len;
+    local_chunk_idx = chunk_idx;
   }
 
-  int offset = bos * params.num_v_heads + head_idx;
-  input_t *g_off = params.g_ptr + offset;
-  input_t *output_off = params.output_ptr + offset;
+  int chunk_start = bos + local_chunk_idx * kChunkSize;
+  int tid = threadIdx.x;
 
-  input_t data[256];
-  data[threadIdx.x] = __ldg(g_off + threadIdx.x);
+  // Load gate value with bounds check, converting to float for precision
+  // gate layout: (total_seq, num_heads), stride between timesteps = num_heads
+  float val = 0.0f;
+  if (chunk_start + tid < eos) {
+    val = to_float(__ldg(params.g_ptr + (chunk_start + tid) * params.num_heads + head_idx));
+  }
+
+  // Inclusive prefix sum via CUB BlockScan
+  using BlockScan = cub::BlockScan<float, kChunkSize>;
+  __shared__ typename BlockScan::TempStorage temp_storage;
+
+  float cumsum;
+  BlockScan(temp_storage).InclusiveSum(val, cumsum);
+
+  // Store result as float — the state update kernel consumes gate as float
+  if (chunk_start + tid < eos) {
+    params.output_ptr[(chunk_start + tid) * params.num_heads + head_idx] = cumsum;
+  }
 }
 
-// referenced from FLA's chunk local cumsum implementation
+// Host launch wrapper for chunk-local cumsum
+// g:              device pointer to input gate values (input_t, non-head-first layout)
+// output_ptr:     device pointer to output cumsum values (float)
+// d_cu_seqlens:   device pointer to cumulative sequence lengths (nullptr for fixed length)
+// d_chunk_indices: device pointer to flattened (batch_idx, chunk_idx) pairs (nullptr for fixed length)
+// num_chunks:     total number of chunks across all sequences (only used for varlen)
 template <typename input_t>
-inline void chunk_local_cumsum(input_t *g, input_t *output_ptr, int batch_size, int seq_len, int num_heads,
-                               int chunk_size = 64, int *cu_seqlens = nullptr, bool head_first = true,
-                               cudaStream_t stream = nullptr) {
+inline void chunk_local_cumsum_kernel_launch(input_t *g, float *output_ptr, int batch_size, int seq_len, int num_heads,
+                                             int *d_cu_seqlens = nullptr, int *d_chunk_indices = nullptr,
+                                             int num_chunks = 0, cudaStream_t stream = nullptr) {
 
-  // if varlen, then seq_len is the total seq_len
+  constexpr int kChunkSize = 64;
 
-  std::vector<int> chunk_indices;
-  if (cu_seqlens != nullptr) {
-    chunk_indices = prepare_chunk_indices(cu_seqlens, chunk_size);
-  }
-
-  dim3 gridDim;
-
-  if (cu_seqlens != nullptr) {
-    gridDim = dim3(chunk_indices.size() / 2, num_heads);
+  dim3 grid;
+  if (d_cu_seqlens != nullptr) {
+    HOST_ASSERT(num_chunks > 0, "num_chunks must be provided for varlen");
+    grid = dim3(num_chunks, num_heads);
   } else {
-    gridDim = dim3((seq_len + chunk_size - 1) / chunk_size, num_heads * batch_size);
+    grid = dim3((seq_len + kChunkSize - 1) / kChunkSize, num_heads * batch_size);
   }
-  HOST_ASSERT(
-      chunk_size < 256,
-      "chunk_size must be less than 256"); // we just define thus chunk size here to be 256, for now so that i can use a
-  dim3 blockDim(chunk_size);
+  dim3 block(kChunkSize);
 
-  using BlockScan = cub::BlockScan<input_t, chunk_size>;
-  // grid is set up so that gridDim.x is number of chunks, gridDim.y is total number of heads
+  ChunkLocalCumsumParams<input_t, kChunkSize> params;
+  params.g_ptr = g;
+  params.output_ptr = output_ptr;
+  params.cu_seqlens_ptr = d_cu_seqlens;
+  params.chunk_indices_ptr = d_chunk_indices;
+  params.seq_len = seq_len;
+  params.num_heads = num_heads;
+
+  chunk_local_cumsum_kernel<<<grid, block, 0, stream>>>(params);
 }
-
-// TODO: write input guards, hardset chunkSize = 64, use

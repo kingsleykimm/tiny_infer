@@ -382,7 +382,7 @@ target_include_directories(tiny_infer PUBLIC
 )
 target_compile_definitions(tiny_infer PUBLIC ${TORCH_DEFINITIONS} FMT_HEADER_ONLY)
 target_link_libraries(tiny_infer PUBLIC ${TORCH_LIBRARIES}
-CUDA::cudart CUDA::cudadevrt CUDA::cuda_driver CUDA::nvrtc CUDA::nvJitLink tokenizers_cpp minja stdc++ gcc_s )
+CUDA::cudart CUDA::cudadevrt CUDA::cuda_driver CUDA::nvrtc CUDA::nvJitLink ${MPI_LIBRARIES} tokenizers_cpp minja stdc++ gcc_s )
 set_target_properties(tiny_infer PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     CUDA_SEPARABLE_COMPILATION ON

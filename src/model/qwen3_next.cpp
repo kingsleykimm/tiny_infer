@@ -3,8 +3,8 @@
 #include <filesystem>
 #include <nlohmann/json.hpp>
 #include <tiny_infer/utils/device.hpp>
-#include <tiny_infer/kernels.h>
-#include <tiny_infer/model/model_blocks.h>
+#include <tiny_infer/kernels_api.h>
+#include <tiny_infer/model/layers/gated_delta_net.h>
 
 namespace fs = std::filesystem;
 
@@ -166,7 +166,9 @@ struct Qwen3NextGDNParams {
 custom::Tensor Qwen3NextGatedDeltaNet::forward(
     custom::Tensor& input,
     const Qwen3NextDynamicCache& dynamic_cache,
-    custom::Tensor& cu_seqlens, // has to be a device pointer
+    std::optional<custom::Tensor> & cu_seqlens, // has to be a device pointer
+    std::optional<custom::Tensor> & num_accepted_tokens,
+    std::vector<int> &chunk_indices,
     StreamPool& streams) {
         int batch_size = input.shape[0];
     int seq_len = input.shape[1];
@@ -179,7 +181,7 @@ custom::Tensor Qwen3NextGatedDeltaNet::forward(
     // check is decode or not
     const bool& is_varlen = input.ndim == 2;
     
-    HOST_ASSERT(is_varlen && cu_seqlens.shape[0] > 0, "cu_seqlens must be a 1D tensor for varlen inputs");
+    HOST_ASSERT(is_varlen && cu_seqlens->shape[0] > 0, "cu_seqlens must be a 1D tensor for varlen inputs");
 
     // perform linear passes first
     cudaStream_t qkvz_linear_stream;
@@ -269,46 +271,49 @@ custom::Tensor Qwen3NextGatedDeltaNet::forward(
         if (is_varlen) {
             std::optional<custom::Tensor> bias = std::nullopt;
             std::optional<custom::Tensor> seq_idx_tensor = std::nullopt;
-            mixed_qkv = causal_conv1d_varlen_fwd(mixed_qkv, conv1d.storage, bias, cu_seqlens, cache_layer->conv_state, 
+            mixed_qkv = kernel_api::causal_conv1d_varlen_fwd(mixed_qkv, conv1d.storage, bias, cu_seqlens.value(), cache_layer->conv_state, 
                 new_conv_state, this->conv1d_kernel_width, true, stream_0);
         }
         else {
             std::optional<custom::Tensor> bias = std::nullopt;
             std::optional<custom::Tensor> seq_idx_tensor = std::nullopt;
-            mixed_qkv = causal_conv1d_channellast_fwd(mixed_qkv, conv1d.storage, bias, cache_layer->conv_state, 
+            mixed_qkv = kernel_api::causal_conv1d_channellast_fwd(mixed_qkv, conv1d.storage, bias, cache_layer->conv_state, 
                 new_conv_state, seq_idx_tensor, this->conv1d_kernel_width, true, stream_0);
         }
     }
     else if (dynamic_cache.inference_mode == InferenceMode::Decode || dynamic_cache.inference_mode == InferenceMode::SpecVerify) {
         std::optional<custom::Tensor> nullopt = std::nullopt;
+        custom::Tensor mixed_qkv_output = custom::empty_like(mixed_qkv);
         // varlen NOT supported for this)
-        mixed_qkv = causal_conv1d_update(mixed_qkv, cache_layer->conv_state.value(), conv1d.storage, nullopt, nullopt, 
-            nullopt, this->conv1d_kernel_width, true, stream_0);
+        kernel_api::causal_conv1d_update(mixed_qkv, cache_layer->conv_state.value(), conv1d.storage, mixed_qkv_output, nullopt, nullopt, 
+            nullopt, nullopt, nullopt, this->conv1d_kernel_width, true, stream_0);
+        mixed_qkv = std::move(mixed_qkv_output);
     }
-
     std::vector<size_t> split_mixed_qkv_shape = {
         this->num_k_heads * this->k_head_dim,
         this->num_k_heads * this->k_head_dim,
         this->num_v_heads * this->v_head_dim,
     };
-
     std::vector<custom::Tensor> mixed_qkv_splits = custom::split(mixed_qkv, split_mixed_qkv_shape, -1, stream_0);
     // custom::Tensor& query = mixed_qkv_splits[0];
     // custom::Tensor& key = mixed_qkv_splits[1];
     // custom::Tensor& value = mixed_qkv_splits[2];
 
-    const auto [beta, g] = GatedDeltaNet::fused_gdn_gating(this->A_log.storage, a, b, is_varlen, stream_0);
+    auto [beta, g] = GatedDeltaNet::fused_gdn_gating(this->A_log.storage, this->dt_bias.storage, a, b, is_varlen, stream_0);
+    custom::Tensor attention_output;
+    custom::Tensor recurrent_state;
     if (dynamic_cache.inference_mode == InferenceMode::Prefill) {
-        // TODO: implement a general gdn in model_blocks.h/cpp that we can call here with the appropriate paramteres
+        auto [attention_output, recurrent_state] = GatedDeltaNet::chunked_forward(query, key, value, beta, g, cu_seqlens, chunk_indices, stream_0);
+        // attention_output = std::move(attention_output);
+    }
+    else {
+        auto [attention_output, recurrent_state] = GatedDeltaNet::recurrent_forward(query, key, value, cache_layer->recurrent_state.value(), 
+            beta, g, cu_seqlens, num_accepted_tokens, dynamic_cache.inference_mode, stream_0);
     }
 
-
-
-    // if prefill, use the chunked kernel - need to do a manual qk2 norm for chunked case
-
-    // if decode, use the regular kernel
-
-    // write fusedRMSNORM kernel with gating, write a modified verison of the rmsnorm that passes in a function pointer to the gating function to use, or compile time it
-
-
+    cache_layer->update(
+        new_conv_state.value(), recurrent_state, dynamic_cache.inference_mode, -2, stream_0, stream_0);
+    
+        return attention_output;
     }
+

@@ -539,33 +539,40 @@ __device__ __forceinline__ cute::GmmaDescriptor create_wgmma_desc(dtype_t *smem_
 // closely following cutlass's make_gmma_desc
 
 // inline ptx
+
+__forceinline__ __device__ uint32_t pack_float_2(float a, float b) {
+  uint32_t val;
+  asm volatile("{ cvt.rn.bf16x2.f32 %0, %1, %2; }" : "=r"(val) : "f"(a), "f"(b) :);
+  return val;
+}
+
 // store into shared, "l" = long, "f" = float
 CUTE_DEVICE void st_shared(const float *ptr, float val) {
-  asm volatile("st.shared.f32 [%0], %1;" : : "l"(__cvta_generic_to_shared(ptr)), "f"(val) :);
+  asm volatile("{ st.shared.f32 [%0], %1; }" : : "l"(__cvta_generic_to_shared(ptr)), "f"(val) :);
 }
 
 CUTE_DEVICE void st_shared(const uint32_t *ptr, uint32_t val) {
-  asm volatile("st.shared.u32 [%0], %1;" ::"l"(__cvta_generic_to_shared(ptr)), "r"(val));
+  asm volatile("{ st.shared.u32 [%0], %1; }" ::"l"(__cvta_generic_to_shared(ptr)), "r"(val));
 }
 
 CUTE_DEVICE void st_shared(const uint2 *ptr, uint2 val) {
-  asm volatile("st.shared.v2.u32 [%0], {%1, %2};" ::"l"(__cvta_generic_to_shared(ptr)), "r"(val.x), "r"(val.y));
+  asm volatile("{ st.shared.v2.u32 [%0], {%1, %2}; }" ::"l"(__cvta_generic_to_shared(ptr)), "r"(val.x), "r"(val.y));
 }
 
 CUTE_DEVICE void st_shared(const uint4 *ptr, uint4 val) {
-  asm volatile("st.shared.v4.u32 [%0], {%1, %2, %3, %4};" ::"l"(__cvta_generic_to_shared(ptr)), "r"(val.x), "r"(val.y),
-               "r"(val.z), "r"(val.w));
+  asm volatile("{st.shared.v4.u32 [%0], {%1, %2, %3, %4};}" ::"l"(__cvta_generic_to_shared(ptr)), "r"(val.x),
+               "r"(val.y), "r"(val.z), "r"(val.w));
 }
 
 CUTE_DEVICE float ld_shared(float *ptr) {
   float ret;
-  asm volatile("ld.shared.f32 %0, [%1];" : "=f"(ret) : "l"(__cvta_generic_to_shared(ptr)) : "memory");
+  asm volatile("{ ld.shared.f32 %0, [%1]; }" : "=f"(ret) : "l"(__cvta_generic_to_shared(ptr)) : "memory");
   return ret;
 }
 
 CUTE_DEVICE float2 ld_shared(float2 *ptr) {
   float ret1, ret2;
-  asm volatile("ld.shared.v2.f32 {%0, %1}, [%2];"
+  asm volatile("{ ld.shared.v2.f32 {%0, %1}, [%2]; }"
                : "=f"(ret1), "=f"(ret2)
                : "l"(__cvta_generic_to_shared(ptr))
                : "memory");
@@ -574,7 +581,7 @@ CUTE_DEVICE float2 ld_shared(float2 *ptr) {
 
 CUTE_DEVICE float4 ld_shared(float4 *ptr) {
   float ret1, ret2, ret3, ret4;
-  asm volatile("ld.shared.v4.f32 {%0, %1, %2, %3}, [%4];"
+  asm volatile("{ ld.shared.v4.f32 {%0, %1, %2, %3}, [%4]; }"
                : "=f"(ret1), "=f"(ret2), "=f"(ret3), "=f"(ret4)
                : "l"(__cvta_generic_to_shared(ptr))
                : "memory");
@@ -583,19 +590,19 @@ CUTE_DEVICE float4 ld_shared(float4 *ptr) {
 
 CUTE_DEVICE __nv_bfloat162 ld_sharedbf16x2(__nv_bfloat16 *ptr) {
   uint32_t ret;
-  asm volatile("ld.shared.u32 %0, [%1];" : "=r"(ret) : "l"(__cvta_generic_to_shared(ptr)) : "memory");
+  asm volatile("{ ld.shared.u32 %0, [%1]; }" : "=r"(ret) : "l"(__cvta_generic_to_shared(ptr)) : "memory");
   return *reinterpret_cast<__nv_bfloat162 *>(&ret);
 }
 
 CUTE_DEVICE uint32_t ld_shared(uint32_t *ptr) {
   uint32_t ret;
-  asm volatile("ld.shared.u32 %0, [%1];" : "=r"(ret) : "l"(__cvta_generic_to_shared(ptr)) : "memory");
+  asm volatile("{ ld.shared.u32 %0, [%1]; }" : "=r"(ret) : "l"(__cvta_generic_to_shared(ptr)) : "memory");
   return ret;
 }
 
 CUTE_DEVICE uint2 ld_shared(uint2 *ptr) {
   uint32_t ret1, ret2;
-  asm volatile("ld.shared.v2.u32 {%0, %1}, [%2];"
+  asm volatile("{ ld.shared.v2.u32 {%0, %1}, [%2]; }"
                : "=r"(ret1), "=r"(ret2)
                : "l"(__cvta_generic_to_shared(ptr))
                : "memory");
@@ -604,7 +611,7 @@ CUTE_DEVICE uint2 ld_shared(uint2 *ptr) {
 
 CUTE_DEVICE uint4 ld_shared(uint4 *ptr) {
   uint32_t ret1, ret2, ret3, ret4;
-  asm volatile("ld.shared.v4.u32 {%0, %1, %2, %3}, [%4];"
+  asm volatile("{ ld.shared.v4.u32 {%0, %1, %2, %3}, [%4]; }"
                : "=r"(ret1), "=r"(ret2), "=r"(ret3), "=r"(ret4)
                : "l"(__cvta_generic_to_shared(ptr))
                : "memory");
@@ -615,7 +622,7 @@ CUTE_DEVICE uint4 ld_shared(uint4 *ptr) {
 template <typename dtype_t> struct custom_SM90_U32x2_STSM_N {
   CUTE_DEVICE static void copy(dtype_t src_0, dtype_t src_1, void *smem_dst) {
     const uint32_t src[2] = {*reinterpret_cast<uint32_t *>(&src_0), *reinterpret_cast<uint32_t *>(&src_1)};
-    asm volatile("stmatrix.sync.aligned.m8n8.x2.shared.b16 [%0], {%1, %2};\n" ::"l"(__cvta_generic_to_shared(smem_dst)),
+    asm volatile("{ stmatrix.sync.aligned.m8n8.x2.shared.b16 [%0], {%1, %2}; }\n" ::"l"(__cvta_generic_to_shared(smem_dst)),
                  "r"(src[0]), "r"(src[1]));
   }
 };
@@ -623,13 +630,69 @@ template <typename dtype_t> struct custom_SM90_U32x2_STSM_N {
 struct custom_SM90_U32x2_STLM_N {
   CUTE_DEVICE static uint2 load(void *smem_dst) {
     uint32_t src_0, src_1;
-    asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0, %1}, [%2];\n"
+    asm volatile("{ ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0, %1}, [%2]; }\n"
                  : "=r"(src_0), "=r"(src_1)
                  : "l"(__cvta_generic_to_shared(smem_dst))
                  : "memory");
     return make_uint2(src_0, src_1);
   }
 };
+
+__forceinline__ __host__ __device__ uint32_t ld_volatile_u32(uint32_t *ptr) {
+  uint32_t x;
+  asm volatile("{ ld.volatile.u32 %0, [%1]; }\n" : "=r"(x) : "l"(ptr) : "memory");
+  return x;
+}
+
+__forceinline__ __host__ __device__ void st_volatile_u32(uint32_t *ptr, uint32_t val) {
+  asm volatile("{ st.volatile.u32 [%1], %0; }\n" ::"r"(val), "l"(ptr) :);
+}
+
+__forceinline__ __host__ __device__ uint32_t ld_acquire_u32(uint32_t *ptr) {
+  uint32_t x;
+  asm volatile("{ ld.acquire.sys.global.u32 %0, [%1]; }\n" : "=r"(x) : "l"(ptr) :);
+  return x;
+}
+
+__forceinline__ __host__ __device__ void st_release_u32(uint32_t *ptr, uint32_t val) {
+  asm volatile("{ st.release.sys.global.u32 [%1], %0; }\n" ::"r"(val), "l"(ptr) :);
+}
+
+__forceinline__ __host__ __device__ uint32_t ti_elect_one_sync() {
+  uint32_t pred = 0;
+  uint32_t laneid = 0;
+  asm volatile("{\n"
+               ".reg .b32 %%rx;\n"
+               ".reg .pred %%px;\n"
+               "     elect.sync %%rx|%%px, %2;\n"
+               "@%%px mov.s32 %1, 1;\n"
+               "     mov.s32 %0, %%rx;\n"
+               "}\n"
+               : "+r"(laneid), "+r"(pred)
+               : "r"(0xFFFFFFFF));
+  return pred;
+}
+
+// this will use the noncoherent (texture) cache, which doesn't require maintaining coherency with global memory. only
+// unintended for read-only data, much faster
+
+__forceinline__ __host__ __device__ uint4 ld_global_nc_uint4(const uint4 *ptr) {
+  uint4 val;
+
+  // L1 no allocate
+  // L2 - cache prefetch size of 256B, since we're almost always fetching contiguous chunks of uint4
+  asm volatile("{ ld.global.nc.L1::no_allocate.L2::256B.v4.u32 {%0, %1, %2, %3}, [%4]; }\n"
+               : "=r"(val.x), "=r"(val.y), "=r"(val.z), "=r"(val.w)
+               : "l"(ptr)
+               :);
+  return val;
+}
+
+__forceinline__ __host__ __device__ void st_global_nc_uint4(uint4 val, const uint4 *ptr) {
+  asm volatile("{ st.global.L1::no_allocate.v4.u32 [%0], {%1, %2, %3, %4}; }\n" ::"l"(ptr), "r"(val.x), "r"(val.y),
+               "r"(val.z), "r"(val.w)
+               :);
+}
 
 // Load bf16 data from swizzled shared memory into float accumulator registers.
 // This assumes a single swizzle atom (BLOCK_INNER * sizeof(bf16) == kSwizzleMode for K-major layouts).

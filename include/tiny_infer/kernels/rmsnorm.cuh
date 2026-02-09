@@ -280,3 +280,39 @@ inline void rmsnorm(custom::Tensor &inp, int dim, cudaStream_t stream, std::opti
   }
   CUDA_CHECK(cudaGetLastError());
 }
+
+// l2 norm kernel
+template <typename T>
+__global__ void __launch_bounds__(32, 1) l2_norm_kernel(T *inp, size_t shape, size_t stride, float eps) {
+
+  int lane_id = threadIdx.x & 0x1f;
+}
+
+inline void l2_norm(custom::Tensor &inp, int dim = -1, cudaStream_t stream = nullptr, float eps = 1e-6) {
+  HOST_ASSERT(inp.device > -1 && inp.ndim < 5, "l2_norm.cu: l2_norm expects a GPU tensor with ndim < 5");
+  if (dim < 0) {
+    dim += inp.ndim;
+  }
+  size_t stride = inp.stride(dim);
+  size_t shape = inp.size(dim);
+
+  size_t problem_size = 1;
+  for (int i = 0; i < inp.ndim; i++) {
+    problem_size *= inp.size(i);
+  }
+
+  // ideally, we want each CTA to compute a single index of the output, using vectorized loads
+  // we can make each CTA a single warp to do it fast with butterfly syncs
+
+  dim3 blockDim(32);
+  dim3 gridDim(problem_size);
+
+  if (inp.dtype == TensorDType::FP32) {
+    l2_norm_kernel<float><<<gridDim, blockDim, 0, stream>>>(inp.get_data<float>(), shape, stride, eps);
+  } else if (inp.dtype == TensorDType::BF16) {
+    l2_norm_kernel<__nv_bfloat16><<<gridDim, blockDim, 0, stream>>>(inp.get_data<__nv_bfloat16>(), shape, stride, eps);
+  } else {
+    HOST_ERROR("l2_norm.cu: Unsupported dtype for l2_norm");
+  }
+  CUDA_SYNC_DEBUG();
+}

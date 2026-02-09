@@ -163,13 +163,3 @@ __global__ void transpose_fp32_sf(float *sf, float *out, size_t mn, size_t align
     out[col * aligned_mn + global_mn + row] = ld_shared(smem_buffer + row * PADDED_SF_K + col);
   }
 }
-
-// just a basic transpose kernel that emulates torch.transpose(1, 2), used on conv1d kernel inps/outputs
-// where the shape is (batch, seq_len, dim) -> (batch, dim, seq_len)
-template <size_t kNumThreads, typename input_t, size_t BLOCK_MN, size_t K, size_t SHAPE_MN, size_t SHAPE_K>
-__global__ __launch_bounds__(kNumThreads, 1) void conv1d_transpose_kernel(input_t *input, input_t *output) {
-
-  constexpr int kNumKPerThread = constexpr_min(SHAPE_K / kNumThreads, 1);
-
-  using vec_t = typename VEC_LOAD<kNumKPerThread * sizeof(input_t) * 8>::ptr_type;
-}

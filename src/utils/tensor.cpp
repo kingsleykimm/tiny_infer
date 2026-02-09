@@ -741,11 +741,14 @@ custom::Tensor stack(std::vector<custom::Tensor*> tensors, int dim, StreamPool& 
 void unsqueeze(custom::Tensor& other, int dim) {
 
     other.ndim += 1;
+    HOST_ASSERT(other.ndim <= 5, "tensor.cpp: Tensor supports at most 5 dimensions");
     int new_dim = dim < 0 ? other.ndim + dim : dim;
     for (int i = other.ndim - 1; i > new_dim; i--) {
         other.shape[i] = other.shape[i-1];
+        other.strides[i] = other.strides[i-1];
     }
     other.shape[new_dim] = 1;
+    other.strides[new_dim] = 0;
 }
 
 // NOTE: squeeze will ONLY RETURN VIEWS

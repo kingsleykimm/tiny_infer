@@ -116,6 +116,8 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
   TMABarrier *tma_barrier_ws = reinterpret_cast<TMABarrier *>(shared + SMEM_BARRIER_OFFSET);
   TMABarrier *tma_barrier_k = reinterpret_cast<TMABarrier *>(shared + SMEM_BARRIER_OFFSET + sizeof(TMABarrier));
   MathBarrier *math_barrier = reinterpret_cast<MathBarrier *>(shared + SMEM_BARRIER_OFFSET + sizeof(TMABarrier) * 2);
+  // Gate values shared buffer — kChunkSize floats (256 bytes) fits within barrier region's 1024-byte alignment padding
+  float *s_gate = reinterpret_cast<float *>(shared + SMEM_BARRIER_OFFSET + sizeof(TMABarrier) * 2 + sizeof(MathBarrier));
   constexpr uint32_t TMA_U_BLOCK_N = kSwizzleUMode / sizeof(__nv_bfloat16);
   constexpr uint32_t TMA_S_BLOCK_N = kSwizzleSMode / sizeof(__nv_bfloat16);
   constexpr uint32_t NUM_U_TMA_BLOCKS = BLOCK_V / TMA_U_BLOCK_N;
@@ -237,22 +239,21 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
 
       float state_accum[STATE_MMA::kNumAccum];
       float ws_accum[WSMMA::kNumAccum];
-      float gate[kChunkSize];
+      float gate_last = 0.f;
 
       for (int chunk_idx = 0; chunk_idx < num_chunks; chunk_idx++) {
         global_row_offset = seq_start + chunk_idx * kChunkSize;
         int last_idx = min(global_row_offset + kChunkSize, seq_end) - 1;
         if constexpr (kUseGate) {
-          if (threadIdx.x < kChunkSize)
-
+          if (threadIdx.x < kChunkSize) {
             if (global_row_offset + threadIdx.x < seq_end) {
-              // gate is stored head first
-              gate[threadIdx.x] = __ldg(gate_ptr + (global_row_offset + threadIdx.x) * kNumVHeads + v_head_idx);
+              s_gate[threadIdx.x] = __ldg(gate_ptr + (global_row_offset + threadIdx.x) * kNumVHeads + v_head_idx);
             } else {
-              gate[threadIdx.x] = 0.0f;
+              s_gate[threadIdx.x] = 0.0f;
             }
+          }
+          gate_last = __ldg(gate_ptr + last_idx * kNumVHeads + v_head_idx);
         }
-        float gate_last = __ldg(gate_ptr + last_idx * kNumVHeads + v_head_idx);
         cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
         tma_barrier_ws[0].wait(phase);
 
@@ -382,7 +383,7 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
             auto [row_idx, col_idx] = get_accum_row_col(threadIdx.x, val_idx);
             bool pred = global_row_offset + row_idx < seq_end;
             if (pred) {
-              ws_accum[val_idx] *= __expf(gate_last - gate[row_idx]); // gating decay
+              ws_accum[val_idx] *= __expf(gate_last - s_gate[row_idx]); // gating decay
             }
           }
 
@@ -390,6 +391,17 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
           for (int i = 0; i < STATE_MMA::kNumAccum; i++) {
             state_accum[i] *= __expf(gate_last); // gating decay
           }
+
+          // Wait for the TMA store of pre-gating sU to finish reading smem before we overwrite
+          if (warpIdx == 0) {
+            cute::tma_store_wait<0>();
+          }
+          cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
+
+          // Write gated ws_accum back to sU so the outer SS WGMMA reads gated values
+          store_accum_to_swizzled_smem<BLOCK_V, kChunkSize, kSwizzleUMode, WGMMA_M_PER_WARP>(ws_accum, sU, warpIdx,
+                                                                                              lane_idx);
+          cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
         }
 
         tma_barrier_k[0].wait(phase);

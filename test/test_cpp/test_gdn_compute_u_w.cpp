@@ -379,11 +379,12 @@ bool test_padded_mode(const ChunkedTestShape& shape, const TestConfig& config) {
         // Run kernel
         auto start = std::chrono::high_resolution_clock::now();
 
+        std::optional<custom::Tensor> cu_seqlens_opt = std::nullopt;
         sm90_bf16_compute_u_w(
             k_custom, v_custom, u_custom, w_custom, beta_custom,
             "kvt",  // compiled_dims
             stream,
-            {},  // cu_seqlens empty for padded
+            cu_seqlens_opt,  // cu_seqlens empty for padded
             static_cast<uint32_t>(shape.chunk_size)
         );
 
@@ -485,6 +486,9 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
             cu_seqlens[b + 1] = static_cast<int>(total_tokens);
         }
 
+        std::optional<custom::Tensor> cu_seqlens_opt;
+        cu_seqlens_opt.emplace(std::move(custom::Tensor({cu_seqlens.size()}, cu_seqlens.data(), true, TensorDType::INT32)));
+
         if (config.verbose) {
             std::cout << "Sequence lengths: [";
             for (int64_t b = 0; b < shape.batch_size; b++) {
@@ -531,7 +535,7 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
             k_custom, v_custom, u_custom, w_custom, beta_custom,
             "kv",  // compiled_dims
             stream,
-            cu_seqlens,
+            cu_seqlens_opt,
             static_cast<uint32_t>(shape.chunk_size)
         );
 

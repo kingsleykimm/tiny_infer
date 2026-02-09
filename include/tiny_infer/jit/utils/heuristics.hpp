@@ -609,6 +609,7 @@ inline GDNConfig get_seq_state_config(
     const uint32_t & batch_size,
     const uint32_t & seq_len,
     const uint32_t & chunk_size = 64,
+    const bool & use_gate = false,
     const uint32_t & num_sms = SM90Arch::kMaxSMs
 ) {
     constexpr size_t bf16_size = 2; // sizeof(__nv_bfloat16)
@@ -632,8 +633,9 @@ inline GDNConfig get_seq_state_config(
     const uint32_t smem_u_size = ti_align(bf16_size * chunk_size * block_v, 1024);
     const uint32_t smem_w_size = ti_align(bf16_size * chunk_size * shape_k, 1024);
     const uint32_t smem_barrier_size = ti_align(SM90Arch::get_barrier_size() * 3 / 2, 8); // we have three barriers
+    const uint32_t smem_gate_size = use_gate ? sizeof(float) * chunk_size : 0;
 
-    const uint32_t total_smem_size = smem_state_size + smem_k_size + smem_u_size + smem_w_size + smem_barrier_size;
+    const uint32_t total_smem_size = smem_state_size + smem_k_size + smem_u_size + smem_w_size + smem_barrier_size + smem_gate_size;
 
     // Validate shared memory usage
     if (total_smem_size > static_cast<uint32_t>(smem_capacity)) {

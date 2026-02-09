@@ -1,8 +1,8 @@
 #pragma once
 
 #include "../utils/tensor.h"
-#include "model_blocks.h"
 #include "kv_cache.h"
+#include "tiny_infer/kernels_api.h"
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -74,4 +74,15 @@ inline std::string load_string_from_file(const std::string& model_path) {
     data.resize(size);
     fs.read(data.data(), size);
     return data;
+}
+
+// for deepgemm api methods, modifie sin place
+inline void process_fp8_weight(custom::Tensor & weight,
+custom::Tensor & scales, cudaStream_t& stream, std::tuple<int, int> quant_block_shape = {128, 128}, bool use_e8m0 = false
+) {
+    HOST_ASSERT(weight.dtype == TensorDType::FP8, "Weight must be of type FP8");
+    HOST_ASSERT(scales.dtype == TensorDType::FP32, "Scales must be of type FP32");
+    // weight can actually be 3D
+    custom::Tensor transposed_scales = custom::empty_like(scales);
+    kernel_api::transpose_sf(scales, scales, stream);
 }

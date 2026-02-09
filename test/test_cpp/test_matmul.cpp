@@ -1,5 +1,5 @@
 
-#include <tiny_infer/model/model_blocks.h>
+#include <tiny_infer/model/layers/linear.h>
 #include "test_utils.h"
 #include <tiny_infer/utils/cublas_common.h>
 #include <tiny_infer/utils/dtype.h>

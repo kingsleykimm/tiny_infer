@@ -164,7 +164,7 @@ std::pair<custom::Tensor *, custom::Tensor *> LinearAttentionLayer::initialize_c
   return std::make_pair(&this->conv_state.value(), &this->recurrent_state.value()); // return pointers to ensure permanence
 }
 
-void LinearAttentionLayer::update(custom::Tensor conv_state, custom::Tensor recurrent_state, InferenceMode inference_mode, int seq_dim, cudaStream_t conv_stream, cudaStream_t recurrent_stream) {
+void LinearAttentionLayer::update(custom::Tensor &conv_state, custom::Tensor &recurrent_state, InferenceMode inference_mode, int seq_dim, cudaStream_t conv_stream, cudaStream_t recurrent_stream) {
   // @TODO:  multiple issues here when doing spec verify, since the conv state and recurrent state are not per seq dim tensors, they are just standalone tensors
   // for spec verify only the final state is calculated in the recurrent kernel - this is an issue since we need to go back and truncate the conv state and recurrent state to the last accepted token
     // this means we edit thre recurrent kernel to calculate per token states and copy back

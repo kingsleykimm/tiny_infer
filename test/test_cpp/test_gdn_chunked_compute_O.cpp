@@ -532,7 +532,8 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         // Create cu_seqlens tensor on device
         torch::Tensor cu_seqlens_torch = torch::tensor(cu_seqlens, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
         custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
-        std::optional<custom::Tensor> cu_seqlens_opt = std::make_optional(cu_seqlens_custom);
+        std::optional<custom::Tensor> cu_seqlens_opt;
+        cu_seqlens_opt.emplace(std::move(cu_seqlens_custom));
         bf16_gdn_chunked_compute_O(
             q_custom, s_custom, k_custom, u_custom, o_custom,
             "t",  // compiled_dims for varlen
@@ -657,7 +658,8 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
         // Create cu_seqlens tensor on device
         torch::Tensor cu_seqlens_torch = torch::tensor(cu_seqlens, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
         custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
-        std::optional<custom::Tensor> cu_seqlens_opt = std::make_optional(cu_seqlens_custom);
+        std::optional<custom::Tensor> cu_seqlens_opt;
+        cu_seqlens_opt.emplace(std::move(cu_seqlens_custom));
         bf16_gdn_chunked_compute_O(
             q_custom, s_custom, k_custom, u_custom, o_custom,
             "t",  // compiled_dims for varlen

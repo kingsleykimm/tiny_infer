@@ -19,9 +19,12 @@ To-Do today:
     - [ ] Then need to implement Gated Delta Rule kernel
     - [ ] Improve TMA staging, maybe make two different staging barriers for chunk_fwd_O
     - [ ] Implement kv / state caching for the gdn forward pass, using DynamicCache
-    - [ ] Finish gdn_gating kernel, then set up GDN core with a model block
-        - [ ] Need to augment the gdn kernels to have a gating portion
-    - [ ] 
+    - [ ] Implement MoE + expert parallelism
+
+    - [ ] Implement more general reduction kernels, which use up to cluster reduction based on size (look at quack for reference)
+        - [ ] Add L2 qk-norm in chunked_forward()
+        - [ ] Add the post attention norm
+
 
     - [ ] Look at flash linear attention library, but probably can fuse the 1D Conv on QK with L2 Norm
 - [ ] Implement MoE

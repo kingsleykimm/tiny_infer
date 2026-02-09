@@ -60,7 +60,7 @@ inline void bf16_gdn_compute_u_w(
     custom::Tensor& beta,
     const std::string& compiled_dims, 
     cudaStream_t& stream,
-    std::optional<custom::Tensor>& cu_seqlens = std::nullopt) {
+    std::optional<custom::Tensor>& cu_seqlens) {
 
         int major = device_prop->get_major_minor().first;
         if (major == 9) {
@@ -110,7 +110,7 @@ inline void bf16_chunked_seq_state_update(
     bool output_final_state,
     const std::string& compiled_dims,
     cudaStream_t stream,
-    std::optional<custom::Tensor>& cu_seqlens = std::nullopt,
+    std::optional<custom::Tensor>& cu_seqlens,
     const uint32_t chunk_size = 64
 ) {
     int major = device_prop->get_major_minor().first;
@@ -135,7 +135,7 @@ inline void bf16_gdn_chunked_compute_O(
     custom::Tensor& o,
     const std::string& compiled_dims,
     cudaStream_t stream,
-    std::optional<custom::Tensor>& cu_seqlens = std::nullopt,
+    std::optional<custom::Tensor>& cu_seqlens,
     const uint32_t chunk_size = 64
 ) {
     int major = device_prop->get_major_minor().first;
@@ -225,4 +225,11 @@ inline void causal_conv1d_update(
                                      conv_state_indices, cache_seqlens, 
                                      num_accepted_tokens, cu_seqlens, width, 
                                      silu_activation, stream);
+}
+
+inline void transpose_sf(custom::Tensor &sf, custom::Tensor &transposed_sf, cudaStream_t& stream) {
+    int major = device_prop->get_major_minor().first;
+    if (major == 9) {
+        sm90_transpose_sf(sf, transposed_sf, stream);
+    }
 }

@@ -11,7 +11,15 @@
  */
 #pragma once
 
-#include <tiny_infer/model/model_blocks.h>
+#include <tiny_infer/model/layers/block.h>
+#include <tiny_infer/model/layers/embedding.h>
+#include <tiny_infer/model/layers/linear.h>
+#include <tiny_infer/model/layers/rmsnorm.h>
+#include <tiny_infer/model/layers/mlp.h>
+#include <tiny_infer/model/layers/attention.h>
+#include <tiny_infer/model/layers/mixture_of_experts.h>
+#include <tiny_infer/model/layers/gated_attention.h>
+#include <tiny_infer/model/layers/gated_delta_net.h>
 #include <tiny_infer/utils/tensor.h>
 
 namespace tiny_infer {

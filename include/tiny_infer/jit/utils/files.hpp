@@ -63,7 +63,7 @@ static dtype_t get_env(const std::string& name, dtype_t default_val = dtype_t())
         return std::atoi(env_var);
     }
     else {
-        HOST_ASSERT(false, "Invalid dtype for env variable");
+        throw std::runtime_error("Invalid dtype for env variable"); // we need to throw here, because using HOST_ASSERT will create an ambiguous error trace
         return default_val; // unreachable
     }
 }

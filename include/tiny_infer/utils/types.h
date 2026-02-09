@@ -32,5 +32,5 @@ enum InferenceMode {
     Prefill = 0,
     Decode,
     SpecVerify,
-    SpecDeocde
+    SpecDecode
 };

@@ -325,8 +325,8 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
 
 // prepare chunk indices for chunked varlen kernels
 inline std::vector<int> prepare_chunk_indices(
-    const std::vector<int>& cu_seqlens,
-    int chunk_size = 64
+  const std::vector<int>& cu_seqlens,
+  int chunk_size = 64
 ) {
     // find diffs first
     alignas(8) std::vector<int> chunks(cu_seqlens.size() - 1);

@@ -1,6 +1,9 @@
 #include <tiny_infer/kernels_api.h>
 #include "test_utils.h"
-#include <tiny_infer/model/model_blocks.h>
+#include <tiny_infer/model/layers/linear.h>
+#include <tiny_infer/model/layers/rmsnorm.h>
+#include <tiny_infer/model/layers/mlp.h>
+#include <tiny_infer/model/layers/attention.h>
 #include <tiny_infer/utils/cublas_common.h>
 #include <ATen/ops/_cudnn_attention_forward.h>
 #include <c10/core/DeviceType.h>

@@ -5,6 +5,7 @@
 
 template <int kNumBits> 
 struct VEC_LOAD {
+    
     static auto base_init() {
         if constexpr (kNumBits > 0 && kNumBits % 128 == 0) {
             return make_uint4(0, 0, 0, 0);
@@ -23,6 +24,11 @@ struct VEC_LOAD {
         }
     }
     using ptr_type = decltype(base_init());
+    static constexpr size_t SIZE = sizeof(ptr_type) / (kNumBits / 8); 
+    float V[SIZE];
+    
+    
+    
 };
 
 template<int kNumVec, size_t kNumBits>
@@ -88,6 +94,10 @@ template <typename TA, typename TB> CUTE_HOST_DEVICE constexpr int constexpr_ti_
 
 template<typename TA, typename TB> __host__ __device__ constexpr TA constexpr_min(TA a, TB b) {
     return (a <= b) ? a : b;
+}
+
+template<typename TA, typename TB> __host__ __device__ TA ti_min(TA a, TB b) {
+    return a <= b ? a : b;
 }
 // Helper to apply swizzle with proper 128-bit normalization
 // NVIDIA swizzling operates at 128-bit (16-byte) granularity

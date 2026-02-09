@@ -10,8 +10,12 @@
 
 #include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/utils/cublas_common.h>
+#include <tiny_infer/utils/types.h>
 #include <cuda_runtime.h>
+#include <tiny_infer/all2all/all2all.hpp>
 #include <optional>
+#include <string>
+#include <utility>
 
 namespace kernel_api {
 
@@ -88,6 +92,159 @@ void permute(custom::Tensor &inp, custom::Tensor &out, int dim1, int dim2, cudaS
 // GDN Gating operations
 // ============================================================================
 template <typename input_t, typename output_t>
-void gdn_gating(custom::Tensor &A_log, custom::Tensor &a, custom::Tensor &b, custom::Tensor &beta, custom::Tensor &g,
+void gdn_gating(custom::Tensor &A_log, custom::Tensor &dt_bias, custom::Tensor &a, custom::Tensor &b, custom::Tensor &beta, custom::Tensor &g,
                 int num_v_heads, int batch_size, int seqlen, cudaStream_t stream, float threshold = 20.0);
+
+
+
+// ============================================================================
+// GDN Cumsum
+// ============================================================================
+template <typename input_t>
+void chunk_local_cumsum(custom::Tensor &input, custom::Tensor &output, int batch_size, int seq_len, int num_heads,
+                        std::optional<custom::Tensor> &cu_seqlens, std::vector<int> &chunk_indices,
+                        cudaStream_t stream = nullptr);
+
+// ============================================================================
+// JIT-compiled operations (from jit/api.hpp)
+// ============================================================================
+
+// FP8 GEMM operations
+void fp8_gemm(std::pair<custom::Tensor&, custom::Tensor&> act,
+              std::pair<custom::Tensor&, custom::Tensor&> weight, 
+              custom::Tensor& output,
+              GemmType gemm_type,
+              const std::string& compiled_dims, 
+              int* grouped_layout,
+              cudaStream_t& stream);
+
+// GDN compute U and W
+void bf16_gdn_compute_u_w(
+    custom::Tensor& k, 
+    custom::Tensor& v, 
+    custom::Tensor& u,
+    custom::Tensor& w,
+    custom::Tensor& beta,
+    const std::string& compiled_dims, 
+    cudaStream_t& stream,
+    std::optional<custom::Tensor>& cu_seqlens);
+
+// GDN recurrent forward
+void bf16_gdn_recurrent(
+    custom::Tensor& q,
+    custom::Tensor& k,
+    custom::Tensor& v,
+    custom::Tensor& state,
+    custom::Tensor& final_state,
+    custom::Tensor& out,
+    std::optional<custom::Tensor>& gate,
+    custom::Tensor& beta,
+    const std::string& compiled_dims,
+    cudaStream_t stream,
+    std::optional<custom::Tensor>& cu_seqlens,
+    std::optional<custom::Tensor>& num_accepted_tokens,
+    bool is_initial_state,
+    bool store_step_state,
+    bool is_qk_norm);
+
+// Chunked sequence state update
+void bf16_chunked_seq_state_update(
+    custom::Tensor& k,
+    custom::Tensor& u,
+    custom::Tensor& w, 
+    custom::Tensor& state,
+    custom::Tensor& final_state,
+    std::optional<custom::Tensor>& gate,
+    bool is_initial_state,
+    bool output_final_state,
+    const std::string& compiled_dims,
+    cudaStream_t stream,
+    std::optional<custom::Tensor>& cu_seqlens,
+    const uint32_t chunk_size = 64);
+
+// GDN chunked compute O
+void bf16_gdn_chunked_compute_O(
+    custom::Tensor& q,
+    custom::Tensor& state,
+    custom::Tensor& k,
+    custom::Tensor& u,
+    custom::Tensor& o,
+    const std::string& compiled_dims,
+    cudaStream_t stream,
+    std::optional<custom::Tensor>& cu_seqlens,
+    const uint32_t chunk_size = 64);
+
+// Conv1d operations
+custom::Tensor causal_conv1d_channellast_fwd(
+    custom::Tensor &input, 
+    custom::Tensor &weight,
+    std::optional<custom::Tensor> &bias,
+    std::optional<custom::Tensor> &initial_states,
+    std::optional<custom::Tensor> &final_states,
+    std::optional<custom::Tensor> &seq_idx, 
+    int width,
+    bool silu_activation, 
+    cudaStream_t stream);
+
+custom::Tensor causal_conv1d_varlen_fwd(
+    custom::Tensor &input,
+    custom::Tensor &weight,
+    std::optional<custom::Tensor> &bias,
+    custom::Tensor &cu_seqlens,
+    std::optional<custom::Tensor> &initial_states,
+    std::optional<custom::Tensor> &final_states,
+    int width, 
+    bool silu_activation, 
+    cudaStream_t stream);
+
+void causal_conv1d_update(
+    custom::Tensor &input, 
+    custom::Tensor &conv_state, 
+    custom::Tensor &weight,
+    custom::Tensor& output,
+    std::optional<custom::Tensor> &bias,
+    std::optional<custom::Tensor> &conv_state_indices,
+    std::optional<custom::Tensor> &cache_seqlens, 
+    std::optional<custom::Tensor> &num_accepted_tokens,
+    std::optional<custom::Tensor> &cu_seqlens,
+    int width,
+    bool silu_activation,
+    cudaStream_t stream);
+
+
+    // prepare fp8 weights
+void transpose_sf(custom::Tensor &sf, custom::Tensor &transposed_sf, cudaStream_t& stream);
+
+// ============================================================================
+// All2All operations (from all2all/all2all.hpp)
+// ============================================================================
+
+void a2a_dispatch(
+    All2All& all2all,
+    custom::Tensor& out_expert_num_tokens,
+    custom::Tensor& out_expert_x,
+    std::optional<custom::Tensor>& out_expert_x_scale,
+    custom::Tensor& dp_x,
+    std::optional<custom::Tensor>& dp_x_scale,
+    custom::Tensor& indices,
+    custom::Tensor& weights,
+    std::optional<custom::Tensor>& bound_m,
+    bool do_send = true,
+    bool do_recv = true,
+    cudaStream_t stream = nullptr
+);
+
+void a2a_combine(
+    All2All& all2all,
+    custom::Tensor& out_tokens,
+    custom::Tensor& indices,
+    custom::Tensor& weights,
+    custom::Tensor& expert_y,
+    std::optional<custom::Tensor>& bound_m,
+    bool do_send = true,
+    bool do_recv = true,
+    bool accumulate = false,
+    cudaStream_t stream = nullptr
+);
+
 } // namespace kernel_api

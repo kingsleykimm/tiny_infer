@@ -28,7 +28,7 @@ class SM90_BF16_GDN_State_Passing_Runtime : LaunchRuntime<SM90_BF16_GDN_State_Pa
             int * cu_seqlens;
             int * cu_chunks;
             __nv_bfloat16* U_ptr;
-            __nv_bfloat16* gate_ptr;
+            float* gate_ptr;
 
             std::string compiled_dims;
             LaunchConfig launch_config;
@@ -82,7 +82,7 @@ inline void sm90_bf16_chunked_seq_state_update(
     const uint32_t chunk_size = 64
 ) {
     bool is_var_len = cu_seqlens.has_value();
-
+    bool use_gate = gate.has_value();
     if (is_var_len) {
         // Variable length sequences: tensors are (total_seq_len, num_heads, head_dim)
         HOST_ASSERT(k.ndim == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
@@ -111,7 +111,7 @@ inline void sm90_bf16_chunked_seq_state_update(
         // Get kernel configuration from heuristics
         // chunk_indices stores pairs (batch_idx, chunk_idx), so actual num_chunks = size / 2
         // Parameters: shape_k, shape_v, num_v_heads, num_k_heads, batch_size, seq_len, num_chunks, chunk_size
-        GDNConfig gdn_config = get_seq_state_config<true>(k_head_dim, v_head_dim, num_v_heads, num_k_heads, batch_size, 0, chunk_size);
+        GDNConfig gdn_config = get_seq_state_config<true>(k_head_dim, v_head_dim, num_v_heads, num_k_heads, batch_size, 0, chunk_size, use_gate);
 
         // Create TMA descriptors for all tensors
         // K tensor: (total_seq_len, num_k_heads, k_head_dim)
@@ -188,7 +188,7 @@ inline void sm90_bf16_chunked_seq_state_update(
         args.output_final_state = output_final_state;
         args.cu_chunks = d_cu_chunks;
         args.U_ptr = u.get_data<__nv_bfloat16>();
-        args.gate_ptr = gate.has_value() ? gate->get_data<__nv_bfloat16>() : nullptr;
+        args.gate_ptr = gate.has_value() ? gate->get_data<float>() : nullptr;
         // Generate, build, and launch kernel
         const std::string code = LaunchRuntime<SM90_BF16_GDN_State_Passing_Runtime>::generate(args);
         std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_bf16_chunked_seq_state_update_varlen", code);
@@ -216,7 +216,7 @@ inline void sm90_bf16_chunked_seq_state_update(
 
         // Get kernel configuration from heuristics
         // Parameters: shape_k, shape_v, num_v_heads, num_k_heads, batch_size, seq_len, num_chunks, chunk_size
-        GDNConfig gdn_config = get_seq_state_config<false>(k_head_dim, v_head_dim, num_v_heads, num_k_heads, batch_size, seq_len, 64);
+        GDNConfig gdn_config = get_seq_state_config<false>(k_head_dim, v_head_dim, num_v_heads, num_k_heads, batch_size, seq_len, 64, use_gate);
 
         // Create TMA descriptors - reshape 4D to 3D view for TMA
         // K tensor: viewed as (batch*seq, num_k_heads, k_head_dim)
@@ -282,7 +282,7 @@ inline void sm90_bf16_chunked_seq_state_update(
         args.output_final_state = output_final_state;
         args.cu_chunks = nullptr;
         args.U_ptr = nullptr;
-        args.gate_ptr = gate.has_value() ? gate->get_data<__nv_bfloat16>() : nullptr;
+        args.gate_ptr = gate.has_value() ? gate->get_data<float>() : nullptr;
         // Generate, build, and launch kernel
         const std::string code = LaunchRuntime<SM90_BF16_GDN_State_Passing_Runtime>::generate(args);
         std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_bf16_chunked_seq_state_update_padded", code);

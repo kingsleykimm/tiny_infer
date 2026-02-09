@@ -21,6 +21,7 @@
 #include <torch/torch.h>
 
 #include "test_utils.h"
+#include <tiny_infer/jit/api.hpp>
 #include <tiny_infer/jit/compiler.hpp>
 #include <tiny_infer/jit/impls/sm90_bf16_gdn_recurrent.hpp>
 #include <tiny_infer/utils/dtype.h>
@@ -568,7 +569,9 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
     // Create cu_seqlens tensor on device
     torch::Tensor cu_seqlens_torch = torch::tensor(cu_seqlens, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
     custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
-    std::optional<custom::Tensor> cu_seqlens_opt = std::make_optional(cu_seqlens_custom);
+    std::optional<custom::Tensor> cu_seqlens_opt;
+
+    cu_seqlens_opt.emplace(std::move(cu_seqlens_custom));
     
     std::optional<custom::Tensor> gate_opt = std::nullopt;  // no gate for now
     std::optional<custom::Tensor> num_accepted_tokens_opt = std::nullopt;  // not used in this test

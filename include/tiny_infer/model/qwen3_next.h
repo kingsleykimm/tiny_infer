@@ -2,7 +2,7 @@
 
 #include "model_common.h"
 #include "tiny_infer/model/kv_cache.h"
-
+#include "layers/layer.h"
 
 
 struct QuantizationConfig {
@@ -126,13 +126,13 @@ class Qwen3NextDynamicCache {
 
      void update_linear_attention_layer(
         const int la_layer_idx,
-        custom::Tensor conv_state,
-        custom::Tensor recurrent_state,
+        custom::Tensor& conv_state,
+        custom::Tensor& recurrent_state,
         int seq_dim,
         cudaStream_t conv_stream,
         cudaStream_t recurrent_stream
      ) {
-        linear_attention_layers[la_layer_idx]->update(std::move(conv_state), std::move(recurrent_state), this->inference_mode, seq_dim, conv_stream, recurrent_stream);
+        linear_attention_layers[la_layer_idx]->update(conv_state, recurrent_state, this->inference_mode, seq_dim, conv_stream, recurrent_stream);
      }
 
 };
@@ -160,7 +160,6 @@ struct Qwen3NextGatedDeltaNet : Block {
     custom::Weight qk_norm;
     Linear out_proj;
     RMSNorm post_attention_norm;
-    MixtureOfExperts moe;
     explicit Qwen3NextGatedDeltaNet()  = default;
 
     explicit Qwen3NextGatedDeltaNet(
@@ -172,8 +171,8 @@ struct Qwen3NextGatedDeltaNet : Block {
         custom::Tensor& A_log,
         custom::Tensor& conv1d,
         RMSNorm& input_layernorm,
-        Linear& qkvz_proj, Linear& ba_proj, custom::Tensor& qk_norm, Linear& out_proj, RMSNorm& post_attention_norm, MixtureOfExperts& moe
-    )  : A_log(std::move(A_log)), conv1d(std::move(conv1d)), input_layernorm(std::move(input_layernorm)), qkvz_proj(std::move(qkvz_proj)), ba_proj(std::move(ba_proj)), qk_norm(std::move(qk_norm)), out_proj(std::move(out_proj)), post_attention_norm(std::move(post_attention_norm)), moe(std::move(moe)), k_head_dim(k_head_dim), v_head_dim(v_head_dim), num_k_heads(num_k_heads), num_v_heads(num_v_heads), layer_idx(layer_idx) {
+        Linear& qkvz_proj, Linear& ba_proj, custom::Tensor& qk_norm, Linear& out_proj, RMSNorm& post_attention_norm
+    )  : A_log(std::move(A_log)), conv1d(std::move(conv1d)), input_layernorm(std::move(input_layernorm)), qkvz_proj(std::move(qkvz_proj)), ba_proj(std::move(ba_proj)), qk_norm(std::move(qk_norm)), out_proj(std::move(out_proj)), post_attention_norm(std::move(post_attention_norm)), k_head_dim(k_head_dim), v_head_dim(v_head_dim), num_k_heads(num_k_heads), num_v_heads(num_v_heads), layer_idx(layer_idx) {
         this->device = qkvz_proj.device;
         this->dtype = qkvz_proj.dtype;
         this->group_size = num_v_heads / num_k_heads;
@@ -184,8 +183,38 @@ struct Qwen3NextGatedDeltaNet : Block {
     custom::Tensor forward(
         custom::Tensor& input,
         const Qwen3NextDynamicCache& dynamic_cache,
-        custom::Tensor& cu_seqlens, // has to be a device pointer
+        std::optional<custom::Tensor> & cu_seqlens, // has to be a device pointer
+        std::optional<custom::Tensor> & num_accepted_tokens,
+        std::vector<int> &chunk_indices,
         StreamPool& streams);
+};
+
+class Qwen3NextMOE : public Block {
+
+    int ep_size;
+    int intermediate_size;
+    int num_experts;
+    int num_experts_per_tok;
+
+
+    custom::Weight shared_expert;
+    custom::Weight shared_expert_gate;
+
+    // multiple ways to implement the Moe Forward
+    /*
+     We can just do two separate gemms / fused dual gemm (probbaly the fastest), but that requires writin a new kernel
+
+     // Or we do the vllm way - merged across output dimension (N), and then once we have gate_up merged, we can just perform silu mul, let's just do this
+
+
+     Qwen3Next has both shared and MoE, so we just implement the fused SharedMOE vllm layer here
+     regardless, we call our groupedgemm implementation here, the input is M x K, where we have different groups per row, probably for MGroupedContiguous/Masked
+
+     // the weights are N x K, where N is the number of experts * output_size, K is the intermediate_size
+
+     The struc
+         */
+
 };
 
 class Qwen3NextModel : public Model {

@@ -26,3 +26,9 @@
 #include <tiny_infer/kernels/conv1d.cuh>
 #include <tiny_infer/kernels/gdn_helpers.cuh>
 #include <tiny_infer/jit/api.hpp>
+#include <tiny_infer/all2all/all2all.hpp>
+// All2All kernel implementations (compiled by nvcc)
+#include <tiny_infer/kernels/all2all/a2a_dispatch_send.cuh>
+#include <tiny_infer/kernels/all2all/a2a_dispatch_recv.cuh>
+#include <tiny_infer/kernels/all2all/a2a_combine_send.cuh>
+#include <tiny_infer/kernels/all2all/a2a_combine_recv.cuh>

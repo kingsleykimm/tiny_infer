@@ -87,6 +87,7 @@ struct TestConfig {
     bool test_padded = true;
     bool test_initial_state = true;
     bool output_final_state = true;  // Test final state output
+    bool use_gate = false;           // Test gating functionality
     bool verbose = false;
     float atol = 0.01f;   // Absolute tolerance - allows for bf16 precision loss at larger magnitudes
     float rtol = 0.01f;  // 2% relative tolerance
@@ -97,6 +98,7 @@ void print_usage(const char* program_name) {
     std::cout << "Usage: " << program_name << " [options]\n\n";
     std::cout << "Options:\n";
     std::cout << "  --mode <varlen|padded|all>  Test mode (default: all)\n";
+    std::cout << "  --gate                       Enable gating tests\n";
     std::cout << "  --verbose                    Print detailed output\n";
     std::cout << "  --atol <tol>                Absolute tolerance (default: 1.0)\n";
     std::cout << "  --rtol <tol>                Relative tolerance (default: 0.02)\n";
@@ -125,6 +127,8 @@ bool parse_args(int argc, char** argv, TestConfig& config) {
                 std::cerr << "Error: Invalid mode '" << mode << "'\n";
                 return false;
             }
+        } else if (arg == "--gate") {
+            config.use_gate = true;
         } else if (arg == "--verbose") {
             config.verbose = true;
         } else if (arg == "--atol" && i + 1 < argc) {
@@ -145,38 +149,35 @@ bool parse_args(int argc, char** argv, TestConfig& config) {
 // U: (chunk_size, shape_v) - will be modified in place
 // W: (chunk_size, shape_k)
 // S: (shape_v, shape_k) - current state (should be float32)
+// gate_chunk: optional (actual_chunk_size,) float32 cumsum gate values
+// gate_last: gate value at last valid position in chunk
 // Returns: updated S (shape_v, shape_k) in float32
 torch::Tensor state_passing_chunk_reference(
     const torch::Tensor& K,
-    torch::Tensor& U,  // Modified in place
+    torch::Tensor& U,  // Modified in place (pre-gating value stored)
     const torch::Tensor& W,
-    const torch::Tensor& S  // Should be float32
+    const torch::Tensor& S,  // Should be float32
+    const torch::Tensor* gate_chunk = nullptr,
+    float gate_last = 0.f
 ) {
-    // HOST_ASSERT(S.dtype() == torch::kFloat32, "State S should be in float32 for precision");
-    
-    // Convert inputs to float32 for precision
-    // auto K_f = K.to(torch::kFloat32);
-    // auto U_f = U.to(torch::kFloat32);
-    // auto W_f = W.to(torch::kFloat32);
-    // auto S_f = S.to(torch::kFloat32);
-
     // Step 1: Update U: U -= W @ S^T
-    // W is (chunk_size, shape_k), S is (shape_v, shape_k)
-    // S^T is (shape_k, shape_v)
-    // W @ S^T is (chunk_size, shape_v)
-    
     auto W_St = torch::mm(W, S.t());  // (chunk_size, shape_v)
     auto U_updated = U - W_St;
 
-    // Step 2: Update state: S_new = S + U_updated^T @ K
-    // U_updated^T is (shape_v, chunk_size), K is (chunk_size, shape_k)
-    // U_updated^T @ K is (shape_v, shape_k)
-    auto S_new = S + torch::mm(U_updated.t(), K);  // (shape_v, shape_k) in float32
-
-    // Update U in place (convert back to original dtype)
+    // Update U in place with pre-gating value (matches kernel: TMA store happens before gating)
     U.copy_(U_updated.to(U.dtype()));
 
-    return S_new;  // Returns float32
+    if (gate_chunk != nullptr) {
+        // Gated path (FLA chunk_delta_h semantics)
+        // V row decay: v_new *= exp(g_last - g[row])
+        auto gate_decay = torch::exp(gate_last - *gate_chunk).unsqueeze(1);  // (chunk_size, 1)
+        auto U_gated = U_updated * gate_decay;
+        // State decay: h *= exp(g_last)
+        auto S_gated = S * std::exp(gate_last);
+        return S_gated + torch::mm(U_gated.t().to(K.dtype()), K);
+    } else {
+        return S + torch::mm(U_updated.t(), K);
+    }
 }
 
 // Reference implementation for full sequence state passing (padded mode)
@@ -192,7 +193,8 @@ torch::Tensor state_passing_reference_padded(
     torch::Tensor& state,
     torch::Tensor& final_state,  // Output: (batch, num_v_heads, shape_v, shape_k)
     bool output_final_state,
-    int64_t chunk_size
+    int64_t chunk_size,
+    const torch::Tensor* gate = nullptr  // (batch*seq_len, num_v_heads) float32
 ) {
     int64_t batch_size = K.size(0);
     int64_t seq_len = K.size(1);
@@ -225,25 +227,24 @@ torch::Tensor state_passing_reference_padded(
                 auto U_chunk = U[b].slice(0, chunk_start, chunk_end).select(1, h);       // (actual_chunk_size, shape_v)
                 auto W_chunk = W[b].slice(0, chunk_start, chunk_end).select(1, h);       // (actual_chunk_size, shape_k)
                 
-                // if (b == 0 && h == 0 & c == 1) {
-                //     test_utils::inspect_tensor(U_chunk, 10);
-                // }
                 // Perform state passing for this chunk (modifies U_chunk in place, S stays float32)
-                cur_S = state_passing_chunk_reference(K_chunk, U_chunk, W_chunk, cur_S);
+                if (gate != nullptr) {
+                    int64_t flat_start = b * seq_len + chunk_start;
+                    int64_t flat_end = b * seq_len + chunk_end;
+                    auto gate_slice = gate->slice(0, flat_start, flat_end).select(1, h).contiguous();
+                    float gate_last_val = gate_slice[-1].item<float>();
+                    cur_S = state_passing_chunk_reference(K_chunk, U_chunk, W_chunk, cur_S, &gate_slice, gate_last_val);
+                } else {
+                    cur_S = state_passing_chunk_reference(K_chunk, U_chunk, W_chunk, cur_S);
+                }
 
-                // if (chunk_end < actual_end) {
-                //     // write zeros to the end, since that's what the kernel will do
-                //     int64_t num_zeros = actual_end - chunk_end;
-                //     cur_S.slice(0, chunk_size - num_zeros, chunk_size).zero_();
-                // }
                 // Store state after this chunk (convert to output dtype)
                 if (c < num_chunks - 1) {
                     ret_state[b][c+1][h].copy_(cur_S.to(options.dtype()));
                 }
-                
+
                 // If this is the final chunk and we need to output final state
                 if (output_final_state && c == num_chunks - 1) {
-                    // final_state shape: (batch, num_v_heads, shape_v, shape_k)
                     final_state[b][h].copy_(cur_S.to(options.dtype()));
                 }
             }
@@ -277,7 +278,8 @@ torch::Tensor state_passing_reference_varlen(
     torch::Tensor& final_state,  // Output: (batch, num_v_heads, shape_v, shape_k)
     bool output_final_state,
     int64_t chunk_size,
-    const std::vector<int>& cu_seqlens
+    const std::vector<int>& cu_seqlens,
+    const torch::Tensor* gate = nullptr  // (total_tokens, num_v_heads) float32
 ) {
     int64_t num_k_heads = K.size(1);
     int64_t num_v_heads = U.size(1);
@@ -319,15 +321,15 @@ torch::Tensor state_passing_reference_varlen(
                 auto W_chunk = W.slice(0, chunk_start, chunk_end).select(1, h);       // (actual_chunk_size, shape_k)
 
                 // Perform state passing for this chunk (modifies U_chunk in place, S stays float32)
-                cur_S = state_passing_chunk_reference(K_chunk, U_chunk, W_chunk, cur_S);
+                if (gate != nullptr) {
+                    auto gate_slice = gate->slice(0, chunk_start, chunk_end).select(1, h).contiguous();
+                    float gate_last_val = gate_slice[-1].item<float>();
+                    cur_S = state_passing_chunk_reference(K_chunk, U_chunk, W_chunk, cur_S, &gate_slice, gate_last_val);
+                } else {
+                    cur_S = state_passing_chunk_reference(K_chunk, U_chunk, W_chunk, cur_S);
+                }
 
-                // if (chunk_end < actual_end) {
-                //     // write zeros to the end, since that's what the kernel will do
-                //     int64_t num_zeros = actual_end - chunk_end;
-                //     next_S.slice(0, chunk_size - num_zeros, chunk_size).zero_();
-                // }
                 // Store state after this chunk (convert to output dtype)
-                // Note: We store at [b][c] since each batch uses its own chunk indices starting from 0
                 if ( c < num_chunks - 1) {
                     ret_state[chunk_offset + c + 1][h].copy_(cur_S.to(options.dtype()));
                 }
@@ -382,6 +384,20 @@ bool test_padded_mode(const StatePassingTestShape& shape, const TestConfig& conf
         torch::Tensor final_state_kernel = torch::zeros({shape.batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
         custom::Tensor final_state_custom = from_torch_tensor(final_state_kernel);
 
+        // Create gate tensor if gating is enabled
+        torch::Tensor gate_tensor;
+        custom::Tensor gate_custom;
+        std::optional<custom::Tensor> gate_opt;
+        if (config.use_gate) {
+            auto float_opts = torch::TensorOptions().dtype(torch::kFloat32).device(device);
+            gate_tensor = torch::randn({shape.batch_size * shape.seq_len, shape.num_v_heads}, float_opts) * 0.05f;
+            gate_custom = from_torch_tensor(gate_tensor);
+            gate_opt.emplace(std::move(gate_custom));
+        }
+        else {
+            gate_opt = std::nullopt;
+        }
+
         // Clone U for reference computation (since it will be modified in place)
         torch::Tensor U_ref = U.clone();
         torch::Tensor U_kernel = U.clone();
@@ -391,10 +407,13 @@ bool test_padded_mode(const StatePassingTestShape& shape, const TestConfig& conf
             std::cout << "U shape: " << shape_to_string(U.sizes().vec()) << "\n";
             std::cout << "W shape: " << shape_to_string(W.sizes().vec()) << "\n";
             std::cout << "Final state shape: " << shape_to_string(final_state_ref.sizes().vec()) << "\n";
+            if (config.use_gate) std::cout << "Gate enabled\n";
         }
 
         // Compute reference (modifies U_ref in place, fills final_state_ref if output_final_state)
-        torch::Tensor intermediate_state = state_passing_reference_padded(K, U_ref, W, ref_state, final_state_ref, config.output_final_state, shape.chunk_size);
+        torch::Tensor intermediate_state = state_passing_reference_padded(
+            K, U_ref, W, ref_state, final_state_ref, config.output_final_state, shape.chunk_size,
+            config.use_gate ? &gate_tensor : nullptr);
 
         if (config.verbose) {
             std::cout << "Reference state shape: " << shape_to_string(ref_state.sizes().vec()) << "\n";
@@ -409,10 +428,11 @@ bool test_padded_mode(const StatePassingTestShape& shape, const TestConfig& conf
         // Run kernel
         printf("Beginning kernel launch : from test file \n");
         auto start = std::chrono::high_resolution_clock::now();
-        
+
         std::optional<custom::Tensor> cu_seqlens_opt = std::nullopt;  // empty for padded
         sm90_bf16_chunked_seq_state_update(
             k_custom, u_custom, w_custom, state_custom, final_state_custom,
+            gate_opt,
             config.test_initial_state,
             config.output_final_state,
             "t",  // compiled_dims
@@ -602,6 +622,16 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         torch::Tensor final_state_kernel = torch::zeros({shape.batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
         custom::Tensor final_state_custom = from_torch_tensor(final_state_kernel);
 
+        // Create gate tensor if gating is enabled
+        torch::Tensor gate_tensor;
+        std::optional<custom::Tensor> gate_opt = std::nullopt;
+        if (config.use_gate) {
+            auto float_opts = torch::TensorOptions().dtype(torch::kFloat32).device(device);
+            gate_tensor = torch::randn({total_tokens, shape.num_v_heads}, float_opts) * 0.05f;
+            custom::Tensor gate_custom = from_torch_tensor(gate_tensor);
+            gate_opt.emplace(std::move(gate_custom));
+        }
+
         // Clone U for reference computation (since it will be modified in place)
         torch::Tensor U_ref = U.clone();
         torch::Tensor U_kernel = U.clone();
@@ -611,10 +641,13 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
             std::cout << "U shape: " << shape_to_string(U.sizes().vec()) << "\n";
             std::cout << "W shape: " << shape_to_string(W.sizes().vec()) << "\n";
             std::cout << "Final state shape: " << shape_to_string(final_state_ref.sizes().vec()) << "\n";
+            if (config.use_gate) std::cout << "Gate enabled\n";
         }
 
         // Compute reference (modifies U_ref in place, fills final_state_ref if output_final_state)
-        torch::Tensor intermediate_state = state_passing_reference_varlen(K, U_ref, W, ref_state, final_state_ref, config.output_final_state, shape.chunk_size, cu_seqlens);
+        torch::Tensor intermediate_state = state_passing_reference_varlen(
+            K, U_ref, W, ref_state, final_state_ref, config.output_final_state, shape.chunk_size, cu_seqlens,
+            config.use_gate ? &gate_tensor : nullptr);
 
         if (config.verbose) {
             int64_t total_chunks_computed = calculate_total_chunks(cu_seqlens, shape.chunk_size);
@@ -634,10 +667,12 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         // Create cu_seqlens tensor on device
         torch::Tensor cu_seqlens_torch = torch::tensor(cu_seqlens, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
         custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
-        std::optional<custom::Tensor> cu_seqlens_opt = std::make_optional(cu_seqlens_custom);
-        
+        std::optional<custom::Tensor> cu_seqlens_opt;
+        cu_seqlens_opt.emplace(std::move(cu_seqlens_custom));
+
         sm90_bf16_chunked_seq_state_update(
             k_custom, u_custom, w_custom, state_custom, final_state_custom,
+            gate_opt,
             config.test_initial_state,
             config.output_final_state,
             "t",  // compiled_dims for varlen
@@ -763,6 +798,16 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
         torch::Tensor final_state_kernel = torch::zeros({batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
         custom::Tensor final_state_custom = from_torch_tensor(final_state_kernel);
 
+        // Create gate tensor if gating is enabled
+        torch::Tensor gate_tensor;
+        std::optional<custom::Tensor> gate_opt = std::nullopt;
+        if (config.use_gate) {
+            auto float_opts = torch::TensorOptions().dtype(torch::kFloat32).device(device);
+            gate_tensor = torch::randn({total_tokens, shape.num_v_heads}, float_opts) * 0.05f;
+            custom::Tensor gate_custom = from_torch_tensor(gate_tensor);
+            gate_opt.emplace(std::move(gate_custom));
+        }
+
         // Clone U for reference computation (since it will be modified in place)
         torch::Tensor U_ref = U.clone();
         torch::Tensor U_kernel = U.clone();
@@ -772,10 +817,13 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
             std::cout << "U shape: " << shape_to_string(U.sizes().vec()) << "\n";
             std::cout << "W shape: " << shape_to_string(W.sizes().vec()) << "\n";
             std::cout << "Final state shape: " << shape_to_string(final_state_ref.sizes().vec()) << "\n";
+            if (config.use_gate) std::cout << "Gate enabled\n";
         }
 
         // Compute reference (modifies U_ref in place, fills final_state_ref if output_final_state)
-        torch::Tensor intermediate_state = state_passing_reference_varlen(K, U_ref, W, ref_state, final_state_ref, config.output_final_state, shape.chunk_size, cu_seqlens);
+        torch::Tensor intermediate_state = state_passing_reference_varlen(
+            K, U_ref, W, ref_state, final_state_ref, config.output_final_state, shape.chunk_size, cu_seqlens,
+            config.use_gate ? &gate_tensor : nullptr);
 
         if (config.verbose) {
             int64_t total_chunks_computed = calculate_total_chunks(cu_seqlens, shape.chunk_size);
@@ -794,10 +842,12 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
         // Create cu_seqlens tensor on device
         torch::Tensor cu_seqlens_torch = torch::tensor(cu_seqlens, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
         custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
-        std::optional<custom::Tensor> cu_seqlens_opt = std::make_optional(cu_seqlens_custom);
+        std::optional<custom::Tensor> cu_seqlens_opt;
+        cu_seqlens_opt.emplace(std::move(cu_seqlens_custom));
 
         sm90_bf16_chunked_seq_state_update(
             k_custom, u_custom, w_custom, state_custom, final_state_custom,
+            gate_opt,
             config.test_initial_state,
             config.output_final_state,
             "",  // compiled_dims for varlen
@@ -887,6 +937,7 @@ int main(int argc, char** argv) {
     std::cout << "============================================\n";
     std::cout << "Test varlen mode: " << (config.test_varlen ? "yes" : "no") << "\n";
     std::cout << "Test padded mode: " << (config.test_padded ? "yes" : "no") << "\n";
+    std::cout << "Test gating: " << (config.use_gate ? "yes" : "no") << "\n";
 
     int passed = 0, failed = 0;
 
@@ -928,6 +979,52 @@ int main(int argc, char** argv) {
             } else {
                 std::cout << "\033[0;31m[FAILED] Varlen Partial: " << shape.description << "\033[0m\n";
                 failed++;
+            }
+        }
+    }
+
+    // Run gated tests (opt-in with --gate)
+    if (config.use_gate) {
+        TestConfig gated_config = config;
+        gated_config.use_gate = true;
+
+        if (config.test_padded) {
+            std::cout << "\n=== Padded Mode Tests (Gated) ===\n";
+            for (const auto& shape : test_shapes) {
+                bool result = test_padded_mode(shape, gated_config);
+                if (result) {
+                    std::cout << "\033[0;32m[PASSED] Padded Gated: " << shape.description << "\033[0m\n";
+                    passed++;
+                } else {
+                    std::cout << "\033[0;31m[FAILED] Padded Gated: " << shape.description << "\033[0m\n";
+                    failed++;
+                }
+            }
+        }
+
+        if (config.test_varlen) {
+            std::cout << "\n=== Varlen Mode Tests (Gated, Jagged) ===\n";
+            for (const auto& shape : varlen_test_shapes) {
+                bool result = test_varlen_mode(shape, gated_config);
+                if (result) {
+                    std::cout << "\033[0;32m[PASSED] Varlen Gated: " << shape.description << "\033[0m\n";
+                    passed++;
+                } else {
+                    std::cout << "\033[0;31m[FAILED] Varlen Gated: " << shape.description << "\033[0m\n";
+                    failed++;
+                }
+            }
+
+            std::cout << "\n=== Varlen Mode Tests (Gated, Partial Chunks) ===\n";
+            for (const auto& shape : varlen_partial_test_shapes) {
+                bool result = test_varlen_partial_mode(shape, gated_config);
+                if (result) {
+                    std::cout << "\033[0;32m[PASSED] Varlen Partial Gated: " << shape.description << "\033[0m\n";
+                    passed++;
+                } else {
+                    std::cout << "\033[0;31m[FAILED] Varlen Partial Gated: " << shape.description << "\033[0m\n";
+                    failed++;
+                }
             }
         }
     }

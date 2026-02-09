@@ -73,7 +73,7 @@ struct LinearAttentionLayer {
     LinearAttentionLayer(size_t shape_k, size_t shape_v, size_t conv_kernel_dim, size_t num_value_heads, size_t spec_num_tokens, size_t max_state_len) noexcept;
     // both the conv state and recurrent state tensors are modified in place
     std::pair<custom::Tensor *, custom::Tensor *> initialize_cache(custom::Tensor conv_state, custom::Tensor recurrent_state, cudaStream_t conv_stream, cudaStream_t recurrent_stream);
-    void update(custom::Tensor conv_state, custom::Tensor recurrent_state, InferenceMode inference_mode, int seq_dim, cudaStream_t conv_stream, cudaStream_t recurrent_stream);
+    void update(custom::Tensor &conv_state, custom::Tensor &recurrent_state, InferenceMode inference_mode, int seq_dim, cudaStream_t conv_stream, cudaStream_t recurrent_stream);
     virtual ~LinearAttentionLayer() noexcept = default;
 };
 

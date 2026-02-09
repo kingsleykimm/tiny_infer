@@ -48,16 +48,19 @@ class SM90_Transpose_SF_Runtime : LaunchRuntime<SM90_Transpose_SF_Runtime> {
 // when calling any of these methods, it is assumed sfa and sfb are row-major
 inline void sm90_transpose_sf(custom::Tensor& sf, custom::Tensor& transposed_sf, cudaStream_t& stream) {
     // determine num_threads ,block_mn, sf_k
-    HOST_ASSERT(sf.ndim < 3, "scale factor ndim should be less than 2 for GEMMs");
-    size_t mn = sf.size(0);
-    size_t k = sf.size(1); // this should always be compiled
+    // HOST_ASSERT(sf.ndim < 3, "scale factor ndim should be less than 2 for GEMMs");
+    HOST_ASSERT(sf.ndim == 2 || sf.ndim == 3, "scale factor ndim should be 2 or 3 for GEMMs");
+    (sf.ndim == 2) ? custom::unsqueeze(sf, 0) : void();
 
+    size_t num_groups = sf.size(0);
+    size_t mn = sf.size(1);
+    size_t k = sf.size(2);
     // determine BLOCK_MN with a small heuristic search based off of mn size
     const auto [block_mn, num_threads, smem_size] = get_transpose_config(mn, k);
     constexpr int kTMAAlignment = 128 / sizeof(float);
     size_t aligned_mn = ti_align(mn, kTMAAlignment);
     LaunchConfig launch_config = {
-        dim3(num_threads), dim3(ti_ceil_div(mn, block_mn)),
+        dim3(num_threads), dim3(ti_ceil_div(mn, block_mn), num_groups),
         stream, smem_size, 1
     };
     SM90_Transpose_SF_Runtime::Args args = {

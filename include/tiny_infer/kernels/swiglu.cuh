@@ -293,7 +293,7 @@ __global__ inline __launch_bounds__(decltype(size(TiledMMA{}))::value) void kern
   // uint32_t tx_bytes_B2 = uint32_t(size(tensor<0>(tB2sB2)) * sizeof(TB2));
   // int kTmaTransactionBytes = tx_bytes_A + tx_bytes_B1 + tx_bytes_B2;
   int warp_idx = cutlass::canonical_warp_idx_sync();
-  int lane_predicate = elect_one_sync();
+  int lane_predicate = cute::elect_one_sync();
 
   uint64_t *tma_barrier = storage.tma_barrier;
   uint64_t *mma_barrier = storage.mma_barrier;

@@ -8,7 +8,7 @@
 #include <nlohmann/json.hpp>
 #include <numeric>
 #include <regex>
-
+#include <tiny_infer/model/layers/layer.h>
 
 
 

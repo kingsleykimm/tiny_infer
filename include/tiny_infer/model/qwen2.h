@@ -1,6 +1,7 @@
 #pragma once
 
 #include "model_common.h"
+#include "layers/layer.h"
 #include <memory>
 #include <string>
 class Qwen2ModelConfig {
