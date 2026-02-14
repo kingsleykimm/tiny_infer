@@ -59,9 +59,11 @@ inline LaunchConfigHandle create_launch_config(
     if (num_multicast > 1) {
         // Verify grid is divisible by cluster dimension
         if (gridDim.x % num_multicast != 0) {
-            printf("ERROR: gridDim.x=%u is not divisible by cluster size=%u\n", 
+            printf("ERROR: gridDim.x=%u is not divisible by cluster size=%u\n",
                    gridDim.x, num_multicast);
         }
+        // Required for cluster sizes > 1: allow non-portable cluster configurations
+        CUDA_CHECK(cuFuncSetAttribute(kernel, CU_FUNC_ATTRIBUTE_NON_PORTABLE_CLUSTER_SIZE_ALLOWED, 1));
         attr.id = CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION;
         attr.value.clusterDim.x = num_multicast;
         attr.value.clusterDim.y = 1;
@@ -69,8 +71,8 @@ inline LaunchConfigHandle create_launch_config(
         launch_handle.attrs = &attr;
         launch_handle.numAttrs = 1;
         
-        printf("  Cluster launch: grid=%u, cluster=%u, blocks_per_cluster=%u\n",
-               gridDim.x, num_multicast, gridDim.x / num_multicast);
+        printf("  Cluster launch: grid=%u, cluster=%u\n",
+               gridDim.x, num_multicast);
     }
     return launch_handle;
 }

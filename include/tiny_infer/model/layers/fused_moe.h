@@ -11,6 +11,7 @@ struct FusedMoE : Block {
     int num_shared_experts;
     custom::Tensor experts_weights;
     explicit FusedMoE()  = default;
+    
 };
 
 struct FP8MoE : Block { // FusedMoE will own instances of FP8 MoE to call

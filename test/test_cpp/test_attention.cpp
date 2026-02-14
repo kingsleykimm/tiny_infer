@@ -95,7 +95,7 @@ AttentionResult run_attention_case(const std::vector<int64_t> &shape,
                     0, 0, TensorDType::FP32);
 
     // attention(tensQ, tensK, tensV, tensO, tens_lse, "vanilla", nullptr, use_wmma);
-    kernel_api::cutlass_attention_bf16_fp32(tensQ, tensK, tensV, tensO, tens_lse, NULL);
+    tiny_infer::kernels::cutlass_attention_bf16_fp32(tensQ, tensK, tensV, tensO, tens_lse, NULL);
     CUDA_CHECK(cudaGetLastError());
     CUDA_CHECK(cudaDeviceSynchronize());
 
@@ -398,7 +398,7 @@ void test_permute_fp32() {
         custom::Tensor inp = custom::from_torch_tensor(t);
         std::vector<size_t> out_shape = std::vector<size_t>(permuted_t.sizes().begin(), permuted_t.sizes().end());
         custom::Tensor out = custom::empty(out_shape, inp.dtype, inp.device);
-        kernel_api::permute(inp, out, 1, 2, NULL);
+        tiny_infer::kernels::permute(inp, out, 1, 2, NULL);
         bool pass = test_utils::check_tensor_close<float>(permuted_t, out, 1e-3, 1e-5);
         if (pass) {
             printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
@@ -426,7 +426,7 @@ void test_permute_bf16() {
         // perform manual permute here
         std::vector<size_t> out_shape = std::vector<size_t>(permuted_t.sizes().begin(), permuted_t.sizes().end());
         custom::Tensor out = custom::empty(out_shape, inp.dtype, inp.device);
-        kernel_api::permute(inp, out, 1, 2, NULL);
+        tiny_infer::kernels::permute(inp, out, 1, 2, NULL);
         bool pass = test_utils::check_tensor_close<__nv_bfloat16>(permuted_t, out, 1e-3, 1e-5);
         if (pass) {
             printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());

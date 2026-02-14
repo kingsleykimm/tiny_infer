@@ -48,7 +48,7 @@ TestResult run_swiglu_case(const std::vector<int64_t>& shape, const std::vector<
     custom::Tensor weight = custom::from_torch_tensor(linear);
     // std::optional<custom::Tensor> residual = custom::ones(out_shape, TensorDType::FP32, o_t.device);
     std::optional<custom::Tensor> residual = std::nullopt;
-    kernel_api::swiglu(s_t, g_t, weight, o_t, residual, NULL);
+    tiny_infer::kernels::swiglu(s_t, g_t, weight, o_t, residual, NULL);
     const double atol = (torch_dtype == torch::kFloat32) ? 1e-4 : 1e-2;
     const double rtol = (torch_dtype == torch::kFloat32) ? 1e-4 : 1e-2;
     test_utils::inspect_tensor(expected, 4700, 4710);

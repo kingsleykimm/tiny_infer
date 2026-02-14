@@ -8,7 +8,7 @@
 #include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/jit/utils/heuristics.hpp>
 #include <tiny_infer/jit/utils/culib.hpp>
-#include <tiny_infer/kernels/common/common.hpp>
+#include <tiny_infer/kernels/common/jit_common.hpp>
 
 class SM90_BF16_GDN_State_Passing_Runtime : LaunchRuntime<SM90_BF16_GDN_State_Passing_Runtime> {
 

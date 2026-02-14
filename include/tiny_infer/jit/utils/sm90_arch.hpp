@@ -12,8 +12,8 @@
 
 
 struct SM90Arch {
-  static constexpr uint32_t kMaxSharedMemoryPerBlock = 232 * 1024; // 232 KB max shared memory per block
-  static constexpr uint32_t kMaxSharedMemoryPerSM = 232 * 1024;    // 232 KB max shared memory per SM
+  static constexpr uint32_t kMaxSharedMemoryPerBlock = 232448; // 232 KB max shared memory per block
+  static constexpr uint32_t kMaxSharedMemoryPerSM = 232448;    // 232 KB max shared memory per SM
   static constexpr uint32_t kMaxSMs = 132;                          // Max SMs for H100
   static constexpr uint32_t kWarpSize = 32;
   static constexpr uint32_t kMaxThreadsPerBlock = 1024;

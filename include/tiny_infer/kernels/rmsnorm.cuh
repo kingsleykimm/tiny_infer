@@ -1,10 +1,11 @@
 #pragma once
-#include <tiny_infer/kernels/hopper_softmax.hpp>
+
 #include <tiny_infer/utils/dtype.h>
 #include <tiny_infer/utils/error.hpp>
 #include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/utils/utils.h>
 
+#include "common/jit_common.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cuda_bf16.h>
@@ -14,6 +15,10 @@
 #include <cute/container/array_aligned.hpp>
 #include <cute/layout.hpp>
 #include <cutlass/arch/barrier.h>
+
+namespace tiny_infer {
+namespace kernels {
+namespace rmsnorm_impl {
 
 template <class SMemLayoutA> struct RMSNormSharedStorage {
   cute::array_aligned<float, cute::cosize_v<SMemLayoutA>, 128> A_arr;
@@ -282,37 +287,67 @@ inline void rmsnorm(custom::Tensor &inp, int dim, cudaStream_t stream, std::opti
 }
 
 // l2 norm kernel
-template <typename T>
-__global__ void __launch_bounds__(32, 1) l2_norm_kernel(T *inp, size_t shape, size_t stride, float eps) {
+template <uint32_t kNumThreads, typename T>
+__global__ void __launch_bounds__(kNumThreads, 1)
+    l2_norm_kernel(T *inp, size_t num_rows, size_t stride, uint32_t chunk_size, uint32_t ctas_in_group, float eps) {
 
+  constexpr static uint32_t kNumWarps = kNumThreads / warpSize;
+  const uint32_t tx = threadIdx.x;
   int lane_id = threadIdx.x & 0x1f;
+  int warp_id = threadIdx.x >> 5;
+
+  // can we persist an entire row in shared memory? we should be able to
+  using vec_load = VEC_LOAD<sizeof(T) * 8, T>;
+  uint32_t VEC_SIZE = vec_load::SIZE;
+  using vec_t = typename vec_load::ptr_type;
+
+  const uint32_t global_cta_id = blockIdx.x;
+  const uint32_t group_id = global_cta_id / ctas_in_group;
+  const uint32_t cta_in_group = global_cta_id % ctas_in_group;
+  const uint32_t num_groups =
+      gridDim.x / ctas_in_group; // make sure gridDim.x is set up to be divisble by ctas_in_group
+
+  extern __shared__ vec_t sMem[];
+
+  const uint32_t num_iters = ti_ceil_div(num_rows, num_groups);
 }
 
-inline void l2_norm(custom::Tensor &inp, int dim = -1, cudaStream_t stream = nullptr, float eps = 1e-6) {
-  HOST_ASSERT(inp.device > -1 && inp.ndim < 5, "l2_norm.cu: l2_norm expects a GPU tensor with ndim < 5");
-  if (dim < 0) {
-    dim += inp.ndim;
-  }
-  size_t stride = inp.stride(dim);
-  size_t shape = inp.size(dim);
+// we only assume dim = -1 normalization for now, will implement higher dim norm kernels later
+template <typename input_t, typename output_t>
+inline void last_dim_l2_norm(input_t *inputs, output_t *outputs, size_t num_rows, size_t stride,
+                             cudaStream_t stream = nullptr, float eps = 1e-6) {
+  // HOST_ASSERT(inp.device > -1 && inp.ndim < 5, "l2_norm.cu: l2_norm expects a GPU tensor with ndim < 5");
+  // if (dim < 0) {
+  //   dim += inp.ndim;
+  // }
+  // size_t stride = inp.stride(dim);
+  // size_t shape = inp.size(dim);
 
-  size_t problem_size = 1;
-  for (int i = 0; i < inp.ndim; i++) {
-    problem_size *= inp.size(i);
-  }
+  // size_t problem_size = 1;
+  // for (int i = 0; i < inp.ndim; i++) {
+  //   problem_size *= inp.size(i);
+  // }
 
   // ideally, we want each CTA to compute a single index of the output, using vectorized loads
   // we can make each CTA a single warp to do it fast with butterfly syncs
 
-  dim3 blockDim(32);
-  dim3 gridDim(problem_size);
+  // dim3 blockDim(32);
+  // dim3 gridDim(problem_size);
 
-  if (inp.dtype == TensorDType::FP32) {
-    l2_norm_kernel<float><<<gridDim, blockDim, 0, stream>>>(inp.get_data<float>(), shape, stride, eps);
-  } else if (inp.dtype == TensorDType::BF16) {
-    l2_norm_kernel<__nv_bfloat16><<<gridDim, blockDim, 0, stream>>>(inp.get_data<__nv_bfloat16>(), shape, stride, eps);
-  } else {
-    HOST_ERROR("l2_norm.cu: Unsupported dtype for l2_norm");
-  }
+  constexpr uint32_t kNumThreads = 512;
+  // const uint32_t fixed_smem_size = sizeof();
+
+  // if (inp.dtype == TensorDType::FP32) {
+  //   l2_norm_kernel<float><<<gridDim, blockDim, 0, stream>>>(inp.get_data<float>(), shape, stride, eps);
+  // } else if (inp.dtype == TensorDType::BF16) {
+  //   l2_norm_kernel<__nv_bfloat16><<<gridDim, blockDim, 0, stream>>>(inp.get_data<__nv_bfloat16>(), shape, stride,
+  //   eps);
+  // } else {
+  //   HOST_ERROR("l2_norm.cu: Unsupported dtype for l2_norm");
+  // }
   CUDA_SYNC_DEBUG();
 }
+
+} // namespace rmsnorm_impl
+} // namespace kernels
+} // namespace tiny_infer

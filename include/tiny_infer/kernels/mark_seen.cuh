@@ -2,6 +2,10 @@
 #include <cuda_runtime.h>
 #include <cstdint>
 
+namespace tiny_infer {
+namespace kernels {
+namespace mark_seen_impl {
+
 __global__ inline void mark_seen_kernel(const int32_t *token_inds, bool *seen_tokens, 
                                         size_t vocab_size, size_t batch_size) {
   int idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -37,3 +41,7 @@ inline void mark_seen_tokens(custom::Tensor &seen_tokens, custom::Tensor &token_
   mark_seen_kernel_launch(token_inds.get_data<int32_t>(), seen_tokens.get_data<bool>(), vocab, batch, grid, block, stream);
   CUDA_SYNC_DEBUG();
 }
+
+}  // namespace mark_seen
+}  // namespace kernels
+}  // namespace tiny_infer

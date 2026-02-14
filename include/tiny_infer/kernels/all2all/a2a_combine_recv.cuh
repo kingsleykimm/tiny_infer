@@ -1,11 +1,12 @@
 #pragma once
 #include "a2a_kernels.h"
-#include "launch_utils.cuh"
+#include <tiny_infer/kernels/common/launch_utils.cuh>
+
 #include "tiny_infer/kernels/gdn_helpers.cuh"
 #include "tiny_infer/utils/utils.h"
 #include <cooperative_groups.h>
 #include <cuda.h>
-#include <tiny_infer/kernels/common/common.hpp>
+#include <tiny_infer/kernels/common/jit_common.hpp>
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
 #include <tiny_infer/utils/dtype.h>
 
@@ -71,9 +72,9 @@ __global__ void __launch_bounds__(kNumThreads, 1)
     U *dst_ptr = out_tokens_ptr + token * out_tokens_stride;
     NumExpertsPerToken_t num_experts_per_token_bound(num_experts_per_token);
 
-    using DstTy = VEC_LOAD<sizeof(U) * 8>;
-    using SrcTy = VEC_LOAD<sizeof(T) * 8>;
-    using AccTy = VEC_LOAD<sizeof(float) * 8>;
+    using DstTy = VEC_LOAD<sizeof(U) * 8, U>;
+    using SrcTy = VEC_LOAD<sizeof(T) * 8, T>;
+    using AccTy = VEC_LOAD<sizeof(float) * 8, float>;
 
     using SrcTy_ptr = typename SrcTy::ptr_type;
     using AccTy_ptr = typename AccTy::ptr_type;

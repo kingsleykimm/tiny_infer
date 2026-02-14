@@ -10,9 +10,13 @@
 #include <cute/swizzle.hpp>
 #include <cutlass/arch/barrier.h>
 #include <cutlass/arch/reg_reconfig.h>
-#include <tiny_infer/kernels/common/common.hpp>
+#include <tiny_infer/kernels/common/jit_common.hpp>
 #include <tiny_infer/kernels/common/scheduler.cuh>
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
+
+namespace tiny_infer {
+namespace kernels {
+namespace sm90_chunked_seq_state_impl {
 
 // kSeqLen is either the padded amount or the concatenated tensor, depending on varlen
 template <typename dtype_t, bool kIsVarLen, int kBatchSize, int kSeqLen, int kNumHeads, int kChunkSize,
@@ -505,3 +509,7 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
     }
   }
 }
+
+}  // namespace sm90_chunked_seq_state_impl
+}  // namespace kernels
+}  // namespace tiny_infer

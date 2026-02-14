@@ -25,7 +25,7 @@ class SM90_Transpose_SF_Runtime : LaunchRuntime<SM90_Transpose_SF_Runtime> {
 
         static std::string generate_impl(const Args& args) {
             const std::string code = fmt::format(R"(
-            #include <tiny_infer/kernels/layout.cuh>
+            #include <tiny_infer/kernels/sm90_layout.cuh>
 
             static void __instantiate_kernel() {{
                 
@@ -57,8 +57,7 @@ inline void sm90_transpose_sf(custom::Tensor& sf, custom::Tensor& transposed_sf,
     size_t k = sf.size(2);
     // determine BLOCK_MN with a small heuristic search based off of mn size
     const auto [block_mn, num_threads, smem_size] = get_transpose_config(mn, k);
-    constexpr int kTMAAlignment = 128 / sizeof(float);
-    size_t aligned_mn = ti_align(mn, kTMAAlignment);
+    const size_t aligned_mn = ti_align(mn, 16 / get_type_size(sf.dtype));
     LaunchConfig launch_config = {
         dim3(num_threads), dim3(ti_ceil_div(mn, block_mn), num_groups),
         stream, smem_size, 1

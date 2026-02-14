@@ -10,6 +10,10 @@
 #include <tiny_infer/utils/error.hpp>
 #include <tiny_infer/utils/utils.h>
 
+namespace tiny_infer {
+namespace kernels {
+namespace attention_impl {
+
 template <typename T>
 __global__ inline void masked_flash_attention(T *Q, T *K, T *V, T *O, float *lse, int BN, int BD, size_t N, size_t D,
                                               float scale_factor) {
@@ -180,4 +184,8 @@ inline void attention(custom::Tensor &Q, custom::Tensor &K, custom::Tensor &V, c
     HOST_ERROR("attention.cu: attention only supports FP32 or BF16 tensors");
   }
 }
+
+}  // namespace attention_impl
+}  // namespace kernels
+}  // namespace tiny_infer
 

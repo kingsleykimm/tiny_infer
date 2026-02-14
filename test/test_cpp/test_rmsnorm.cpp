@@ -62,7 +62,7 @@ void test_rms_norm_last_dim_fp32() {
             std::vector<size_t> dims = test_utils::to_size_t_dims(shape);
             custom::Tensor input_tensor = custom::from_torch_tensor(input);
             std::optional<custom::Tensor> residual = std::nullopt;
-            kernel_api::rmsnorm(input_tensor, -1, 0, residual, affines, false, 1e-6);
+            tiny_infer::kernels::rmsnorm(input_tensor, -1, 0, residual, affines, false, 1e-6);
             CUDA_CHECK(cudaGetLastError());
             CUDA_CHECK(cudaDeviceSynchronize());
             test_utils::check_tensor_close<float>(expected, input_tensor, 1e-4, 1e-4);
@@ -125,7 +125,7 @@ void test_rms_norm_last_dim_bf16() {
             custom::Tensor input_tensor = custom::from_torch_tensor(pre_input);
             residual_tensor.emplace(custom::from_torch_tensor(residual));
             // residual_tensor = std::nullopt;
-            kernel_api::rmsnorm(input_tensor, -1, 0, residual_tensor, affines, true, 1e-6);
+            tiny_infer::kernels::rmsnorm(input_tensor, -1, 0, residual_tensor, affines, true, 1e-6);
             CUDA_CHECK(cudaGetLastError());
             CUDA_CHECK(cudaDeviceSynchronize());
 

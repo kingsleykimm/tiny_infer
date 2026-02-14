@@ -26,7 +26,8 @@ Major major_a, Major major_b, const int & num_stages) {
     const int& smem_a_size_per_stage = load_block_m * load_block_k * ab_size;
     const int& smem_b_size_per_stage = load_block_n * load_block_k * ab_size;
 
-    const int& smem_sf_size_per_stage = SM90Arch::get_sf_smem_size(block_m, block_n, block_k);
+    const int& shape_k_scales = ti_ceil_div(k, block_k);
+    const int& smem_sf_size_per_stage = ti_align(block_m * sizeof(float) + shape_k_scales * sizeof(float) * (block_k % block_n != 0 ? 2 : 1), 16);
 
     const int& smem_barrier_size_per_stage = SM90Arch::get_barrier_size();
 

@@ -65,7 +65,8 @@ Tensor custom::Tensor::to(TensorDType dtype) {
         }
     }
     else {
-        kernel_api::cast(*this, new_tensor, std::nullopt, nullptr);
+        auto nullopt = std::optional<custom::Tensor>(std::nullopt);
+        tiny_infer::kernels::cast(*this, new_tensor, nullopt, nullptr);
     }
     return std::move(new_tensor);
 };
@@ -1239,7 +1240,7 @@ custom::Tensor custom::Tensor::operator+(custom::Tensor &other) {
     HOST_ASSERT(this->dtype == other.dtype, "tensor.cpp: Cannot add tensors with different data types");
     HOST_ASSERT(this->shape == other.shape, "tensor.cpp: Cannot add tensors with different shapes");
     custom::Tensor result = custom::empty_like(*this);
-    kernel_api::add(*this, other, result, nullptr);
+    tiny_infer::kernels::add(*this, other, result, nullptr);
     return result;
 }
 

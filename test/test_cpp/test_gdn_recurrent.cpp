@@ -396,7 +396,7 @@ bool test_padded_mode(const GDNTestShape& shape, const TestConfig& config) {
     std::optional<custom::Tensor> gate_opt = std::nullopt;  // no gate for now
     std::optional<custom::Tensor> num_accepted_tokens_opt = std::nullopt;  // not used in this test
     
-    bf16_gdn_recurrent(
+    tiny_infer::jit::bf16_gdn_recurrent(
         q_custom, k_custom, v_custom, init_state_custom, final_state_custom, out_custom, gate_opt, beta_custom,
         "kvt",  // compiled_dims
         stream,
@@ -576,7 +576,7 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
     std::optional<custom::Tensor> gate_opt = std::nullopt;  // no gate for now
     std::optional<custom::Tensor> num_accepted_tokens_opt = std::nullopt;  // not used in this test
 
-    bf16_gdn_recurrent(
+    tiny_infer::jit::bf16_gdn_recurrent(
         q_custom, k_custom, v_custom, init_state_custom, final_state_custom, out_custom, gate_opt, beta_custom,
         "kv",  // compiled_dims
         stream,

@@ -6,6 +6,10 @@
 #include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/utils/utils.h>
 
+namespace tiny_infer {
+namespace kernels {
+namespace addition_impl {
+
 // Float32 kernel
 __global__ void add_kernel(float *A, float *B, float *C, int N) {
   if (N % 4 == 0) {
@@ -122,3 +126,7 @@ inline void add(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C, cudaStr
     HOST_ERROR("addition.cu: Unsupported data type");
   }
 }
+
+}  // namespace addition
+}  // namespace kernels
+}  // namespace tiny_infer

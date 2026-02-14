@@ -20,13 +20,13 @@ https://github.com/deepseek-ai/DeepGEMM/blob/main/deep_gemm/include/deep_gemm/co
 template <int N_, typename MMA> struct FP8MMA {
   template <size_t... Idx>
   __forceinline__ __device__ static void call_fma_impl(uint64_t const &desc_a, uint64_t const &desc_b, float *d,
-                                                       bool scale_d, cutlass::index_sequence<Idx...>) {
+                                                       bool scale_d, cute::index_sequence<Idx...>) {
     using namespace cute::SM90::GMMA;
     MMA::fma(desc_a, desc_b, d[Idx]..., (scale_d ? ScaleOut::One : ScaleOut::Zero));
   }
 
   __forceinline__ __device__ static void wgmma(uint64_t const &desc_a, uint64_t const &desc_b, float *d, bool scale_d) {
-    call_fma_impl(desc_a, desc_b, d, scale_d, cutlass::make_index_sequence<N_ / 2>{});
+    call_fma_impl(desc_a, desc_b, d, scale_d, cute::make_index_sequence<N_ / 2>{});
   }
 
   static constexpr int M = 64;
@@ -551,6 +551,10 @@ CUTE_DEVICE void st_shared(const float *ptr, float val) {
   asm volatile("{ st.shared.f32 [%0], %1; }" : : "l"(__cvta_generic_to_shared(ptr)), "f"(val) :);
 }
 
+CUTE_DEVICE void st_shared(const float2 *ptr, float2 val) {
+  asm volatile("{ st.shared.v2.f32 [%0], {%1, %2}; }" : : "l"(__cvta_generic_to_shared(ptr)), "f"(val.x), "f"(val.y) :);
+}
+
 CUTE_DEVICE void st_shared(const uint32_t *ptr, uint32_t val) {
   asm volatile("{ st.shared.u32 [%0], %1; }" ::"l"(__cvta_generic_to_shared(ptr)), "r"(val));
 }
@@ -622,8 +626,9 @@ CUTE_DEVICE uint4 ld_shared(uint4 *ptr) {
 template <typename dtype_t> struct custom_SM90_U32x2_STSM_N {
   CUTE_DEVICE static void copy(dtype_t src_0, dtype_t src_1, void *smem_dst) {
     const uint32_t src[2] = {*reinterpret_cast<uint32_t *>(&src_0), *reinterpret_cast<uint32_t *>(&src_1)};
-    asm volatile("{ stmatrix.sync.aligned.m8n8.x2.shared.b16 [%0], {%1, %2}; }\n" ::"l"(__cvta_generic_to_shared(smem_dst)),
-                 "r"(src[0]), "r"(src[1]));
+    asm volatile(
+        "{ stmatrix.sync.aligned.m8n8.x2.shared.b16 [%0], {%1, %2}; }\n" ::"l"(__cvta_generic_to_shared(smem_dst)),
+        "r"(src[0]), "r"(src[1]));
   }
 };
 
@@ -688,10 +693,44 @@ __forceinline__ __host__ __device__ uint4 ld_global_nc_uint4(const uint4 *ptr) {
   return val;
 }
 
-__forceinline__ __host__ __device__ void st_global_nc_uint4(uint4 val, const uint4 *ptr) {
+__forceinline__ __device__ void st_global_nc_uint4(uint4 val, const uint4 *ptr) {
   asm volatile("{ st.global.L1::no_allocate.v4.u32 [%0], {%1, %2, %3, %4}; }\n" ::"l"(ptr), "r"(val.x), "r"(val.y),
                "r"(val.z), "r"(val.w)
                :);
+}
+
+__forceinline__ __device__ uint32_t *mapa_shared_addr_cluster(uint32_t *smem_addr, uint32_t peer_rank) {
+  uint32_t result_u32;
+  uint32_t smem_u32 = static_cast<uint32_t>(__cvta_generic_to_shared(smem_addr));
+  asm volatile("{mapa.shared::cluster.u32 %0, %1, %2; } \n" : "=r"(result_u32) : "r"(smem_u32), "r"(peer_rank) :);
+  uint32_t *result;
+  uint64_t result_u64;
+  asm volatile("{cvt.u64.u32 %0, %1;} \n" : "=l"(result_u64) : "r"(result_u32) :);
+  asm volatile("{cvta.shared.u64 %0, %1;} \n" : "=l"(result) : "l"(result_u64) :);
+  return result;
+}
+
+template <typename uint_t> __forceinline__ __device__ uint_t ld_global_uint_dispatch(uint_t *ptr) { return (uint_t)0; }
+
+template <> __forceinline__ __device__ uint32_t ld_global_uint_dispatch<uint32_t>(uint32_t *ptr) {
+  uint32_t result;
+  asm volatile("{ ld.global.u32 %0, [%1]; \n}" : "=r"(result) : "l"(ptr) :);
+  return result;
+}
+
+template <> __forceinline__ __device__ uint2 ld_global_uint_dispatch<uint2>(uint2 *ptr) {
+  uint2 result;
+  asm volatile("{ ld.global.v2.u32 {%0, %1}, [%2]; \n}" : "=r"(result.x), "=r"(result.y) : "l"(ptr) :);
+  return result;
+}
+
+template <> __forceinline__ __device__ uint4 ld_global_uint_dispatch<uint4>(uint4 *ptr) {
+  uint4 result;
+  asm volatile("{ ld.global.v4.u32 {%0, %1, %2, %3}, [%4]; \n}"
+               : "=r"(result.x), "=r"(result.y), "=r"(result.z), "=r"(result.w)
+               : "l"(ptr)
+               :);
+  return result;
 }
 
 // Load bf16 data from swizzled shared memory into float accumulator registers.

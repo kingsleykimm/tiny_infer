@@ -1,6 +1,7 @@
 #pragma once
 #include "../jit/impls/sm90_fp8_gemm_1d2d.hpp"
 #include "../jit/impls/sm90_bf16_gdn_recurrent.hpp"
+#include <tiny_infer/jit/impls/sm90_bf16_gemm.hpp>
 #include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/jit/impls/sm90_bf16_compute_u_w.hpp>
 #include <tiny_infer/jit/impls/sm90_bf16_chunked_seq_state.hpp>
@@ -8,8 +9,10 @@
 #include <tiny_infer/jit/impls/conv1d.hpp>
 #include "utils/layout.hpp"
 
-// API functions to access underlying jit kernels. 
+// API functions to access underlying jit kernels.
 
+namespace tiny_infer {
+namespace jit {
 
 // There is no batched FP8 gemm, i.e act.ndim < 3, since we are grouping tokens together for MoE,
 // for non-MOE, batch dimensions can be absorbed into the M dimension anyways
@@ -23,7 +26,9 @@ inline void fp8_gemm(std::pair<custom::Tensor&, custom::Tensor&> act,
             int * grouped_layout,
             cudaStream_t& stream1) {
 
-        HOST_ASSERT(act.first.ndim < 3, "A tensor for FP8 GEMM must have less than three dims");
+        if (gemm_type != GemmType::MGroupedMasked) {
+            HOST_ASSERT(act.first.ndim < 3, "A tensor for FP8 GEMM must have less than three dims");
+        }
 
         custom::Tensor sfa_mn_major = transform_sf_layout_mn(act.second, stream1);
         // weight is persistent
@@ -33,22 +38,59 @@ inline void fp8_gemm(std::pair<custom::Tensor&, custom::Tensor&> act,
         if (gemm_type == GemmType::Normal) {
             sm90_fp8_gemm_1d2d(act.first, weight.first, 
                 sfa_mn_major, weight.second, output, 
-                gemm_type, compiled_dims, stream1);
+                compiled_dims, stream1);
         }
 
         else if (gemm_type == GemmType::MGroupedContiguous) {
             HOST_ASSERT(grouped_layout != nullptr, "");
             sm90_fp8_grouped_gemm_1d2d_contiguous(act.first, weight.first, 
                 sfa_mn_major, weight.second, output, 
-                gemm_type, compiled_dims, grouped_layout, stream1);
+                 compiled_dims, grouped_layout, stream1);
         }
         
         else if (gemm_type == GemmType::MGroupedMasked) {
             HOST_ASSERT(grouped_layout != nullptr, "");
             sm90_fp8_grouped_gemm_1d2d_masked(act.first, weight.first, 
                 sfa_mn_major, weight.second, output, 
-                gemm_type, compiled_dims, grouped_layout, stream1);
+                 compiled_dims, grouped_layout, stream1);
         }
+        else if (gemm_type == GemmType::Batched) {
+            
+        }
+}
+
+inline void bf16_gemm(
+    custom::Tensor& A, 
+    custom::Tensor& B, 
+    std::optional<custom::Tensor>& C, 
+    custom::Tensor& D, 
+    GemmType gemm_type, 
+    const std::string& compiled_dims, 
+    int * grouped_layout, 
+    cudaStream_t& stream) {
+
+    if (gemm_type != GemmType::MGroupedMasked) {
+        HOST_ASSERT(A.ndim < 3, "A tensor for BF16 GEMM must have less than three dims");
+    }
+
+
+    if (gemm_type == GemmType::Normal) {
+        sm90_bf16_gemm(A, B, C, D, compiled_dims, stream);
+    }
+
+    else if (gemm_type == GemmType::MGroupedContiguous) {
+        HOST_ASSERT(grouped_layout != nullptr, "");
+        sm90_bf16_grouped_gemm_contiguous(A, B, D, compiled_dims, grouped_layout, stream);
+    }
+    
+    else if (gemm_type == GemmType::MGroupedMasked) {
+        HOST_ASSERT(grouped_layout != nullptr, "");
+        sm90_bf16_grouped_gemm_masked(A, B, D, compiled_dims, grouped_layout, stream);
+    }
+
+    else if (gemm_type == GemmType::Batched) {
+        HOST_ASSERT(A.ndim == 3, "A tensor for BF16 GEMM must have three dims");
+    }
 }
 
 
@@ -233,3 +275,6 @@ inline void transpose_sf(custom::Tensor &sf, custom::Tensor &transposed_sf, cuda
         sm90_transpose_sf(sf, transposed_sf, stream);
     }
 }
+
+}  // namespace jit
+}  // namespace tiny_infer

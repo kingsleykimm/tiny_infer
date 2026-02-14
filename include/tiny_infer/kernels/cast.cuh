@@ -4,6 +4,11 @@
 #include <cuda_runtime.h>
 #include <tiny_infer/utils/device.hpp>
 #include <tiny_infer/utils/tensor.h>
+
+namespace tiny_infer {
+namespace kernels {
+namespace cast_impl {
+
 // BF16 to F32
 __global__ inline void cast_kernel_bf16_f32(__nv_bfloat16 *inp, float *out, size_t n) {
   size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -101,7 +106,7 @@ inline void cast_bf16_to_fp8_blkscaled(const __nv_bfloat16 *inp, __nv_fp8_e4m3 *
       const_cast<__nv_bfloat16 *>(inp), out, scale, nelem, quant_block_size, fp8_e4m3_max);
 }
 
-inline void cast(custom::Tensor &inp, custom::Tensor &out, std::optional<custom::Tensor> &scale, cudaStream_t stream) {
+inline void cast_(custom::Tensor &inp, custom::Tensor &out, std::optional<custom::Tensor> &scale, cudaStream_t stream) {
   NvtxRange range("cast");
   if (inp.dtype == out.dtype) {
     printf("inp and out are the same dtype\n");
@@ -149,3 +154,7 @@ inline void cast(custom::Tensor &inp, custom::Tensor &out, std::optional<custom:
   }
   CUDA_CHECK(cudaGetLastError());
 }
+
+} // namespace cast_impl_impl
+} // namespace kernels
+} // namespace tiny_infer

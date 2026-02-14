@@ -4,6 +4,10 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+namespace tiny_infer {
+namespace kernels {
+namespace embedding_impl {
+
 template <typename TO, typename TW>
 __global__ inline void embed_tokens_kernel(const uint32_t *tokens, TO *output, const TW *weights, size_t problem_size,
                                            size_t hidden_dim) {
@@ -93,3 +97,7 @@ inline void embed_tokens(custom::Tensor &tokens, custom::Tensor &output, custom:
         }
     }
 }
+
+}  // namespace embedding
+}  // namespace kernels
+}  // namespace tiny_infer

@@ -9,9 +9,13 @@
 #include <cute/swizzle.hpp>
 #include <cutlass/arch/barrier.h>
 #include <cutlass/arch/reg_reconfig.h>
-#include <tiny_infer/kernels/common/common.hpp>
+#include <tiny_infer/kernels/common/jit_common.hpp>
 #include <tiny_infer/kernels/common/scheduler.cuh>
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
+
+namespace tiny_infer {
+namespace kernels {
+namespace sm90_gdn_compute_u_w_impl {
 
 // helper functions
 
@@ -523,3 +527,7 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
 // format for the sequential state passing - i'm going to use cutlass/cute here because this one is not as specialized
 // assume all row major here for strides
 // t
+
+}  // namespace sm90_gdn_compute_u_w_impl
+}  // namespace kernels
+}  // namespace tiny_infer

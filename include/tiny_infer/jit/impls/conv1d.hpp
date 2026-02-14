@@ -73,7 +73,7 @@ static void __instantiate_kernel() {{
     }
 
     static void launch_impl(KernelHandle& kernel, const LaunchConfigHandle& launch_config, const Args& args) {
-        Conv1dParamsBase params = {};
+        tiny_infer::kernels::conv1d_impl::Conv1dParamsBase params = {};
         params.x_ptr = args.x_ptr;
         params.weight_ptr = args.weight_ptr;
         params.bias_ptr = args.bias_ptr;
@@ -163,7 +163,7 @@ static void __instantiate_kernel() {{
     }
 
     static void launch_impl(KernelHandle& kernel, const LaunchConfigHandle& launch_config, const Args& args) {
-        Conv1dVarlenParams params = {};
+        tiny_infer::kernels::conv1d_impl::Conv1dVarlenParams params = {};
         params.x_ptr = args.x_ptr;
         params.weight_ptr = args.weight_ptr;
         params.bias_ptr = args.bias_ptr;
@@ -256,7 +256,7 @@ static void __instantiate_kernel() {{
     }
 
     static void launch_impl(KernelHandle& kernel, const LaunchConfigHandle& launch_config, const Args& args) {
-        Conv1dParamsBase params = {};
+        tiny_infer::kernels::conv1d_impl::Conv1dParamsBase params = {};
         params.x_ptr = args.x_ptr;
         params.conv_state_ptr = args.conv_state_ptr;
         params.weight_ptr = args.weight_ptr;
@@ -336,7 +336,7 @@ inline custom::Tensor causal_conv1d_channellast_fwd_jit(
     constexpr int kChunkSizeL = 64;
 
     // Calculate grid dimensions
-    using Ktraits_temp = Causal_conv1d_channellast_fwd_kernel_traits<128, 2, 64, true, float, float>;
+    using Ktraits_temp = tiny_infer::kernels::conv1d_impl::Causal_conv1d_channellast_fwd_kernel_traits<128, 2, 64, true, float, float>;
     constexpr int kChunkSizeC = Ktraits_temp::kNEltsPerRow;
     const int n_chunks_L = (input.shape[1] + kChunkSizeL - 1) / kChunkSizeL;
     const int n_chunks_C = (input.shape[2] + kChunkSizeC - 1) / kChunkSizeC;
@@ -463,7 +463,7 @@ inline custom::Tensor causal_conv1d_varlen_fwd_jit(
                               total_L_chunks * sizeof(int), cudaMemcpyHostToDevice, stream));
 
     // Calculate grid dimensions
-    using Ktraits_temp = Causal_conv1d_channellast_fwd_kernel_traits<128, 2, 64, true, float, float>;
+    using Ktraits_temp = tiny_infer::kernels::conv1d_impl::Causal_conv1d_channellast_fwd_kernel_traits<128, 2, 64, true, float, float>;
     constexpr int kChunkSizeC = Ktraits_temp::kNEltsPerRow;
     const int n_chunks_C = (dim + kChunkSizeC - 1) / kChunkSizeC;
 

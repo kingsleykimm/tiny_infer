@@ -1,9 +1,8 @@
 #pragma once
-#include "common.hpp"
 #include <cstdint>
 #include <driver_types.h>
 #include <optional>
-#include <tiny_infer/kernels/common/common.hpp>
+#include <tiny_infer/kernels/common/jit_common.hpp>
 #include <tiny_infer/utils/error.hpp>
 /* 
 Worker state to perform auxiliary functilns while kernels are running, separated from kernel frontends
@@ -231,7 +230,7 @@ class WorkerState {
         std::vector<uint32_t> source_rank = std::vector<uint32_t> (num_recv_tokens, 0);
         std::vector<uint32_t> padded_index = std::vector<uint32_t> (num_recv_tokens, 0);
        
-        uint32_t base_offset = this->max_private_tokens * num_dp_groups;
+        // uint32_t base_offset = this->max_private_tokens * num_dp_groups;
         uint32_t last = 0;
 
         std::vector<uint32_t> src_dispatch_count = std::vector<uint32_t> (num_dp_groups, 0);

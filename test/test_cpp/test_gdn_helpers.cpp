@@ -121,7 +121,7 @@ bool test_cumsum_fixed_length(const HelperTestConfig& config) {
         cudaStream_t stream;
         CUDA_CHECK(cudaStreamCreate(&stream));
 
-        chunk_local_cumsum_kernel_launch<__nv_bfloat16>(
+        tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch<__nv_bfloat16>(
             reinterpret_cast<__nv_bfloat16*>(g.data_ptr<at::BFloat16>()), kernel_output.data_ptr<float>(), batch_size, seq_len, num_heads, nullptr, nullptr, 0, stream);
         CUDA_CHECK(cudaStreamSynchronize(stream));
 
@@ -187,7 +187,7 @@ bool test_cumsum_varlen(const HelperTestConfig& config) {
         cudaStream_t stream;
         CUDA_CHECK(cudaStreamCreate(&stream));
 
-        chunk_local_cumsum_kernel_launch<__nv_bfloat16>(
+        tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch<__nv_bfloat16>(
             reinterpret_cast<__nv_bfloat16*>(g.data_ptr<at::BFloat16>()),
             kernel_output.data_ptr<float>(),
             batch_size, 0, num_heads,
@@ -260,7 +260,7 @@ bool test_cumsum_partial_chunks(const HelperTestConfig& config) {
         cudaStream_t stream;
         CUDA_CHECK(cudaStreamCreate(&stream));
 
-        chunk_local_cumsum_kernel_launch<__nv_bfloat16>(
+        tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch<__nv_bfloat16>(
             reinterpret_cast<__nv_bfloat16*>(g.data_ptr<at::BFloat16>()),
             kernel_output.data_ptr<float>(),
             batch_size, 0, num_heads,
@@ -385,7 +385,7 @@ bool test_gdn_gating(const HelperTestConfig& config) {
         // dt_bias: (num_v_heads,) - zero for this test (no bias contribution)
         torch::Tensor dt_bias = torch::zeros({num_v_heads}, bf16_opts);
 
-        fused_gdn_gating_kernel_launch<__nv_bfloat16, float>(
+        tiny_infer::kernels::gdn_helpers_impl::fused_gdn_gating_kernel_launch<__nv_bfloat16, float>(
             reinterpret_cast<__nv_bfloat16*>(A_log.data_ptr<at::BFloat16>()),
             reinterpret_cast<__nv_bfloat16*>(dt_bias.data_ptr<at::BFloat16>()),
             reinterpret_cast<__nv_bfloat16*>(a.data_ptr<at::BFloat16>()),

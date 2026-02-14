@@ -4,30 +4,13 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <tiny_infer/kernels/common/common.hpp>
+#include <tiny_infer/kernels/common/jit_common.hpp>
 #include <tiny_infer/utils/device.hpp>
 #include <tiny_infer/utils/error.hpp>
 
-template <typename from_t> __forceinline__ __host__ __device__ float to_float(from_t val) {
-  if constexpr (std::is_same_v<from_t, __nv_bfloat16>) {
-    return __bfloat162float(val);
-  } else if constexpr (std::is_same_v<from_t, __half>) {
-    return __half2float(val);
-  } else if constexpr (std::is_same_v<from_t, float>) {
-    return val;
-  } else {
-    static_assert(sizeof(from_t) == 0, "Unsupported type");
-  }
-}
-
-template <typename to_t> __forceinline__ __host__ __device__ to_t from_float(float val) {
-  if constexpr (std::is_same_v<to_t, __nv_bfloat16>) {
-    return __float2bfloat16(val);
-  } else if constexpr (std::is_same_v<to_t, __half>) {
-    return __float2half(val);
-  } else if constexpr (std::is_same_v<to_t, float>) {
-    return val;
-  }
-}
+namespace tiny_infer {
+namespace kernels {
+namespace gdn_helpers_impl {
 
 template <typename input_t_, typename output_t_> struct GDNGatingParams {
   input_t_ *A_log_ptr;
@@ -233,3 +216,7 @@ inline void chunk_local_cumsum_kernel_launch(input_t *g, float *output_ptr, int 
 
   chunk_local_cumsum_kernel<<<grid, block, 0, stream>>>(params);
 }
+
+}  // namespace gdn_helpers_impl
+}  // namespace kernels
+}  // namespace tiny_infer

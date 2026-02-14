@@ -6,7 +6,12 @@
 #include <tiny_infer/utils/cuda_common.h>
 #include <tiny_infer/utils/dtype.h>
 #include <tiny_infer/utils/error.hpp>
+#include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/utils/utils.h>
+
+namespace tiny_infer {
+namespace kernels {
+namespace cublas_matmul {
 
 // Legacy CUTLASS 2.x API disabled - use cuBLASLt functions below instead
 // The GemmBatched device API is not compatible with CUTLASS 4.x
@@ -500,3 +505,7 @@ inline void quantized_matmul(cublasLtHandle_t handle, custom::Tensor &A, custom:
     }
   }
 }
+
+} // namespace cublas_matmul
+} // namespace kernels
+} // namespace tiny_infer

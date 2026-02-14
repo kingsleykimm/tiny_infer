@@ -357,7 +357,7 @@ bool test_padded_mode(const ComputeOTestShape& shape, const TestConfig& config) 
         auto start = std::chrono::high_resolution_clock::now();
 
         std::optional<custom::Tensor> cu_seqlens_opt = std::nullopt;  // empty for padded
-        bf16_gdn_chunked_compute_O(
+        tiny_infer::jit::bf16_gdn_chunked_compute_O(
             q_custom, s_custom, k_custom, u_custom, o_custom,
             "t",  // compiled_dims
             stream,
@@ -534,7 +534,7 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
         std::optional<custom::Tensor> cu_seqlens_opt;
         cu_seqlens_opt.emplace(std::move(cu_seqlens_custom));
-        bf16_gdn_chunked_compute_O(
+        tiny_infer::jit::bf16_gdn_chunked_compute_O(
             q_custom, s_custom, k_custom, u_custom, o_custom,
             "t",  // compiled_dims for varlen
             stream,
@@ -660,7 +660,7 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
         custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
         std::optional<custom::Tensor> cu_seqlens_opt;
         cu_seqlens_opt.emplace(std::move(cu_seqlens_custom));
-        bf16_gdn_chunked_compute_O(
+        tiny_infer::jit::bf16_gdn_chunked_compute_O(
             q_custom, s_custom, k_custom, u_custom, o_custom,
             "t",  // compiled_dims for varlen
             stream,

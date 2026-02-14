@@ -1,3 +1,4 @@
+#pragma once
 #include "cute/arch/cluster_sm90.hpp"
 #include <cute/arch/copy_sm90_desc.hpp>
 #include <cute/arch/copy_sm90_tma.hpp>
@@ -6,9 +7,13 @@
 #include <cute/swizzle.hpp>
 #include <cutlass/arch/barrier.h>
 #include <cutlass/arch/reg_reconfig.h>
-#include <tiny_infer/kernels/common/common.hpp>
+#include <tiny_infer/kernels/common/jit_common.hpp>
 #include <tiny_infer/kernels/common/scheduler.cuh>
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
+
+namespace tiny_infer {
+namespace kernels {
+namespace sm90_gdn_recurrent_impl {
 
 template <uint32_t SHAPE_K, uint32_t SHAPE_V, uint32_t kNumVHeads, uint32_t kNumKHeads, uint32_t BLOCK_V,
           uint32_t kNumBlocks, uint32_t kNumTMAMulticast, uint32_t kNumTMAThreads, uint32_t kNumMathThreads,
@@ -167,7 +172,7 @@ fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT cute::TmaDescript
       //          k_head_idx, batch_index);
       // }
       constexpr uint32_t numRowsPerWarp = BLOCK_V / kNumMathWarps;
-      using vec_load = VEC_LOAD<SHAPE_K * cutlass::sizeof_bits<__nv_bfloat16>::value>;
+      using vec_load = VEC_LOAD<SHAPE_K * cutlass::sizeof_bits<__nv_bfloat16>::value, __nv_bfloat16>;
       using load_type = typename vec_load::ptr_type;
       constexpr int kNumVec = cute::min(SHAPE_K / 32, (int)(sizeof(load_type) / sizeof(__nv_bfloat16)));
       // 1 Warp Per Row - SHAPE_K / (kNumVec * 32) equals the number of active threads, we want this to be >= 1
@@ -403,3 +408,7 @@ fused_recurrent_gated_delta_rule_bf16(const CUTE_GRID_CONSTANT cute::TmaDescript
     }
   }
 }
+
+}  // namespace sm90_gdn_recurrent_impl
+}  // namespace kernels
+}  // namespace tiny_infer

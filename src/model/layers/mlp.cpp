@@ -9,7 +9,7 @@ custom::Tensor MLP::forward(custom::Tensor & input, std::optional<custom::Tensor
         input.shape[0], input.shape[1], this->up_proj.out_dim
     }, input.dtype, input.device);
     std::optional<custom::Tensor> null_residual = std::nullopt;
-    kernel_api::swiglu(input, this->gate_proj.weight.storage, this->up_proj.weight.storage, output, null_residual, stream);
+    tiny_infer::kernels::swiglu(input, this->gate_proj.weight.storage, this->up_proj.weight.storage, output, null_residual, stream);
     output = this->down_proj.forward(output, residual, handle, workspace, workspace_size, stream);
     output.name = this->name + "_mlp_output";
     // CUDA_CHECK(cudaGetLastError());

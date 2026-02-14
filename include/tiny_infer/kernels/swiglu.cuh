@@ -45,7 +45,9 @@ computed out
 // base class for the dual epilogue function between matrices, that will also
 // perform the actual one
 
-namespace sm90_swiglu {
+namespace tiny_infer {
+namespace kernels {
+namespace swiglu_impl {
 
 template <typename ElementOutput_, int Count, typename ElementAccumulator_ = ElementOutput_,
           typename ElementCompute_ = ElementOutput_, FloatRoundStyle round = FloatRoundStyle::round_to_nearest>
@@ -567,7 +569,6 @@ void swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C, Alpha alph
 
   // printf("gridDims: %d, %d, %d\n", gridDims.x, gridDims.y, gridDims.z);
 }
-} // namespace sm90_swiglu
 
 inline void swiglu(custom::Tensor &input, custom::Tensor &gate_weight, custom::Tensor &linear_weight,
                    custom::Tensor &output, std::optional<custom::Tensor> &residual, cudaStream_t stream) {
@@ -575,13 +576,13 @@ inline void swiglu(custom::Tensor &input, custom::Tensor &gate_weight, custom::T
   HOST_ASSERT(input.dtype == TensorDType::BF16 && gate_weight.dtype == TensorDType::BF16 &&
                   linear_weight.dtype == TensorDType::BF16,
               "swiglu.cu: swiglu expects input and weights use BF16 dtype");
-  HOST_ASSERT(sm90_swiglu::aligned_128_check(input.get_data<cute::bfloat16_t>()),
+  HOST_ASSERT(aligned_128_check(input.get_data<cute::bfloat16_t>()),
               "swiglu.cu: swiglu input tensor must be 16-byte aligned");
-  HOST_ASSERT(sm90_swiglu::aligned_128_check(gate_weight.get_data<cute::bfloat16_t>()),
+  HOST_ASSERT(aligned_128_check(gate_weight.get_data<cute::bfloat16_t>()),
               "swiglu.cu: swiglu gate_weight tensor must be 16-byte aligned");
-  HOST_ASSERT(sm90_swiglu::aligned_128_check(linear_weight.get_data<cute::bfloat16_t>()),
+  HOST_ASSERT(aligned_128_check(linear_weight.get_data<cute::bfloat16_t>()),
               "swiglu.cu: swiglu linear_weight tensor must be 16-byte aligned");
-  HOST_ASSERT(sm90_swiglu::aligned_128_check(output.get_data<cute::bfloat16_t>()),
+  HOST_ASSERT(aligned_128_check(output.get_data<cute::bfloat16_t>()),
               "swiglu.cu: swiglu output tensor must be 16-byte aligned");
   int B = input.shape[0];
   int S = input.shape[1];
@@ -601,12 +602,12 @@ inline void swiglu(custom::Tensor &input, custom::Tensor &gate_weight, custom::T
     }
   }
   if (output.dtype == TensorDType::FP32) {
-    sm90_swiglu::swiglu<cute::bfloat16_t, cute::bfloat16_t, float, float, float>(
+    swiglu<cute::bfloat16_t, cute::bfloat16_t, float, float, float>(
         B, S, D_OUT, D_IN, input.get_data<cute::bfloat16_t>(), gate_weight.get_data<cute::bfloat16_t>(),
         linear_weight.get_data<cute::bfloat16_t>(), output.get_data<float>(), alpha, beta, stream,
         reinterpret_cast<float *>(residual_ptr));
   } else if (output.dtype == TensorDType::BF16) {
-    sm90_swiglu::swiglu<cute::bfloat16_t, cute::bfloat16_t, cute::bfloat16_t, float, float>(
+    swiglu<cute::bfloat16_t, cute::bfloat16_t, cute::bfloat16_t, float, float>(
         B, S, D_OUT, D_IN, input.get_data<cute::bfloat16_t>(), gate_weight.get_data<cute::bfloat16_t>(),
         linear_weight.get_data<cute::bfloat16_t>(), output.get_data<cute::bfloat16_t>(), alpha, beta, stream,
         reinterpret_cast<cute::bfloat16_t *>(residual_ptr));
@@ -615,3 +616,7 @@ inline void swiglu(custom::Tensor &input, custom::Tensor &gate_weight, custom::T
   }
   CUDA_CHECK(cudaGetLastError());
 }
+
+} // namespace swiglu_impl
+} // namespace kernels
+} // namespace tiny_infer

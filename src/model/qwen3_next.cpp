@@ -271,13 +271,13 @@ custom::Tensor Qwen3NextGatedDeltaNet::forward(
         if (is_varlen) {
             std::optional<custom::Tensor> bias = std::nullopt;
             std::optional<custom::Tensor> seq_idx_tensor = std::nullopt;
-            mixed_qkv = kernel_api::causal_conv1d_varlen_fwd(mixed_qkv, conv1d.storage, bias, cu_seqlens.value(), cache_layer->conv_state, 
+            mixed_qkv = tiny_infer::kernels::causal_conv1d_varlen_fwd(mixed_qkv, conv1d.storage, bias, cu_seqlens.value(), cache_layer->conv_state, 
                 new_conv_state, this->conv1d_kernel_width, true, stream_0);
         }
         else {
             std::optional<custom::Tensor> bias = std::nullopt;
             std::optional<custom::Tensor> seq_idx_tensor = std::nullopt;
-            mixed_qkv = kernel_api::causal_conv1d_channellast_fwd(mixed_qkv, conv1d.storage, bias, cache_layer->conv_state, 
+            mixed_qkv = tiny_infer::kernels::causal_conv1d_channellast_fwd(mixed_qkv, conv1d.storage, bias, cache_layer->conv_state, 
                 new_conv_state, seq_idx_tensor, this->conv1d_kernel_width, true, stream_0);
         }
     }
@@ -285,7 +285,7 @@ custom::Tensor Qwen3NextGatedDeltaNet::forward(
         std::optional<custom::Tensor> nullopt = std::nullopt;
         custom::Tensor mixed_qkv_output = custom::empty_like(mixed_qkv);
         // varlen NOT supported for this)
-        kernel_api::causal_conv1d_update(mixed_qkv, cache_layer->conv_state.value(), conv1d.storage, mixed_qkv_output, nullopt, nullopt, 
+        tiny_infer::kernels::causal_conv1d_update(mixed_qkv, cache_layer->conv_state.value(), conv1d.storage, mixed_qkv_output, nullopt, nullopt, 
             nullopt, nullopt, nullopt, this->conv1d_kernel_width, true, stream_0);
         mixed_qkv = std::move(mixed_qkv_output);
     }

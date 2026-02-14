@@ -3,7 +3,7 @@ Based off of DeepGEMM Scheduler
 */
 #include "cute/config.hpp"
 #include "cutlass/detail/helper_macros.hpp"
-#include <tiny_infer/kernels/common/common.hpp>
+#include <tiny_infer/kernels/common/jit_common.hpp>
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
 #include <tiny_infer/utils/types.h>
 
@@ -14,14 +14,13 @@ Based off of DeepGEMM Scheduler
 template <GemmType kGemmType, uint32_t BLOCK_M, uint32_t BLOCK_N, uint32_t kNumSMs, bool kIsMulticastOnA>
 static constexpr uint32_t get_num_1d_blocks_per_group() {
 
-  uint32_t num_best_blocks = 0, min_usage = std::numeric_limits<uint32_t>::max();
+  uint32_t num_best_blocks = 0, min_usage = UINT32_MAX;
   // usage, min_usage here describe the number of elements needed to load into L2 cache for a single swizzled group
   for (const auto &candidate : {8u, 16u}) {
 
-    uint32_t usage =
-        kIsMulticastOnA
-            ? (BLOCK_N * candidate + ti_ceil_div(kNumSMs, candidate) * BLOCK_M) // candidate * num_m_blocks <= kNumSMs
-            : (BLOCK_M * candidate + ti_ceil_div(kNumSMs, candidate) * BLOCK_N);
+    uint32_t usage = kIsMulticastOnA ? (BLOCK_N * candidate + constexpr_ti_ceil_div(kNumSMs, candidate) *
+                                                                  BLOCK_M) // candidate * num_m_blocks <= kNumSMs
+                                     : (BLOCK_M * candidate + constexpr_ti_ceil_div(kNumSMs, candidate) * BLOCK_N);
     if (usage < min_usage) {
       min_usage = usage;
       num_best_blocks = candidate;
@@ -94,7 +93,7 @@ struct Scheduler {
                                           primary_num_blocks - first_block_idx); // for ragged tile cases at the end
 
     if (kNumMulticast > 1 && num_blocks_in_group_swizzle_dir % 2 != 0) { // odd sized on the ragged condition
-      if (in_group_idx < (num_blocks_in_group_swizzle_dir ^ 1) * num_blocks_in_group_swizzle_dir) {
+      if (in_group_idx < (num_blocks_in_group_swizzle_dir ^ 1) * secondary_num_blocks) {
         num_blocks_in_group_swizzle_dir =
             num_blocks_in_group_swizzle_dir ^ 1; // truncate for blocks that fit in previously
       } else {
@@ -129,15 +128,15 @@ struct Scheduler {
         // check current group is where next_block_idx belongs
         num_m_blocks = ti_ceil_div((uint32_t)__ldg(grouped_layout + cur_group_idx), BLOCK_M);
         auto cur_cumsum_m_blocks = current_m_cumsum + num_m_blocks;
-        if (cur_cumsum_m_blocks > blockIdx.x)
+        if (next_block_idx < cur_cumsum_m_blocks * num_n_blocks)
           break; // we break here since num_m_blocks has been updated for the
                  // new slab of experts
 
         // if blockIdx.x >, we need to keep searching for the next group
         ++cur_group_idx;
         current_m_cumsum = cur_cumsum_m_blocks;
-        get_swizzled_block_idx(next_block_idx, m_block_idx, n_block_idx);
       }
+      get_swizzled_block_idx(next_block_idx - current_m_cumsum * num_n_blocks, m_block_idx, n_block_idx);
     } else if constexpr (kGemmType == GemmType::Batched) {
       if (next_block_idx >= num_blocks * kNumGroups) {
         return false;
@@ -162,7 +161,7 @@ struct Scheduler {
 
       // used during multicast checks for WGMMA
       is_peer_cta_alive =
-          num_n_blocks % kNumMulticast || num_m_blocks % kNumMulticast || (next_block_idx ^ 1) < num_blocks;
+          num_n_blocks % kNumMulticast == 0 || num_m_blocks % kNumMulticast == 0 || (next_block_idx ^ 1) < num_blocks;
       // this doesn't have any checks because the expert index / padding check
       // will come after the TMA copyies
       get_swizzled_block_idx(next_block_idx, m_block_idx, n_block_idx);
@@ -180,7 +179,7 @@ struct Scheduler {
     } else if constexpr (kGemmType == GemmType::MGroupedContiguous) {
       // the offset is only used in this case when identify which index to use
       // for the experts
-      const auto offset = kWithGroupOffset ? __ldg(grouped_layout + m_block_idx * BLOCK_M) : 0;
+      const auto offset = kWithGroupOffset ? max(0, __ldg(grouped_layout + m_block_idx * BLOCK_M)) : 0;
       // expert_index * expert_out + local_indexing
       return offset * shape + block_idx * block_size;
     } else if constexpr (kGemmType == GemmType::MGroupedMasked) {
@@ -204,13 +203,19 @@ struct Scheduler {
       return true;
     } else { // GemmType == MGroupedContiguous
       CUTE_STATIC_ASSERT(kGemmType == GemmType::MGroupedContiguous, "Invalid Gemm Type");
-      uint32_t group_idx = __ldg(grouped_layout + (m_block_idx)*BLOCK_M);
-      uint32_t peer_group_idx = __ldg(grouped_layout + (m_block_idx ^ 1) * BLOCK_M);
-      return peer_group_idx == group_idx;
+      // Bounds check: peer block might be out of range for odd num_m_blocks
+      if constexpr (kIsMulticastOnA)
+        return true; // threadblock swizzling already handled this
+      if ((m_block_idx ^ 1) >= num_m_blocks)
+        return false;
+      int group_idx = __ldg(grouped_layout + m_block_idx * BLOCK_M);
+      int peer_group_idx = __ldg(grouped_layout + (m_block_idx ^ 1) * BLOCK_M);
+      // Both must be valid (not -1 padding) and same group for multicast
+      return group_idx >= 0 && peer_group_idx >= 0 && peer_group_idx == group_idx;
     }
   }
 
-  CUTLASS_DEVICE bool is_computation_valid(uint32_t &block_idx, uint32_t &block_offset) {
+  CUTLASS_DEVICE bool is_computation_valid(uint32_t &block_idx, const uint32_t &block_offset) const {
     if constexpr (kGemmType == GemmType::MGroupedContiguous) {
       auto group_index = __ldg(grouped_layout + block_idx * BLOCK_M + block_offset);
       return group_index >= 0;
@@ -218,6 +223,7 @@ struct Scheduler {
       auto group_limit = __ldg(grouped_layout + this->cur_group_idx);
       return block_idx * BLOCK_M + block_offset < group_limit;
     }
+    return true;
   }
 };
 

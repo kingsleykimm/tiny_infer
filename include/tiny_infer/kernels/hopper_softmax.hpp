@@ -9,11 +9,9 @@
 #include <cute/tensor_impl.hpp>
 #include <cutlass/detail/helper_macros.hpp>
 
-
-
-
-// Avoid polluting namespace - use qualified names instead
-
+namespace tiny_infer {
+namespace kernels {
+namespace hopper_softmax_impl {
 
 /* C_Layout is (VEC, MMA1_THR_M, MMA1_THR_N, Rest...)
  AValueShape is the number of values each thread computes
@@ -400,3 +398,7 @@ template <class ElementAccumulator, class Fusion, class Params> struct Softmax {
     return lse;
   }
 };
+
+}  // namespace hopper_softmax_impl
+}  // namespace kernels
+}  // namespace tiny_infer

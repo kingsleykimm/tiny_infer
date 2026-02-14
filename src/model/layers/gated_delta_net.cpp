@@ -49,7 +49,7 @@ std::pair<custom::Tensor, custom::Tensor> GatedDeltaNet::recurrent_forward(
         std::optional<custom::Tensor> gate_opt;
         gate_opt.emplace(std::move(gate));
         custom::Tensor out = custom::empty_like(value);
-        kernel_api::bf16_gdn_recurrent(query, key, value, state,
+        tiny_infer::kernels::bf16_gdn_recurrent(query, key, value, state,
             final_state, out, gate_opt,
              beta, "kv", stream, cu_seqlens, num_accepted_tokens,
              inference_mode == InferenceMode::Prefill ? false : true, store_step_state, is_qk_norm);
@@ -72,7 +72,7 @@ std::pair<custom::Tensor, custom::Tensor> GatedDeltaNet::chunked_forward(
         int seq_len = is_varlen ? query.size(0) : query.size(1);
         int num_heads = value.size(-2);
         HOST_ASSERT(gate.dtype == TensorDType::FP32, "Gate must be in FP32");
-        kernel_api::chunk_local_cumsum<float>(gate, gate, batch_size, seq_len,
+        tiny_infer::kernels::chunk_local_cumsum<float>(gate, gate, batch_size, seq_len,
                                     num_heads, cu_seqlens, chunk_indices, stream);
         // I don't think there is a case where InferenceMode != Prefill
         custom::Tensor u = custom::empty_like(value);
@@ -104,11 +104,11 @@ std::pair<custom::Tensor, custom::Tensor> GatedDeltaNet::chunked_forward(
         std::optional<custom::Tensor> gate_opt;
         gate_opt.emplace(std::move(gate));
 
-        kernel_api::bf16_gdn_compute_u_w(key, value, u, w, beta, "t", stream, cu_seqlens);
-        kernel_api::bf16_chunked_seq_state_update(key, u, w, state, final_state, gate_opt, false, true, "t", stream, cu_seqlens);
+        tiny_infer::kernels::bf16_gdn_compute_u_w(key, value, u, w, beta, "t", stream, cu_seqlens);
+        tiny_infer::kernels::bf16_chunked_seq_state_update(key, u, w, state, final_state, gate_opt, false, true, "t", stream, cu_seqlens);
 
         custom::Tensor out = custom::empty_like(value);
-        kernel_api::bf16_gdn_chunked_compute_O(query, state, key, u, out, "t", stream, cu_seqlens);
+        tiny_infer::kernels::bf16_gdn_chunked_compute_O(query, state, key, u, out, "t", stream, cu_seqlens);
         return std::make_pair(std::move(out), std::move(final_state));
     }
 
@@ -129,10 +129,10 @@ std::pair<custom::Tensor, custom::Tensor> GatedDeltaNet::fused_gdn_gating(
 
     if (A_log.dtype == TensorDType::FP32) {
 
-        kernel_api::gdn_gating<float, float>(A_log, dt_bias, a, b, beta, g, num_v_heads, batch_size, seqlen, stream);
+        tiny_infer::kernels::gdn_gating<float, float>(A_log, dt_bias, a, b, beta, g, num_v_heads, batch_size, seqlen, stream);
     }
     else if (A_log.dtype == TensorDType::BF16) {
-        kernel_api::gdn_gating<__nv_bfloat16, __nv_bfloat16>(A_log, dt_bias, a, b, beta, g, num_v_heads, batch_size, seqlen, stream);
+        tiny_infer::kernels::gdn_gating<__nv_bfloat16, __nv_bfloat16>(A_log, dt_bias, a, b, beta, g, num_v_heads, batch_size, seqlen, stream);
     }
     else {
         HOST_ASSERT(false, "Unsupported dtype for GDN Gating");

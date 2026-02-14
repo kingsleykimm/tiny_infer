@@ -10,9 +10,13 @@
 #include <cute/swizzle.hpp>
 #include <cutlass/arch/barrier.h>
 #include <cutlass/arch/reg_reconfig.h>
-#include <tiny_infer/kernels/common/common.hpp>
+#include <tiny_infer/kernels/common/jit_common.hpp>
 #include <tiny_infer/kernels/common/scheduler.cuh>
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
+
+namespace tiny_infer {
+namespace kernels {
+namespace sm90_gdn_compute_o_impl {
 
 template <uint32_t kBatchSize, uint32_t kChunkShape, uint32_t kChunkBlock, uint32_t kNumKHeads, uint32_t kNumVHeads,
           uint32_t SHAPE_K, uint32_t BLOCK_K, uint32_t SHAPE_V, uint32_t BLOCK_V, uint32_t kSwizzleKMode,
@@ -432,3 +436,7 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
     }
   }
 }
+
+}  // namespace sm90_gdn_compute_o_impl
+}  // namespace kernels
+}  // namespace tiny_infer

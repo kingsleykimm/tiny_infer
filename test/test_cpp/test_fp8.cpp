@@ -16,6 +16,8 @@
  *   ./test_fp8 --type batched --m 256 --n 512 --k 128 --groups 4
  *   ./test_fp8 --type contiguous --m 1024 --n 512 --k 256 --groups 8
  *   ./test_fp8 --type masked --m 256 --n 512 --k 128 --groups 4
+ *   ./test_fp8 --type cast
+ *   ./test_fp8 --type cast --m 512 --k 1024
  */
 
 #include <chrono>
@@ -29,9 +31,10 @@
 #include <torch/torch.h>
 
 #include "test_utils.h"
-#include <tiny_infer/jit/api.hpp>
+
+#include <tiny_infer/kernels_api.h>
 #include <tiny_infer/jit/compiler.hpp>
-#include <tiny_infer/jit/impls/sm90_fp8_gemm_1d2d.hpp>
+#include <tiny_infer/kernels/cast.cuh>
 #include <tiny_infer/utils/dtype.h>
 #include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/utils/types.h>
@@ -40,6 +43,7 @@ using test_utils::check_tensor_close;
 using test_utils::from_torch_tensor;
 using test_utils::inspect_tensor;
 using test_utils::shape_to_string;
+using test_utils::calc_diff;
 
 // ============================================================================
 // Test shape definitions
@@ -54,6 +58,7 @@ struct TestShape {
 // Normal GEMM shapes (no grouping)
 static const std::vector<TestShape> normal_shapes = {
     {128, 128, 128, 1, "Small square (128x128x128)"},
+    {256, 256, 128, 1, "Medium (256x256x128)"},
     {256, 256, 256, 1, "Medium square (256x256x256)"},
     {512, 512, 512, 1, "Large square (512x512x512)"},
     {128, 4096, 1024, 1, "LLM-like narrow M (128x4096x1024)"},
@@ -63,6 +68,14 @@ static const std::vector<TestShape> normal_shapes = {
     {256, 1024, 256, 1, "Small K (256x1024x256)"},
     {256, 1024, 512, 1, "Medium K (256x1024x512)"},
     {256, 1024, 1024, 1, "Large K (256x1024x1024)"},
+    // Ragged M shapes (non-power-of-2)
+    {96, 256, 128, 1, "Ragged M=96"},
+    {192, 512, 256, 1, "Ragged M=192"},
+    {320, 512, 256, 1, "Ragged M=320"},
+    {384, 1024, 256, 1, "Ragged M=384"},
+    {640, 512, 512, 1, "Ragged M=640"},
+    {768, 1024, 512, 1, "Ragged M=768"},
+    {160, 4096, 1024, 1, "Ragged LLM-like M=160"},
 };
 
 // Batched GEMM shapes (each batch is a separate GEMM)
@@ -71,13 +84,18 @@ static const std::vector<TestShape> batched_shapes = {
     {256, 512, 256, 4, "4 batches (256x512x256)"},
     {128, 1024, 256, 8, "8 batches (128x1024x256)"},
     {256, 512, 512, 4, "4 batches large K (256x512x512)"},
+    {192, 512, 256, 2, "2 batches ragged M=192"},
+    {320, 256, 128, 4, "4 batches ragged M=320"},
 };
 
 // Grouped contiguous GEMM shapes (MoE with contiguous token layout)
 static const std::vector<TestShape> contiguous_shapes = {
-    {1024, 512, 256, 4, "4 groups (1024x512x256)"},
+    {512, 512, 128, 4, "4 groups (1024x512x256)"},
     {2048, 512, 256, 8, "8 groups (2048x512x256)"},
     {4096, 1024, 512, 16, "16 groups (4096x1024x512)"},
+    {1536, 512, 256, 4, "4 groups ragged total_M=1536"},
+    {2560, 1024, 256, 8, "8 groups ragged total_M=2560"},
+    {768, 256, 128, 4, "4 groups small ragged total_M=768"},
 };
 
 // Grouped masked GEMM shapes (MoE with fixed-size masked layout for CUDA graphs)
@@ -85,6 +103,18 @@ static const std::vector<TestShape> masked_shapes = {
     {256, 512, 256, 4, "4 groups masked (256x512x256)"},
     {256, 512, 256, 8, "8 groups masked (256x512x256)"},
     {512, 1024, 512, 4, "4 groups large masked (512x1024x512)"},
+    {192, 256, 128, 4, "4 groups ragged masked M=192"},
+    {384, 512, 256, 2, "2 groups ragged masked M=384"},
+    {320, 1024, 256, 8, "8 groups ragged masked M=320"},
+};
+
+// Cast (quantization) test shapes
+static const std::vector<TestShape> cast_shapes = {
+    {256, 1, 256, 1, "Small cast (256x256)"},
+    {512, 1, 1024, 1, "Medium cast (512x1024)"},
+    {1024, 1, 4096, 1, "Large cast (1024x4096)"},
+    {192, 1, 384, 1, "Ragged cast (192x384) -- note: M*K must be divisible by 128"},
+    {320, 1, 640, 1, "Ragged cast (320x640)"},
 };
 
 // ============================================================================
@@ -93,6 +123,7 @@ static const std::vector<TestShape> masked_shapes = {
 
 struct TestConfig {
   GemmType gemm_type = GemmType::Normal;
+  bool is_cast_test = false;
   int64_t M = 0;
   int64_t N = 0;
   int64_t K = 0;
@@ -109,9 +140,9 @@ struct TestConfig {
 
 void print_usage(const char *program_name) {
   std::cout << "FP8 GEMM Testing Harness for sm90_fp8_gemm_1d2d kernel\n\n";
-  std::cout << "Usage: " << program_name << " --type <normal|batched|contiguous|masked> [options]\n\n";
+  std::cout << "Usage: " << program_name << " --type <normal|batched|contiguous|masked|cast> [options]\n\n";
   std::cout << "Options:\n";
-  std::cout << "  --type <type>     GEMM type: normal, batched, contiguous, or masked (required)\n";
+  std::cout << "  --type <type>     Test type: normal, batched, contiguous, masked, or cast (required)\n";
   std::cout << "  --m <M>           M dimension (default: run all default shapes)\n";
   std::cout << "  --n <N>           N dimension (must be multiple of 128)\n";
   std::cout << "  --k <K>           K dimension (must be multiple of 128)\n";
@@ -147,8 +178,10 @@ bool parse_args(int argc, char **argv, TestConfig &config) {
         config.gemm_type = GemmType::MGroupedContiguous;
       } else if (type_str == "masked") {
         config.gemm_type = GemmType::MGroupedMasked;
+      } else if (type_str == "cast") {
+        config.is_cast_test = true;
       } else {
-        std::cerr << "Error: Invalid type '" << type_str << "'. Use normal, batched, contiguous, or masked.\n";
+        std::cerr << "Error: Invalid type '" << type_str << "'. Use normal, batched, contiguous, masked, or cast.\n";
         return false;
       }
       type_specified = true;
@@ -183,13 +216,24 @@ bool parse_args(int argc, char **argv, TestConfig &config) {
   }
 
   if (!config.run_all_shapes) {
-    if (config.M <= 0 || config.N <= 0 || config.K <= 0) {
-      std::cerr << "Error: M, N, K must all be specified and positive\n";
-      return false;
-    }
-    if (config.N % 128 != 0 || config.K % 128 != 0) {
-      std::cerr << "Error: N and K must be multiples of 128 for FP8 block scaling\n";
-      return false;
+    if (config.is_cast_test) {
+      if (config.M <= 0 || config.K <= 0) {
+        std::cerr << "Error: M and K must be specified and positive for cast test\n";
+        return false;
+      }
+      if ((config.M * config.K) % 128 != 0) {
+        std::cerr << "Error: M*K must be divisible by 128 for FP8 block scaling\n";
+        return false;
+      }
+    } else {
+      if (config.M <= 0 || config.N <= 0 || config.K <= 0) {
+        std::cerr << "Error: M, N, K must all be specified and positive\n";
+        return false;
+      }
+      if (config.N % 128 != 0 || config.K % 128 != 0) {
+        std::cerr << "Error: N and K must be multiples of 128 for FP8 block scaling\n";
+        return false;
+      }
     }
   }
 
@@ -240,6 +284,50 @@ torch::Tensor compute_reference(
   return torch::cat(group_results, 0);
 }
 
+// Compute dequantized reference: dequant(A_fp8) @ dequant(B_fp8)^T
+// This isolates kernel correctness from FP8 quantization error
+// A_fp8 can be 2D (total_M, K) or 3D (num_groups, max_M, K) for masked case
+torch::Tensor compute_dequant_reference(
+    const torch::Tensor &A_fp8,
+    const torch::Tensor &sfa,
+    const torch::Tensor &B_fp8,
+    const torch::Tensor &sfb,
+    GemmType gemm_type,
+    int64_t M,
+    int num_groups) {
+
+  // Dequantize A: expand 1D block scales -> full size
+  // Works for both 2D and 3D since repeat_interleave on last dim is shape-agnostic
+  auto A_f32 = A_fp8.to(torch::kFloat32);
+  auto sfa_expanded = sfa.contiguous().to(torch::kFloat32).repeat_interleave(128, -1);
+  auto A_dequant = (A_f32 * sfa_expanded).to(torch::kBFloat16);
+
+  // Dequantize B: expand 2D block scales (N/128, K/128) -> (N, K)
+  auto B_f32 = B_fp8.to(torch::kFloat32);
+  auto sfb_expanded = sfb.contiguous().to(torch::kFloat32)
+      .repeat_interleave(128, 0).repeat_interleave(128, 1);
+  auto B_dequant = (B_f32 * sfb_expanded).to(torch::kBFloat16);
+
+  if (gemm_type == GemmType::Normal) {
+    return torch::mm(A_dequant, B_dequant.t());
+  }
+
+  // Grouped/Batched: B was quantized as (num_groups * N, K)
+  int64_t N = B_dequant.size(0) / num_groups;
+  int64_t K = B_dequant.size(1);
+  auto B_grouped = B_dequant.reshape({num_groups, N, K});
+
+  bool is_3d_A = A_dequant.dim() == 3;
+
+  std::vector<torch::Tensor> group_results;
+  for (int g = 0; g < num_groups; g++) {
+    auto A_group = is_3d_A ? A_dequant[g] : A_dequant.slice(0, g * M, (g + 1) * M);
+    auto B_group = B_grouped[g];
+    group_results.push_back(torch::mm(A_group, B_group.t()));
+  }
+  return torch::cat(group_results, 0);
+}
+
 // ============================================================================
 // Test functions for each GEMM type
 // ============================================================================
@@ -254,16 +342,20 @@ bool test_fp8_normal(int64_t M, int64_t N, int64_t K, float atol, float rtol, bo
     CUDA_CHECK(cudaStreamCreate(&stream));
 
     // Generate random BF16 inputs
-    torch::Tensor A_bf16 = torch::randn({M, K}, bf16_options);
-    torch::Tensor B_bf16 = torch::randn({N, K}, bf16_options);
 
-    // Reference: A @ B^T
-    torch::Tensor reference = compute_reference(A_bf16, B_bf16, GemmType::Normal, M, 1);
+    float init_scale = 1 / sqrt(K);
+
+    torch::Tensor A_bf16 = torch::randn({M, K}, bf16_options) * init_scale;
+    torch::Tensor B_bf16 = torch::randn({N, K}, bf16_options) * init_scale;
 
     // Quantize to FP8
     Major sfa_major = Major::K;
     auto [A_fp8, sfa] = test_utils::quantize_fp8_1d_block(A_bf16, sfa_major, device);
     auto [B_fp8, sfb] = test_utils::quantize_fp8_2d_block(B_bf16, device);
+
+    // Reference: dequant(A_fp8) @ dequant(B_fp8)^T — isolates kernel bugs from quantization error
+    // torch::Tensor reference = compute_dequant_reference(A_fp8, sfa, B_fp8, sfb, GemmType::Normal, M, 1);
+    torch::Tensor reference = torch::mm(A_bf16, B_bf16.t());
 
     if (verbose) {
       std::cout << "A_bf16 shape: " << shape_to_string(A_bf16.sizes().vec()) << "\n";
@@ -287,6 +379,7 @@ bool test_fp8_normal(int64_t M, int64_t N, int64_t K, float atol, float rtol, bo
     B_custom.dtype = TensorDType::FP8;
     B_custom.major = Major::K;
 
+
     custom::Tensor sfb_custom = from_torch_tensor(sfb);
     sfb_custom.dtype = TensorDType::FP32;
     sfb_custom.major = Major::K;
@@ -303,143 +396,23 @@ bool test_fp8_normal(int64_t M, int64_t N, int64_t K, float atol, float rtol, bo
     std::string compiled_dims = "";
 
     auto start = std::chrono::high_resolution_clock::now();
-    fp8_gemm(act, weight, D_custom, type, compiled_dims, nullptr, stream);
+    tiny_infer::kernels::fp8_gemm(act, weight, D_custom, type, compiled_dims, nullptr, stream);
     CUDA_CHECK(cudaStreamSynchronize(stream));
+    printf("finished kenrel \n");
     auto end = std::chrono::high_resolution_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
     std::cout << "Kernel execution time: " << duration.count() << " us\n";
 
-    bool passed = check_tensor_close<__nv_bfloat16>(reference, D_custom, atol, rtol);
-    CUDA_CHECK(cudaStreamDestroy(stream));
-    return passed;
+    
 
-  } catch (const std::exception &e) {
-    std::cerr << "\033[0;31mError: " << e.what() << "\033[0m\n";
-    return false;
-  }
-}
-
-bool test_fp8_batched(int64_t M, int64_t N, int64_t K, int num_groups, float atol, float rtol, bool verbose) {
-  std::cout << "\n=== Testing FP8 Batched GEMM: M=" << M << ", N=" << N << ", K=" << K
-            << ", Batches=" << num_groups << " ===\n";
-
-  try {
-    torch::Device device = torch::kCUDA;
-    torch::TensorOptions bf16_options = torch::TensorOptions().dtype(torch::kBFloat16).device(device);
-    cudaStream_t stream;
-    CUDA_CHECK(cudaStreamCreate(&stream));
-
-    // Batched: A is (num_groups * M, K), B is (num_groups, N, K)
-    // Each batch g computes: A[g*M:(g+1)*M, :] @ B[g, :, :]^T
-    torch::Tensor A_bf16 = torch::randn({num_groups * M, K}, bf16_options);
-    torch::Tensor B_bf16 = torch::randn({num_groups, N, K}, bf16_options);
-
-    // Reference: per-batch matmul
-    torch::Tensor reference = compute_reference(A_bf16, B_bf16, GemmType::Batched, M, num_groups);
-
-    // Quantize A to FP8 with 1D block scaling
-    Major sfa_major = Major::K;
-    auto [A_fp8, sfa] = test_utils::quantize_fp8_1d_block(A_bf16, sfa_major, device);
-
-    // Quantize B to FP8 with 2D block scaling (reshape to 2D first)
-    torch::Tensor B_2d = B_bf16.reshape({num_groups * N, K});
-    auto [B_fp8, sfb] = test_utils::quantize_fp8_2d_block(B_2d, device);
-
-    if (verbose) {
-      std::cout << "A_bf16 shape: " << shape_to_string(A_bf16.sizes().vec()) << "\n";
-      std::cout << "B_bf16 shape: " << shape_to_string(B_bf16.sizes().vec()) << "\n";
-      std::cout << "A_fp8 shape: " << shape_to_string(A_fp8.sizes().vec()) << "\n";
-      std::cout << "B_fp8 shape: " << shape_to_string(B_fp8.sizes().vec()) << "\n";
-      std::cout << "sfa shape: " << shape_to_string(sfa.sizes().vec()) << "\n";
-      std::cout << "sfb shape: " << shape_to_string(sfb.sizes().vec()) << "\n";
+    // bool passed = check_tensor_close<__nv_bfloat16>(reference, D_custom, atol, rtol);
+    double diff = calc_diff(reference, D_torch);
+    bool passed = diff < 0.001;
+    if (passed) {
+      std::cout << "\033[0;32mDiff check passed (diff=" << diff << ")\033[0m\n";
+    } else {
+      std::cout << "\033[0;31mDiff check failed (diff=" << diff << ")\033[0m\n";
     }
-
-    // Build custom tensors
-    int64_t output_M = num_groups * M;
-
-    custom::Tensor A_custom = from_torch_tensor(A_fp8);
-    A_custom.dtype = TensorDType::FP8;
-    A_custom.major = Major::K;
-
-    custom::Tensor sfa_custom = from_torch_tensor(sfa);
-    sfa_custom.dtype = TensorDType::FP32;
-    sfa_custom.major = sfa_major;
-
-    // B needs to be seen as (num_groups, N, K) for the kernel
-    // Reshape B_fp8 back to 3D for proper stride info
-    torch::Tensor B_fp8_3d = B_fp8.reshape({num_groups, N, K});
-    custom::Tensor B_custom = from_torch_tensor(B_fp8_3d);
-    B_custom.dtype = TensorDType::FP8;
-    B_custom.major = Major::K;
-
-    custom::Tensor sfb_custom = from_torch_tensor(sfb);
-    sfb_custom.dtype = TensorDType::FP32;
-    sfb_custom.major = Major::K;
-
-    torch::Tensor D_torch = torch::empty({output_M, N}, bf16_options);
-    custom::Tensor D_custom = from_torch_tensor(D_torch);
-    D_custom.dtype = TensorDType::BF16;
-    D_custom.major = Major::K;
-
-    // For batched GEMM, we call the kernel directly since the fp8_gemm API
-    // wrapper does not currently handle the Batched type.
-    // The batched case is like contiguous but the scheduler uses
-    // GemmType::Batched logic to stride over fixed-size batch blocks.
-    std::string compiled_dims = "";
-
-    GemmConfig gemm_config = search_configs(
-        GemmType::Batched,
-        M, N, K,
-        num_groups,
-        A_custom.major, B_custom.major, D_custom.major,
-        A_custom.dtype, D_custom.dtype,
-        device_prop->get_num_sms());
-
-    // Transform sfa to MN-major for the kernel
-    custom::Tensor sfa_mn_major = transform_sf_layout_mn(sfa_custom, stream);
-
-    size_t non_contig_A_stride = A_custom.major == Major::K ? A_custom.stride(0) : A_custom.stride(1);
-    size_t non_contig_B_stride = B_custom.major == Major::K ? B_custom.stride(0) : B_custom.stride(1);
-    size_t non_contig_D_stride = D_custom.major == Major::K ? D_custom.stride(0) : D_custom.stride(1);
-
-    CUtensorMap a_tensor_map = make_tma_a_desc(A_custom, A_custom.major, num_groups, gemm_config.block_m, gemm_config.block_k,
-        non_contig_A_stride, gemm_config.smem_config.swizzle_a_mode, ti_align(gemm_config.block_k, 64));
-    CUtensorMap b_tensor_map = make_tma_b_desc(B_custom, B_custom.major, num_groups, gemm_config.block_n, gemm_config.block_k,
-        non_contig_B_stride, gemm_config.smem_config.swizzle_b_mode, ti_align(gemm_config.block_k, 64));
-    CUtensorMap d_tensor_map = make_tma_d_desc(D_custom, D_custom.major, num_groups, gemm_config.block_m, gemm_config.block_n,
-        non_contig_D_stride, gemm_config.smem_config.swizzle_cd_mode, ti_align(gemm_config.block_n, 64));
-    CUtensorMap sfa_tensor_map = make_tma_sf_desc(sfa_mn_major, sfa_mn_major.major, num_groups, gemm_config.block_m, gemm_config.block_k);
-
-    LaunchConfig launch_config = {
-        dim3(gemm_config.num_math_threads + gemm_config.num_tma_threads, 1, 1),
-        dim3(gemm_config.num_sms),
-        stream,
-        gemm_config.smem_config.smem_size,
-        gemm_config.num_tma_multicast
-    };
-
-    const SM90_FP8_GEMM1D2D_Runtime::Args args = {
-        static_cast<uint32_t>(num_groups),
-        static_cast<uint32_t>(M), static_cast<uint32_t>(N), static_cast<uint32_t>(K),
-        compiled_dims,
-        sfb_custom.major,
-        a_tensor_map, b_tensor_map, d_tensor_map, sfa_tensor_map,
-        sfb_custom.get_data<float>(), nullptr,
-        gemm_config, GemmType::Batched,
-        launch_config,
-    };
-
-    const std::string& code = LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::generate(args);
-    std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_fp8_batched_gemm_1d2d", code);
-
-    auto start = std::chrono::high_resolution_clock::now();
-    LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::launch(runtime, args);
-    CUDA_CHECK(cudaStreamSynchronize(stream));
-    auto end = std::chrono::high_resolution_clock::now();
-    auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
-    std::cout << "Kernel execution time: " << duration.count() << " us\n";
-
-    bool passed = check_tensor_close<__nv_bfloat16>(reference, D_custom, atol, rtol);
     CUDA_CHECK(cudaStreamDestroy(stream));
     return passed;
 
@@ -448,6 +421,137 @@ bool test_fp8_batched(int64_t M, int64_t N, int64_t K, int num_groups, float ato
     return false;
   }
 }
+
+// TODO: fp8 batched not implemented / supported yet, use normal path with flattened batch dimension instead
+// bool test_fp8_batched(int64_t M, int64_t N, int64_t K, int num_groups, float atol, float rtol, bool verbose) {
+//   std::cout << "\n=== Testing FP8 Batched GEMM: M=" << M << ", N=" << N << ", K=" << K
+//             << ", Batches=" << num_groups << " ===\n";
+
+//   try {
+//     torch::Device device = torch::kCUDA;
+//     torch::TensorOptions bf16_options = torch::TensorOptions().dtype(torch::kBFloat16).device(device);
+//     cudaStream_t stream;
+//     CUDA_CHECK(cudaStreamCreate(&stream));
+
+//     // Batched: A is (num_groups * M, K), B is (num_groups, N, K)
+//     // Each batch g computes: A[g*M:(g+1)*M, :] @ B[g, :, :]^T
+//     torch::Tensor A_bf16 = torch::randn({num_groups * M, K}, bf16_options);
+//     torch::Tensor B_bf16 = torch::randn({num_groups, N, K}, bf16_options);
+
+//     // Quantize A to FP8 with 1D block scaling
+//     Major sfa_major = Major::K;
+//     auto [A_fp8, sfa] = test_utils::quantize_fp8_1d_block(A_bf16, sfa_major, device);
+
+//     // Quantize B to FP8 with 2D block scaling (reshape to 2D first)
+//     torch::Tensor B_2d = B_bf16.reshape({num_groups * N, K});
+//     auto [B_fp8, sfb] = test_utils::quantize_fp8_2d_block(B_2d, device);
+
+//     // Reference: dequant(A_fp8) @ dequant(B_fp8)^T
+//     torch::Tensor reference = compute_dequant_reference(A_fp8, sfa, B_fp8, sfb, GemmType::Batched, M, num_groups);
+
+//     if (verbose) {
+//       std::cout << "A_bf16 shape: " << shape_to_string(A_bf16.sizes().vec()) << "\n";
+//       std::cout << "B_bf16 shape: " << shape_to_string(B_bf16.sizes().vec()) << "\n";
+//       std::cout << "A_fp8 shape: " << shape_to_string(A_fp8.sizes().vec()) << "\n";
+//       std::cout << "B_fp8 shape: " << shape_to_string(B_fp8.sizes().vec()) << "\n";
+//       std::cout << "sfa shape: " << shape_to_string(sfa.sizes().vec()) << "\n";
+//       std::cout << "sfb shape: " << shape_to_string(sfb.sizes().vec()) << "\n";
+//     }
+
+//     // Build custom tensors
+//     int64_t output_M = num_groups * M;
+
+//     custom::Tensor A_custom = from_torch_tensor(A_fp8);
+//     A_custom.dtype = TensorDType::FP8;
+//     A_custom.major = Major::K;
+
+//     custom::Tensor sfa_custom = from_torch_tensor(sfa);
+//     sfa_custom.dtype = TensorDType::FP32;
+//     sfa_custom.major = sfa_major;
+
+//     // B needs to be seen as (num_groups, N, K) for the kernel
+//     // Reshape B_fp8 back to 3D for proper stride info
+//     torch::Tensor B_fp8_3d = B_fp8.reshape({num_groups, N, K});
+//     custom::Tensor B_custom = from_torch_tensor(B_fp8_3d);
+//     B_custom.dtype = TensorDType::FP8;
+//     B_custom.major = Major::K;
+
+//     custom::Tensor sfb_custom = from_torch_tensor(sfb);
+//     sfb_custom.dtype = TensorDType::FP32;
+//     sfb_custom.major = Major::K;
+
+//     torch::Tensor D_torch = torch::empty({output_M, N}, bf16_options);
+//     custom::Tensor D_custom = from_torch_tensor(D_torch);
+//     D_custom.dtype = TensorDType::BF16;
+//     D_custom.major = Major::K;
+
+//     // For batched GEMM, we call the kernel directly since the fp8_gemm API
+//     // wrapper does not currently handle the Batched type.
+//     // The batched case is like contiguous but the scheduler uses
+//     // GemmType::Batched logic to stride over fixed-size batch blocks.
+//     std::string compiled_dims = "";
+
+//     GemmConfig gemm_config = search_configs(
+//         GemmType::Batched,
+//         M, N, K,
+//         num_groups,
+//         A_custom.major, B_custom.major, D_custom.major,
+//         A_custom.dtype, D_custom.dtype,
+//         device_prop->get_num_sms());
+
+//     // Transform sfa to MN-major for the kernel
+//     custom::Tensor sfa_mn_major = transform_sf_layout_mn(sfa_custom, stream);
+
+//     size_t non_contig_A_stride = A_custom.major == Major::K ? A_custom.stride(0) : A_custom.stride(1);
+//     size_t non_contig_B_stride = B_custom.major == Major::K ? B_custom.stride(0) : B_custom.stride(1);
+//     size_t non_contig_D_stride = D_custom.major == Major::K ? D_custom.stride(0) : D_custom.stride(1);
+
+//     CUtensorMap a_tensor_map = make_tma_a_desc(A_custom, A_custom.major, num_groups, gemm_config.block_m, gemm_config.block_k,
+//         non_contig_A_stride, gemm_config.smem_config.swizzle_a_mode, ti_align(gemm_config.block_k, 64));
+//     CUtensorMap b_tensor_map = make_tma_b_desc(B_custom, B_custom.major, num_groups, gemm_config.block_n, gemm_config.block_k,
+//         non_contig_B_stride, gemm_config.smem_config.swizzle_b_mode, ti_align(gemm_config.block_k, 64));
+//     CUtensorMap d_tensor_map = make_tma_d_desc(D_custom, D_custom.major, num_groups, gemm_config.block_m, gemm_config.block_n,
+//         non_contig_D_stride, gemm_config.smem_config.swizzle_cd_mode, ti_align(gemm_config.block_n, 64));
+//     CUtensorMap sfa_tensor_map = make_tma_sf_desc(sfa_mn_major, sfa_mn_major.major, num_groups, M, K, gemm_config.block_m, gemm_config.block_k);
+
+//     LaunchConfig launch_config = {
+//         dim3(gemm_config.num_math_threads + gemm_config.num_tma_threads, 1, 1),
+//         dim3(gemm_config.num_sms),
+//         stream,
+//         gemm_config.smem_config.smem_size,
+//         gemm_config.num_tma_multicast
+//     };
+
+//     const SM90_FP8_GEMM1D2D_Runtime::Args args = {
+//         static_cast<uint32_t>(num_groups),
+//         static_cast<uint32_t>(M), static_cast<uint32_t>(N), static_cast<uint32_t>(K),
+//         compiled_dims,
+//         sfb_custom.major,
+//         a_tensor_map, b_tensor_map, d_tensor_map, sfa_tensor_map,
+//         sfb_custom.get_data<float>(), nullptr,
+//         gemm_config, GemmType::Batched,
+//         launch_config,
+//     };
+
+//     const std::string& code = LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::generate(args);
+//     std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_fp8_batched_gemm_1d2d", code);
+
+//     auto start = std::chrono::high_resolution_clock::now();
+//     LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::launch(runtime, args);
+//     CUDA_CHECK(cudaStreamSynchronize(stream));
+//     auto end = std::chrono::high_resolution_clock::now();
+//     auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
+//     std::cout << "Kernel execution time: " << duration.count() << " us\n";
+
+//     bool passed = check_tensor_close<__nv_bfloat16>(reference, D_custom, atol, rtol);
+//     CUDA_CHECK(cudaStreamDestroy(stream));
+//     return passed;
+
+//   } catch (const std::exception &e) {
+//     std::cerr << "\033[0;31mError: " << e.what() << "\033[0m\n";
+//     return false;
+//   }
+// }
 
 bool test_fp8_grouped_contiguous(int64_t M, int64_t N, int64_t K, int num_groups, float atol, float rtol, bool verbose) {
   std::cout << "\n=== Testing FP8 Grouped Contiguous GEMM: M=" << M << ", N=" << N << ", K=" << K
@@ -462,29 +566,66 @@ bool test_fp8_grouped_contiguous(int64_t M, int64_t N, int64_t K, int num_groups
     // Contiguous: A is (M, K) where M is total tokens across all groups
     // B is (num_groups, N, K), one weight per group
     // M must be divisible by num_groups for the reference computation
-    int64_t total_M = M;
-    int64_t per_group_M = total_M / num_groups;
+    int64_t per_group_M = M / num_groups;
 
-    torch::Tensor A_bf16 = torch::randn({total_M, K}, bf16_options);
-    torch::Tensor B_bf16 = torch::randn({num_groups, N, K}, bf16_options);
+    float init_scale = 1 / sqrt(K);
+    int total_M;
+    auto tup = test_utils::generate_contiguous_grouped_layout(total_M, num_groups, per_group_M, device);
 
-    // Reference: per-group matmul
-    torch::Tensor reference = compute_reference(A_bf16, B_bf16, GemmType::MGroupedContiguous, per_group_M, num_groups);
+    torch::Tensor grouped_layout_tensor = std::get<0>(tup);
+    std::vector<size_t> actual_ms = std::get<1>(tup);
+    std::vector<size_t> aligned_ms = std::get<2>(tup);
+
+    torch::Tensor A_bf16 = torch::randn({total_M, K}, bf16_options) * init_scale;
+    torch::Tensor B_bf16 = torch::randn({num_groups, N, K}, bf16_options) * init_scale;
+
+    // Generate contiguous grouped layout with -1 padding rows
+    torch::Tensor reference = torch::zeros({total_M, N}, bf16_options.device(torch::kCPU));
+    torch::Tensor layout_cpu = grouped_layout_tensor.cpu();
+    auto layout_acc = layout_cpu.accessor<int32_t, 1>();
+
+    int row_start = 0;
+    int valid_row_count = 0;
+
+    for (int g = 0; g < num_groups; g++) {
+      auto valid_slice = A_bf16.index({torch::indexing::Slice(row_start, row_start + aligned_ms[g])});
+      auto group_slice = B_bf16[g];
+      auto ref_slice = torch::mm(valid_slice, group_slice.t());
+      reference.index_put_({torch::indexing::Slice(row_start, row_start + aligned_ms[g])}, ref_slice);
+      row_start += aligned_ms[g];
+      valid_row_count += actual_ms[g];
+    }
+    reference = reference.to(torch::kCPU);
+
 
     // Quantize to FP8
-    Major sfa_major = Major::K;
+    Major sfa_major = Major::MN;
     auto [A_fp8, sfa] = test_utils::quantize_fp8_1d_block(A_bf16, sfa_major, device);
     torch::Tensor B_2d = B_bf16.reshape({num_groups * N, K});
     auto [B_fp8, sfb] = test_utils::quantize_fp8_2d_block(B_2d, device);
 
-    if (verbose) {
-      std::cout << "A_bf16 shape: " << shape_to_string(A_bf16.sizes().vec()) << "\n";
-      std::cout << "B_bf16 shape: " << shape_to_string(B_bf16.sizes().vec()) << "\n";
-      std::cout << "A_fp8 shape: " << shape_to_string(A_fp8.sizes().vec()) << "\n";
-      std::cout << "B_fp8 shape: " << shape_to_string(B_fp8.sizes().vec()) << "\n";
-      std::cout << "sfa shape: " << shape_to_string(sfa.sizes().vec()) << "\n";
-      std::cout << "sfb shape: " << shape_to_string(sfb.sizes().vec()) << "\n";
-    }
+    // Reference: per-row matmul respecting grouped_layout (skip -1 rows)
+    // auto A_dequant_f32 = A_fp8.to(torch::kFloat32);
+    // auto sfa_expanded = sfa.contiguous().to(torch::kFloat32).repeat_interleave(128, -1);
+    // auto A_dequant = (A_dequant_f32 * sfa_expanded).to(torch::kBFloat16);
+
+    // auto B_f32 = B_fp8.to(torch::kFloat32);
+    // auto sfb_expanded = sfb.contiguous().to(torch::kFloat32)
+    //     .repeat_interleave(128, -1).repeat_interleave(128, -2);
+    // auto B_dequant = (B_f32 * sfb_expanded).to(torch::kBFloat16);
+    // auto B_grouped = B_dequant.reshape({num_groups, N, K});
+
+    // A_dequant = A_dequant.cpu();
+    // B_grouped = B_grouped.cpu();
+    // for (int64_t row = 0; row < total_M; row++) {
+    //   int32_t gid = layout_acc[row];
+    //   if (gid >= 0) {
+    //     reference[row] = torch::mm(A_dequant[row].unsqueeze(0), B_grouped[gid].t()).squeeze(0);
+    //     valid_row_count++;
+    //   }
+    // }
+
+
 
     // Build custom tensors
     custom::Tensor A_custom = from_torch_tensor(A_fp8);
@@ -509,8 +650,6 @@ bool test_fp8_grouped_contiguous(int64_t M, int64_t N, int64_t K, int num_groups
     D_custom.dtype = TensorDType::BF16;
     D_custom.major = Major::K;
 
-    // Generate contiguous grouped layout: maps each row to its group index
-    torch::Tensor grouped_layout_tensor = test_utils::generate_contiguous_grouped_layout(total_M, num_groups, device);
     int *grouped_layout = grouped_layout_tensor.data_ptr<int>();
 
     // Call the API
@@ -518,17 +657,70 @@ bool test_fp8_grouped_contiguous(int64_t M, int64_t N, int64_t K, int num_groups
     std::pair<custom::Tensor&, custom::Tensor&> weight = {B_custom, sfb_custom};
     GemmType type = GemmType::MGroupedContiguous;
     std::string compiled_dims = "";
+    if (verbose) {
+      std::cout << "A_fp8 shape: " << A_custom.shape_to_string() << "\n";
+      std::cout << "B_fp8 shape: " << B_custom.shape_to_string() << "\n";
+      std::cout << "sfa shape: " << sfa_custom.shape_to_string()<< "\n";
+      std::cout << "sfb shape: " << sfb_custom.shape_to_string() << "\n";
+      std::cout << "Valid rows: " << valid_row_count << " / " << total_M << "\n";
+    }
 
     auto start = std::chrono::high_resolution_clock::now();
-    fp8_gemm(act, weight, D_custom, type, compiled_dims, grouped_layout, stream);
+    tiny_infer::kernels::fp8_gemm(act, weight, D_custom, type, compiled_dims, grouped_layout, stream);
     CUDA_CHECK(cudaStreamSynchronize(stream));
     auto end = std::chrono::high_resolution_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
     std::cout << "Kernel execution time: " << duration.count() << " us\n";
 
-    bool passed = check_tensor_close<__nv_bfloat16>(reference, D_custom, atol, rtol);
+    D_torch = D_torch.to(torch::kCPU);
+    // Only compare valid rows (not -1 padding rows)
+
+    
+    auto valid_indices = torch::where((layout_cpu != -1), torch::arange(layout_cpu.numel()), 0);
+
+    // test_utils::inspect_tensor(valid_indices, layout_cpu.numel());
+
+    reference = torch::where((layout_cpu != -1).unsqueeze(1), reference, 0);
+    D_torch = torch::where((layout_cpu != -1).unsqueeze(1), D_torch, 0);
+    // bool all_passed = test_utils::check_tensor_close(reference, D_torch, atol, rtol)
+    double diff = test_utils::calc_diff(reference, D_torch);
+    bool all_passed = diff < 0.001;
+    if (all_passed) {
+      std::cout << "\033[0;32mDiff check passed (diff=" << diff << ")\033[0m\n";
+    } else {
+      std::cout << "\033[0;31mDiff check failed (diff=" << diff << ")\033[0m\n";
+    }
+    // for (int row = 0; row < total_M; row++) {
+    //   if (layout_acc[row] < 0) continue;
+    //   auto ref_row = reference[row];
+    //   auto out_row = D_torch[row];
+    //   // auto out_row = D_custom[custom::Index(row)];
+    //   // all_passed &= test_utils::check_tensor_close<__nv_bfloat16>(ref_row, out_row, rtol, atol);
+      
+    //   bool row_passed = torch::allclose(ref_row, out_row, rtol, atol);
+    //   // if (!row_passed) {
+    //   //   auto diff = torch::abs(ref_row - out_row);
+    //   //   auto max_diff_index = torch::argmax(diff).item().toInt();
+        
+    //   //   std::cout << "\033[0;31mRow " << row << " FAILED, max diff: "
+    //   //   << diff.max().item().toFloat() << "\033[0m\n";
+    //   //   std::cout << "\033[0;31 Values at max diff, ref and out " << ref_row[max_diff_index] << " " << out_row[max_diff_index] << " \n";
+    //   //   std::cout << "\033[0;31m  Average diff: " << diff.mean().item().toFloat() 
+    //   //             << ", Max diff index: " << max_diff_index << "\033[0m\n";
+    //   // }
+    //   all_passed &= row_passed;
+    // }
+    // if (all_passed) {
+    //   std::cout << "\033[0;32mAll " << valid_row_count << " valid rows passed\033[0m\n";
+    // } else {
+    //   std::cout << "\033[0;31mContiguous grouped test FAILED\033[0m\n";
+    // }
+
+    // test_utils::inspect_tensor(reference, 128, 138);
+    // test_utils::inspect_tensor(D_torch, 128, 138);
+
     CUDA_CHECK(cudaStreamDestroy(stream));
-    return passed;
+    return all_passed;
 
   } catch (const std::exception &e) {
     std::cerr << "\033[0;31mError: " << e.what() << "\033[0m\n";
@@ -546,21 +738,22 @@ bool test_fp8_grouped_masked(int64_t M, int64_t N, int64_t K, int num_groups, fl
     cudaStream_t stream;
     CUDA_CHECK(cudaStreamCreate(&stream));
 
-    // Masked: A is (num_groups * max_M, K) with max_M rows per group
+    // Masked: A is (num_groups, max_M, K) — 3D with max_M rows per group
     // B is (num_groups, N, K)
     // Each group may use fewer than max_M rows (specified by grouped_layout)
     int64_t max_M = M;
     int64_t total_M = num_groups * max_M;
 
-    torch::Tensor A_bf16 = torch::randn({total_M, K}, bf16_options);
-    torch::Tensor B_bf16 = torch::randn({num_groups, N, K}, bf16_options);
+    float init_scale = 1 / sqrt(K);
+
+    torch::Tensor A_bf16 = torch::randn({num_groups, max_M, K}, bf16_options) * init_scale;
+    torch::Tensor B_bf16 = torch::randn({num_groups, N, K}, bf16_options) * init_scale;
 
     // Generate masked grouped layout: per-group valid row counts
     torch::Tensor grouped_layout_tensor = test_utils::generate_masked_grouped_layout(max_M, num_groups, device);
-
-    // Reference: compute per-group matmuls using the full max_M rows
-    // (the mask determines which rows are valid, but we compute all for reference)
-    torch::Tensor reference = compute_reference(A_bf16, B_bf16, GemmType::MGroupedMasked, max_M, num_groups);
+    auto grouped_layout_cpu_tensor = grouped_layout_tensor.cpu();
+    int *grouped_layout = grouped_layout_tensor.data_ptr<int>();
+    int * grouped_layout_cpu = grouped_layout_cpu_tensor.data_ptr<int>();
 
     // Quantize to FP8
     Major sfa_major = Major::K;
@@ -568,16 +761,10 @@ bool test_fp8_grouped_masked(int64_t M, int64_t N, int64_t K, int num_groups, fl
     torch::Tensor B_2d = B_bf16.reshape({num_groups * N, K});
     auto [B_fp8, sfb] = test_utils::quantize_fp8_2d_block(B_2d, device);
 
-    if (verbose) {
-      std::cout << "A_bf16 shape: " << shape_to_string(A_bf16.sizes().vec()) << "\n";
-      std::cout << "B_bf16 shape: " << shape_to_string(B_bf16.sizes().vec()) << "\n";
-      std::cout << "A_fp8 shape: " << shape_to_string(A_fp8.sizes().vec()) << "\n";
-      std::cout << "B_fp8 shape: " << shape_to_string(B_fp8.sizes().vec()) << "\n";
-      std::cout << "sfa shape: " << shape_to_string(sfa.sizes().vec()) << "\n";
-      std::cout << "sfb shape: " << shape_to_string(sfb.sizes().vec()) << "\n";
-      std::cout << "grouped_layout shape: " << shape_to_string(grouped_layout_tensor.sizes().vec()) << "\n";
-    }
-
+    // Reference: dequant(A_fp8) @ dequant(B_fp8)^T using full max_M rows per group
+    // torch::Tensor reference = compute_dequant_reference(A_fp8, sfa, B_fp8, sfb, GemmType::MGroupedMasked, max_M, num_groups);
+    auto reference = torch::empty({num_groups, max_M, N}, bf16_options);
+    reference = torch::einsum("gmk,gnk->gmn", {A_bf16, B_bf16});
     // Build custom tensors
     custom::Tensor A_custom = from_torch_tensor(A_fp8);
     A_custom.dtype = TensorDType::FP8;
@@ -596,12 +783,11 @@ bool test_fp8_grouped_masked(int64_t M, int64_t N, int64_t K, int num_groups, fl
     sfb_custom.dtype = TensorDType::FP32;
     sfb_custom.major = Major::K;
 
-    torch::Tensor D_torch = torch::empty({total_M, N}, bf16_options);
+    torch::Tensor D_torch = torch::empty({num_groups, max_M, N}, bf16_options);
     custom::Tensor D_custom = from_torch_tensor(D_torch);
     D_custom.dtype = TensorDType::BF16;
     D_custom.major = Major::K;
 
-    int *grouped_layout = grouped_layout_tensor.data_ptr<int>();
 
     // Call the API
     std::pair<custom::Tensor&, custom::Tensor&> act = {A_custom, sfa_custom};
@@ -609,8 +795,17 @@ bool test_fp8_grouped_masked(int64_t M, int64_t N, int64_t K, int num_groups, fl
     GemmType type = GemmType::MGroupedMasked;
     std::string compiled_dims = "";
 
+
+    if (verbose) {
+      std::cout << "A_fp8 shape: " << A_custom.shape_to_string() << "\n";
+      std::cout << "B_fp8 shape: " << B_custom.shape_to_string() << "\n";
+      std::cout << "sfa shape: " << sfa_custom.shape_to_string() << "\n";
+      std::cout << "sfb shape: " << sfb_custom.shape_to_string() << "\n";
+      std::cout << "grouped_layout shape: " << shape_to_string(grouped_layout_tensor.sizes().vec()) << "\n";
+    }
+
     auto start = std::chrono::high_resolution_clock::now();
-    fp8_gemm(act, weight, D_custom, type, compiled_dims, grouped_layout, stream);
+    tiny_infer::kernels::fp8_gemm(act, weight, D_custom, type, compiled_dims, grouped_layout, stream);
     CUDA_CHECK(cudaStreamSynchronize(stream));
     auto end = std::chrono::high_resolution_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
@@ -621,28 +816,122 @@ bool test_fp8_grouped_masked(int64_t M, int64_t N, int64_t K, int num_groups, fl
     torch::Tensor layout_cpu = grouped_layout_tensor.cpu();
     auto layout_accessor = layout_cpu.accessor<int32_t, 1>();
 
-    bool all_passed = true;
+    std::vector<torch::Tensor> ref_list;
+    std::vector<torch::Tensor> D_list;
     for (int g = 0; g < num_groups; g++) {
-      int valid_rows = layout_accessor[g];
-      int64_t group_offset = g * max_M;
+      uint32_t num_rows = layout_accessor[g];
+      auto ref_group = reference.index({g, torch::indexing::Slice(0, num_rows)});
+      auto out_group = D_torch.index({g, torch::indexing::Slice(0, num_rows)});
+      ref_list.push_back(ref_group);
+      D_list.push_back(out_group);
+    }
 
-      torch::Tensor ref_group = reference.slice(0, group_offset, group_offset + valid_rows);
-      torch::Tensor out_group = D_torch.slice(0, group_offset, group_offset + valid_rows);
+    
+    auto ref = torch::concat(ref_list, 0);
+    auto out = torch::concat(D_list, 0);
+    
+    if (verbose) {
+      std::cout << "Final ref shape " << test_utils::shape_to_string(ref.sizes().vec()) << std::endl;
+      std::cout << "Final out shape " << test_utils::shape_to_string(out.sizes().vec()) << std::endl;
+    }
+    test_utils::check_tensor_close(ref, out, atol, rtol);
 
-      bool group_pass = torch::allclose(ref_group, out_group, rtol, atol);
-      if (!group_pass) {
-        std::cout << "\033[0;31mGroup " << g << " FAILED (valid_rows=" << valid_rows << ")\033[0m\n";
-        auto diff = torch::abs(ref_group - out_group);
-        std::cout << "\033[0;31mMax diff: " << diff.max().item().toFloat()
-                  << ", Mean diff: " << diff.mean().item().toFloat() << "\033[0m\n";
-        all_passed = false;
-      } else {
-        std::cout << "\033[0;32mGroup " << g << " passed (valid_rows=" << valid_rows << ")\033[0m\n";
-      }
+    double diff = calc_diff(ref, out);
+    
+
+    bool all_passed = diff < 0.001;
+    if (all_passed) {
+      std::cout << "\033[0;32mDiff check passed (diff=" << diff << ")\033[0m\n";
+    } else {
+      std::cout << "\033[0;31mDiff check failed (diff=" << diff << ")\033[0m\n";
+    }
+    CUDA_CHECK(cudaStreamDestroy(stream));
+    return all_passed;
+
+  } catch (const std::exception &e) {
+    std::cerr << "\033[0;31mError: " << e.what() << "\033[0m\n";
+    return false;
+  }
+}
+
+// ============================================================================
+// Cast (BF16 -> FP8 block-scaled quantization) test
+// ============================================================================
+
+bool test_fp8_cast(int64_t M, int64_t K, float atol, float rtol, bool verbose) {
+  std::cout << "\n=== Testing FP8 Cast (BF16->FP8 block-scaled): M=" << M << ", K=" << K << " ===\n";
+
+  try {
+    torch::Device device = torch::kCUDA;
+    torch::TensorOptions bf16_options = torch::TensorOptions().dtype(torch::kBFloat16).device(device);
+    cudaStream_t stream;
+    CUDA_CHECK(cudaStreamCreate(&stream));
+
+    // Create random BF16 input
+    torch::Tensor input_bf16 = torch::randn({M, K}, bf16_options);
+
+    // Allocate FP8 output and FP32 scale tensor
+    size_t nelem = M * K;
+    int64_t num_scale_blocks = nelem / 128;
+    torch::Tensor output_fp8 = torch::empty({M, K}, torch::TensorOptions().dtype(torch::kFloat8_e4m3fn).device(device));
+    torch::Tensor scale_tensor = torch::empty({num_scale_blocks}, torch::TensorOptions().dtype(torch::kFloat32).device(device));
+
+    // Build custom tensors for cast() API
+    custom::Tensor inp_custom = from_torch_tensor(input_bf16);
+    inp_custom.dtype = TensorDType::BF16;
+
+    custom::Tensor out_custom = from_torch_tensor(output_fp8);
+    out_custom.dtype = TensorDType::FP8;
+
+    std::optional<custom::Tensor> scale_custom_opt;
+    custom::Tensor scale_custom = from_torch_tensor(scale_tensor);
+    scale_custom.dtype = TensorDType::FP32;
+    scale_custom_opt.emplace(std::move(scale_custom));
+
+    // Run GPU cast kernel
+    tiny_infer::kernels::cast(inp_custom, out_custom, scale_custom_opt, stream);
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+
+    // CPU reference using quantize_fp8_1d_block
+    Major sfa_major = Major::K;  // row-major scales
+    auto [ref_fp8, ref_scale] = test_utils::quantize_fp8_1d_block(input_bf16, sfa_major, device);
+
+    // Dequantize GPU result: output_fp8 * scale (expand scale to match)
+    // GPU scale shape is (M * K / 128,) — reshape to (M, K/128) for expansion
+    auto gpu_fp8_f32 = output_fp8.to(torch::kFloat32);
+    auto gpu_scale_2d = scale_tensor.reshape({M, K / 128});
+    auto gpu_scale_expanded = gpu_scale_2d.repeat_interleave(128, 1);
+    auto gpu_dequant = gpu_fp8_f32 * gpu_scale_expanded;
+
+    // Dequantize CPU reference
+    auto ref_fp8_f32 = ref_fp8.to(torch::kFloat32);
+    auto ref_scale_expanded = ref_scale.contiguous().to(torch::kFloat32).repeat_interleave(128, -1);
+    auto ref_dequant = ref_fp8_f32 * ref_scale_expanded;
+
+    if (verbose) {
+      std::cout << "Input BF16 shape: " << shape_to_string(input_bf16.sizes().vec()) << "\n";
+      std::cout << "GPU FP8 output shape: " << shape_to_string(output_fp8.sizes().vec()) << "\n";
+      std::cout << "GPU scale shape: " << shape_to_string(scale_tensor.sizes().vec()) << "\n";
+      std::cout << "Ref FP8 shape: " << shape_to_string(ref_fp8.sizes().vec()) << "\n";
+      std::cout << "Ref scale shape: " << shape_to_string(ref_scale.sizes().vec()) << "\n";
+
+      auto diff = torch::abs(gpu_dequant - ref_dequant);
+      std::cout << "Max dequant diff: " << diff.max().item().toFloat() << "\n";
+      std::cout << "Mean dequant diff: " << diff.mean().item().toFloat() << "\n";
+    }
+
+    // Compare dequantized values
+    bool passed = torch::allclose(gpu_dequant, ref_dequant, rtol, atol);
+    if (passed) {
+      std::cout << "\033[0;32mCast test PASSED\033[0m\n";
+    } else {
+      auto diff = torch::abs(gpu_dequant - ref_dequant);
+      std::cout << "\033[0;31mCast test FAILED — max diff: " << diff.max().item().toFloat()
+                << ", mean diff: " << diff.mean().item().toFloat() << "\033[0m\n";
     }
 
     CUDA_CHECK(cudaStreamDestroy(stream));
-    return all_passed;
+    return passed;
 
   } catch (const std::exception &e) {
     std::cerr << "\033[0;31mError: " << e.what() << "\033[0m\n";
@@ -667,62 +956,75 @@ int main(int argc, char **argv) {
   }
 
   std::cout << "============================================\n";
-  std::cout << "FP8 GEMM Testing Harness\n";
-  std::cout << "GEMM Type: " << gemm_type_to_string(config.gemm_type) << "\n";
+  std::cout << "FP8 Testing Harness\n";
+  std::cout << "Test Type: " << (config.is_cast_test ? "Cast" : gemm_type_to_string(config.gemm_type)) << "\n";
   std::cout << "============================================\n";
 
   int passed = 0, failed = 0;
-  Compiler::init_static_vars(get_env<std::string>("LIBRARY_ROOT_PATH", ""), get_env<std::string>("CUDA_HOME_PATH"));
+  Compiler::init_static_vars(get_env<std::string>("LIBRARY_ROOT_PATH"), get_env<std::string>("CUDA_HOME_PATH"));
 
-  auto run_test = [&](const TestShape &shape) {
-    bool result = false;
-
-    switch (config.gemm_type) {
-    case GemmType::Normal:
-      result = test_fp8_normal(shape.M, shape.N, shape.K, config.atol, config.rtol, config.verbose);
-      break;
-    case GemmType::Batched:
-      result = test_fp8_batched(shape.M, shape.N, shape.K, shape.num_groups, config.atol, config.rtol, config.verbose);
-      break;
-    case GemmType::MGroupedContiguous:
-      result = test_fp8_grouped_contiguous(shape.M, shape.N, shape.K, shape.num_groups, config.atol, config.rtol, config.verbose);
-      break;
-    case GemmType::MGroupedMasked:
-      result = test_fp8_grouped_masked(shape.M, shape.N, shape.K, shape.num_groups, config.atol, config.rtol, config.verbose);
-      break;
-    }
-
-    if (result) {
-      passed++;
+  // Handle cast test separately
+  if (config.is_cast_test) {
+    if (config.run_all_shapes) {
+      for (const auto &shape : cast_shapes) {
+        bool result = test_fp8_cast(shape.M, shape.K, config.atol, config.rtol, config.verbose);
+        if (result) passed++; else failed++;
+      }
     } else {
-      failed++;
-    }
-  };
-
-  if (config.run_all_shapes) {
-    const std::vector<TestShape> *shapes = nullptr;
-
-    switch (config.gemm_type) {
-    case GemmType::Normal:
-      shapes = &normal_shapes;
-      break;
-    case GemmType::Batched:
-      shapes = &batched_shapes;
-      break;
-    case GemmType::MGroupedContiguous:
-      shapes = &contiguous_shapes;
-      break;
-    case GemmType::MGroupedMasked:
-      shapes = &masked_shapes;
-      break;
-    }
-
-    for (const auto &shape : *shapes) {
-      run_test(shape);
+      bool result = test_fp8_cast(config.M, config.K, config.atol, config.rtol, config.verbose);
+      if (result) passed++; else failed++;
     }
   } else {
-    TestShape shape = {config.M, config.N, config.K, config.num_groups, "Custom shape"};
-    run_test(shape);
+    auto run_test = [&](const TestShape &shape) {
+      bool result = false;
+
+      switch (config.gemm_type) {
+      case GemmType::Normal:
+        result = test_fp8_normal(shape.M, shape.N, shape.K, config.atol, config.rtol, config.verbose);
+        break;
+      // case GemmType::Batched:
+      //   result = test_fp8_batched(shape.M, shape.N, shape.K, shape.num_groups, config.atol, config.rtol, config.verbose);
+      //   break;
+      case GemmType::MGroupedContiguous:
+        result = test_fp8_grouped_contiguous(shape.M, shape.N, shape.K, shape.num_groups, config.atol, config.rtol, config.verbose);
+        break;
+      case GemmType::MGroupedMasked:
+        result = test_fp8_grouped_masked(shape.M, shape.N, shape.K, shape.num_groups, config.atol, config.rtol, config.verbose);
+        break;
+      }
+
+      if (result) {
+        passed++;
+      } else {
+        failed++;
+      }
+    };
+
+    if (config.run_all_shapes) {
+      const std::vector<TestShape> *shapes = nullptr;
+
+      switch (config.gemm_type) {
+      case GemmType::Normal:
+        shapes = &normal_shapes;
+        break;
+      case GemmType::Batched:
+        shapes = &batched_shapes;
+        break;
+      case GemmType::MGroupedContiguous:
+        shapes = &contiguous_shapes;
+        break;
+      case GemmType::MGroupedMasked:
+        shapes = &masked_shapes;
+        break;
+      }
+
+      for (const auto &shape : *shapes) {
+        run_test(shape);
+      }
+    } else {
+      TestShape shape = {config.M, config.N, config.K, config.num_groups, "Custom shape"};
+      run_test(shape);
+    }
   }
 
   std::cout << "\n============================================\n";

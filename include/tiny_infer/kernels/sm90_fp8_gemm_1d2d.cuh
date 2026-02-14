@@ -16,9 +16,12 @@ not to do.
 #include "cutlass/arch/barrier.h"
 #include "cutlass/arch/reg_reconfig.h"
 #include "cutlass/pipeline/sm90_pipeline.hpp"
-#include <cstdint>
 #include <cute/numeric/int.hpp>
 #include <cute/tensor.hpp>
+
+namespace tiny_infer {
+namespace kernels {
+namespace sm90_fp8_gemm_impl {
 
 using namespace cute;
 
@@ -53,10 +56,13 @@ template <uint32_t kNumGroups, int SHAPE_M, int SHAPE_N, int SHAPE_K, uint32_t b
           Major kSFBMajor, uint32_t kNumMMAThreads, uint32_t kNumTMAThreads, bool kIsTMAMulticastA,
           uint32_t kNumTMAMulticast, GemmType kGemmType, uint32_t kNumSMs, uint32_t kSwizzleAMode,
           uint32_t kSwizzleBMode, uint32_t kSwizzleDMode, uint32_t kNumStages, bool kIsBatched>
-__global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_gemm_1d2d(
-    uint32_t M, uint32_t N, uint32_t K, CUTE_GRID_CONSTANT cute::TmaDescriptor a_tensor_map,
-    CUTE_GRID_CONSTANT cute::TmaDescriptor sfa_tensor_map, CUTE_GRID_CONSTANT cute::TmaDescriptor b_tensor_map,
-    CUTE_GRID_CONSTANT cute::TmaDescriptor d_tensor_map, float *sfb, int *grouped_layout) {
+__global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads,
+                             1) void sm90_fp8_gemm_1d2d(uint32_t M, uint32_t N, uint32_t K,
+                                                        CUTE_GRID_CONSTANT const cute::TmaDescriptor a_tensor_map,
+                                                        CUTE_GRID_CONSTANT const cute::TmaDescriptor sfa_tensor_map,
+                                                        CUTE_GRID_CONSTANT const cute::TmaDescriptor b_tensor_map,
+                                                        CUTE_GRID_CONSTANT const cute::TmaDescriptor d_tensor_map,
+                                                        float *sfb, int *grouped_layout) {
 
   // set MNK to compiled dims if possible - this is good for repetitive linear weights, where N and K are fixed
   M = SHAPE_M != 0 ? SHAPE_M : M;
@@ -75,7 +81,7 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
   CUTE_STATIC_ASSERT(kNumTMAMulticast <= 2, "Fp8_gemm kernel only supports up to 2 Multicast size for scheduler");
 
   constexpr bool kIsUniformBScales = (bK % bN == 0);
-  const uint32_t &shape_k_scales = cute::ceil_div(K, bK);
+  const uint32_t shape_k_scales = cute::ceil_div(K, bK);
   const uint32_t &shape_n_sfb = cute::ceil_div(N, 128);
   // (bM, bK) is 1d scaled, (bN, bK) is 2D (128, 128) block scaled
   // write setup
@@ -87,13 +93,13 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
   extern __shared__ __align__(1024) char sMem[];
 
   // we want to ensure 1024, since it is automatically divisible by 512 and 256
-  constexpr uint32_t smem_d_size = ti_align(bM * bN * sizeof(__nv_bfloat16), 1024);
+  constexpr uint32_t smem_d_size = constexpr_ti_align(bM * bN * sizeof(__nv_bfloat16), 1024);
   constexpr uint32_t WGMMA_A_SIZE_PER_STAGE = WGMMA::M * bK * sizeof(__nv_fp8_e4m3);
   constexpr uint32_t A_SIZE_PER_STAGE = bM * bK * sizeof(__nv_fp8_e4m3); // already aligned to 128
   constexpr uint32_t B_SIZE_PER_STAGE = bN * bK * sizeof(__nv_fp8_e4m3);
-  constexpr uint32_t SFA_SIZE_PER_STAGE = ti_align(bM * sizeof(float), 128); // align to 128
-  constexpr uint32_t SFB_SIZE_PER_STAGE =
-      ti_align((kIsUniformBScales ? 2 : 1) * sizeof(float), 16); // need to align for barrier next
+  constexpr uint32_t SFA_SIZE_PER_STAGE = constexpr_ti_align(bM * sizeof(float), 128); // align to 128
+  const uint32_t SFB_SIZE_PER_STAGE = ti_align(shape_k_scales * (kIsUniformBScales ? 1 : 2) * sizeof(float),
+                                               16); // need to align for barrier next
   CUTE_STATIC_ASSERT(WGMMA_A_SIZE_PER_STAGE <= A_SIZE_PER_STAGE + B_SIZE_PER_STAGE,
                      "WGMMA A size in shared memory is too large");
 
@@ -103,7 +109,7 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
   constexpr uint32_t SF_OFFSET = smem_d_size + (A_SIZE_PER_STAGE + B_SIZE_PER_STAGE) * kNumStages;
   float *sSFA = reinterpret_cast<float *>(sMem + SF_OFFSET);
   float *sSFB = reinterpret_cast<float *>(sMem + SF_OFFSET + (SFA_SIZE_PER_STAGE)*kNumStages);
-  constexpr uint32_t barrier_offset =
+  const uint32_t barrier_offset =
       smem_d_size + (A_SIZE_PER_STAGE + B_SIZE_PER_STAGE + SFA_SIZE_PER_STAGE + SFB_SIZE_PER_STAGE) * kNumStages;
   ProducerBarrier *tma_barriers = reinterpret_cast<ProducerBarrier *>(sMem + barrier_offset);
   ConsumerBarrier *mma_barriers =
@@ -114,10 +120,14 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
   const uint32_t warpIdx = threadIdx.x / 32;
   const uint32_t lane_idx = threadIdx.x & 0x1f;
   const uint32_t lane_predicate = cute::elect_one_sync();
-  auto cluster_layout = cute::Layout(cute::cluster_shape());
 
-  cutlass::PipelineState write_state = cutlass::PipelineState<kNumStages>();
-  cutlass::PipelineState read_state = cutlass::PipelineState<kNumStages>();
+  int stage_idx = 0, phase = 0;
+
+  auto advance_pipeline = [&](int &k_block_idx) {
+    k_block_idx++;
+    stage_idx = stage_idx == kNumStages - 1 ? 0 : stage_idx + 1;
+    phase ^= stage_idx == 0;
+  };
 
   if (lane_predicate) {
     cute::prefetch_tma_descriptor(&a_tensor_map);
@@ -145,22 +155,33 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
 
   // set up number of registers here:
   constexpr uint32_t kNumTMARegisters = 40;
-  constexpr uint32_t kNumMMARegisters = 242;
-  constexpr uint64_t kTransactionBytes = sizeof(__nv_fp8_e4m3) * (bM * bK + bN * bK) + sizeof(float) * (bM);
+  constexpr uint32_t kNumMMARegisters = kNumMMAThreads == 128 ? 248 : 232;
+  constexpr uint64_t kTransactionBytes = sizeof(__nv_fp8_e4m3) * (bM * bK + bN * bK) + sizeof(float) * bM;
+  // constexpr uint64_t kTransactionBytes = 0;
   // assign warpgroups here
-
+  auto empty_barrier_arrive = [&]() {
+    if constexpr (kNumTMAMulticast == 1) {
+      lane_idx == 0 ? mma_barriers[stage_idx].arrive() : void();
+    } else {
+      auto peer_cta = scheduler.is_peer_cta_alive ? lane_idx : cute::block_rank_in_cluster();
+      // per warp, issue multicast predicated for multicast size
+      lane_idx < kNumTMAMulticast ? mma_barriers[stage_idx].arrive(peer_cta) : void();
+    }
+  };
   // since TMA issues are not a compute intensive operation, they do not need as
   // many warpgroups, maybe 1
   if (threadIdx.x >= kNumMMAThreads) {
     cutlass::arch::warpgroup_reg_dealloc<kNumTMARegisters>();
     while (scheduler.get_next_block(m_block_idx, n_block_idx)) {
-      if (warpIdx == kNumMMAThreads / 32 && lane_predicate) {
-        constexpr bool is_multicast_valid = scheduler.is_tma_multicast_valid(m_block_idx);
+      if (warpIdx == kNumMMAThreads / 32 + 2 && lane_predicate) {
+        const bool is_multicast_valid = scheduler.is_tma_multicast_valid(m_block_idx);
         int numAMulticast = (kIsTMAMulticastA && is_multicast_valid) ? kNumTMAMulticast : 1;
         int numBMulticast = (!kIsTMAMulticastA && is_multicast_valid) ? kNumTMAMulticast : 1;
-        for (int k_block_idx = 0; k_block_idx < num_k_blocks; k_block_idx++) {
-          int write_index = write_state.index();
-          ConsumerBarrier::wait(&mma_barriers[write_index], write_state.phase());
+        // int numAMulticast = 1;
+        // int numBMulticast = 1;
+        for (int k_block_idx = 0; k_block_idx < num_k_blocks; advance_pipeline(k_block_idx)) {
+          int write_index = stage_idx;
+          mma_barriers[write_index].wait(phase ^ 1);
           // when we have MGroupedMasked, we need to use a group offset because
           // there are padding rows that grouped_layout does not contain
           // information on, but with MGroupedContiguous the rows are contiguous
@@ -169,32 +190,37 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
           __nv_fp8_e4m3 *cur_stage_sA = sA + write_index * bM * bK;
           __nv_fp8_e4m3 *cur_stage_sB = sB + write_index * bN * bK;
           float *cur_stage_sSFA = sSFA + write_index * bM;
+          auto &barrier = tma_barriers[write_index];
 
-          // the way the tma-copy api works is directly connected to how the tma
-          // descriptors are initialized - the inner dimension always is a local
-          // idx, while the outer idx is always global and must support group
-          // indexing as well
-          tma_copy<bK, bM, kSwizzleAMode>(&a_tensor_map, &tma_barriers[write_index], cur_stage_sA, k_block_idx * bK,
+          // if (blockIdx.x == 0) {
+          //   printf("m_block_idx : %d, n_block_idx : %d\n", m_block_idx, n_block_idx);
+          // }
+          tma_copy<bK, bM, kSwizzleAMode>(&a_tensor_map, &barrier, cur_stage_sA, k_block_idx * bK,
                                           scheduler.template get_global_idx<kWithGroupOffsetA>(M, m_block_idx, bM),
                                           numAMulticast);
-          tma_copy<bM, bK, 0>(&sfa_tensor_map, &tma_barriers[write_index], cur_stage_sSFA, m_block_idx * bM,
-                              scheduler.template get_global_idx<kWithGroupOffsetA>(shape_k_scales, k_block_idx, bK),
+
+          tma_copy<bM, bK, 0>(&sfa_tensor_map, &barrier, cur_stage_sSFA, m_block_idx * bM,
+                              scheduler.template get_global_idx<kWithGroupOffsetA>(shape_k_scales, k_block_idx, 1),
                               numAMulticast);
           // to break down the k_global_idx a little more (I needed to):
           // per group (or batch) there is an array of
-          tma_copy<bK, bN, kSwizzleBMode>(&b_tensor_map, &tma_barriers[write_index], cur_stage_sB, k_block_idx * bK,
+
+          tma_copy<bK, bN, kSwizzleBMode>(&b_tensor_map, &barrier, cur_stage_sB, k_block_idx * bK,
                                           scheduler.template get_global_idx<true>(N, n_block_idx, bN, m_block_idx),
                                           numBMulticast);
-          tma_barriers[write_index].arrive_and_expect_tx(kTransactionBytes);
-          ++write_state;
+          barrier.arrive_and_expect_tx(kTransactionBytes);
         }
       }
       // after the while loop / TMA issues are finished, we need to drain the
       // pipeline state through catching any later ConsumerBarrier arrives
-      if constexpr (kNumTMAMulticast > 1) {
-        for (int i = 0; i < kNumStages; i++) {
-          mma_barriers[i].wait(write_state.phase());
-          ++write_state;
+    }
+    if constexpr (kNumTMAMulticast > 1) {
+      // Only the TMA leader warp should drain — other TMA warps never
+      // called advance_pipeline(), so their stage_idx/phase are stale
+      // and would deadlock on barriers in the wrong phase.
+      if (warpIdx == kNumMMAThreads / 32 + 2 && lane_predicate) {
+        for (int i = 0; i < kNumStages; advance_pipeline(i)) {
+          mma_barriers[stage_idx].wait(phase ^ 1);
         }
       }
     }
@@ -216,8 +242,8 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
     // so that a thread will load in two values, the intended 16 row requirement
     // is matched
     const auto r_0 = warpIdx * 16 + lane_idx / 4, r_1 = r_0 + 8;
-    cute::GmmaDescriptor desc_a = make_smem_desc(sA + math_wg_idx * WGMMA::M * bK);
-    cute::GmmaDescriptor desc_b = make_smem_desc(sB);
+    auto desc_a = create_wgmma_desc<Major::K, bM, bK, kSwizzleAMode, __nv_fp8_e4m3>(sA + math_wg_idx * WGMMA::M * bK);
+    auto desc_b = create_wgmma_desc<Major::K, bN, bK, kSwizzleBMode, __nv_fp8_e4m3>(sB);
 
     // again unified register trick, but why do we need the lo?
     const uint32_t a_desc_lo = __shfl_sync(uint32_t(-1), desc_a.reg32_[0], 0);
@@ -225,6 +251,12 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
     while (scheduler.get_next_block(m_block_idx, n_block_idx)) {
       // need to first load in scale b, which needs to know how many scales (1
       // or 2) to load for this iteration
+
+      // if (cute::thread0()) {
+      //   printf("m block idx : %d, n block idx : %d, group_idx : %d", m_block_idx, n_block_idx,
+      //   scheduler.cur_group_idx);
+      // }
+
       uint32_t num_former_iters = bN / 8;
       uint32_t num_full_iters = num_former_iters;
 
@@ -234,7 +266,7 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
         // calculate the number of rows that will use the current scale bK -
         // (cur_n_row % bK) = remaining n-rows in current block that use
         // previous scale
-        num_former_iters = min(bN, bK - n_block_idx * bN % bK) / 8;
+        num_former_iters = min(bN, bK - (n_block_idx * bN) % bK) / 8;
         num_full_iters = min(bN, N - n_block_idx * bN) / 8;
       }
       // if the number of remaining rows is greater than the number of remaining
@@ -250,8 +282,8 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
         // use this to offset sfb pointer to current group position
         auto previous_group_offset =
             scheduler.template get_global_idx<true>(shape_k_scales * shape_n_sfb, 0, 0, m_block_idx);
-        const uint32_t stride_n_sfb = kSFBMajor == K ? shape_k_scales : 1;
-        const uint32_t stride_k_sfb = kSFBMajor == K ? 1 : shape_n_sfb;
+        const uint32_t stride_n_sfb = kSFBMajor == Major::K ? shape_k_scales : 1;
+        const uint32_t stride_k_sfb = kSFBMajor == Major::K ? 1 : shape_n_sfb;
 
         auto local_sfb = sfb + previous_group_offset + (n_block_idx * bN / 128) * stride_n_sfb;
         // grid-stride loop inside kNumMMAThreads - 32 to load in the
@@ -282,31 +314,22 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
       CUTE_STATIC_ASSERT(bM >= 64 || kNumMMAThreads == 128, "fp8_gemm.cu: if bM <= 64 (WGMMA::M) atom size, only "
                                                             "one math WG should be "
                                                             "used.");
-      float accum[WGMMA::kNumAccum];
       float final_accum[WGMMA::kNumAccum * bM / WAVE_BLOCK_M] = {0};
 
       // out of the MATH_WG * 128 threads used, describes which ones shold be
       // storing this is used when bM < WGMMA::M, since not all the
       // threads should be storing then like when bM = 32, WGMMA::M = 64, then
       // the below value is 64
+      static_assert(bM >= 64 || kNumMMAThreads == 128, "Only one math warp group for `BLOCK_M < 64`");
       constexpr uint32_t kNumWGMMAStoreThreads = WAVE_BLOCK_M * (128 / WGMMA::M);
       const bool do_wgmma_store = bM >= WGMMA::M || warpIdx < kNumWGMMAStoreThreads / 32;
-
+      const uint32_t wg_block_offset = math_wg_idx * WGMMA::M;
       // send an intiial mmabarrier signal to begin tma copies
-      auto empty_barrier_arrive = [&](int stage_idx) {
-        if constexpr (kNumTMAMulticast == 1) {
-          lane_idx == 0 ? mma_barriers[stage_idx].arrive() : void();
-        } else {
-          auto peer_cta = scheduler.is_peer_cta_alive ? lane_idx : cute::block_rank_in_cluster();
-          // per warp, issue multicast predicated for multicast size
-          lane_idx < kNumTMAMulticast ? mma_barriers[stage_idx].arrive(peer_cta) : void();
-        }
-      };
 
       // block_offset - in the math_wg_idx >= 1 problem size, what row
       // usually matters when bM < WGMMA::M, but this just says if the current
       // WGMMA operation
-      if (scheduler.is_computation_valid(m_block_idx, math_wg_idx * WGMMA::M)) {
+      if (scheduler.is_computation_valid(m_block_idx, wg_block_offset)) {
         // first check is to see if num_former_iters even != num_full_iters
         // then it checks the cycle length of (n_idx * bN) % bK = gcd * (n_idx *
         // bN') % bK' so the cycle length goes from bK -> bK', where bK' = bK /
@@ -315,15 +338,21 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
         const uint32_t kGap = cute::gcd(bK, bN) / 8;
         const uint32_t kEnd = kShouldOptimize ? bK / 8 : 0;
 
+        float accum[WGMMA::kNumAccum];
         dispatch_num_former_iters<0, kGap, kEnd>(kShouldOptimize ? num_former_iters : 0, [&](int _) {
-#pragma unroll
-          for (int k_block_idx = 0; k_block_idx < num_k_blocks; k_block_idx++) {
-            int read_index = read_state.index();
+#pragma unroll 8
+          for (int k_block_idx = 0; k_block_idx < num_k_blocks; advance_pipeline(k_block_idx)) {
+
+            // if (cute::thread0()) {
+            //   printf("k_block_idx : %d, m_block_idx : %d, n_block_idx : %d\n", k_block_idx, m_block_idx,
+            //   n_block_idx);
+            // }
+
+            int read_index = stage_idx;
 
             // advance smem_addr of a_desc, b_desc to the current stage index
-            const auto &a_desc_base_lo =
-                a_desc_lo + ((read_index * bM * bK * sizeof(__nv_fp8_e4m3)) >> 4); // gmma_desc requires shift by 4
-            const auto &b_desc_base_lo = b_desc_lo + ((read_index * bN * bK * sizeof(__nv_fp8_e4m3)) >> 4);
+            const auto &a_desc_base_lo = a_desc_lo + read_index * ((bM * bK) / 16); // gmma_desc requires shift by 4
+            const auto &b_desc_base_lo = b_desc_lo + read_index * ((bN * bK) / 16);
 
             // read b scales into rMem, we assume the sSFB is row-major,
             // with no swizzling.
@@ -332,7 +361,8 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
             if constexpr (!kIsUniformBScales) {
               b_scale_1 = ld_shared(sSFB + k_block_idx + shape_k_scales);
             }
-            tma_barriers[read_index].wait(read_state.phase());
+
+            tma_barriers[read_index].wait(phase);
 
             // when bM is small, this is one hot loop. when it is large, it is a
             // lot more.
@@ -359,19 +389,20 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
               cute::warpgroup_arrive();
               for (int wgmma_k_idx = 0; wgmma_k_idx < bK / WGMMA::K; wgmma_k_idx++) {
                 // move the start_addr of the gmma_desc
-                desc_a.reg32_[0] = a_desc_base_lo + (wgmma_k_idx * WGMMA::K * m_offset >> 4);
-                desc_b.reg32_[0] = b_desc_base_lo + (WGMMA::K * wgmma_k_idx >> 4);
-                WGMMA::wgmma(desc_a, desc_b, accum, 1);
+                desc_a.reg32_[0] = a_desc_base_lo + ((wgmma_k_idx * WGMMA::K + m_offset * bK) >> 4);
+                desc_b.reg32_[0] = b_desc_base_lo + ((WGMMA::K * wgmma_k_idx) >> 4);
+                WGMMA::wgmma(desc_a, desc_b, accum, wgmma_k_idx);
               }
               cute::warpgroup_commit_batch();
 #pragma unroll
               for (uint32_t i = 0; i < WGMMA::kNumAccum; i++) {
                 cute::warpgroup_fence_operand(accum[i]);
               }
+
               cute::warpgroup_wait<0>();
 
               if (local_idx == bM / WAVE_BLOCK_M - 1) {
-                empty_barrier_arrive(read_index);
+                empty_barrier_arrive();
               }
               // check if this is actually a valid row / section of shared
               // memory to write out
@@ -386,6 +417,7 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
               auto shifted_accum = final_accum + local_idx * WGMMA::kNumAccum;
               // loop by 4 since the assembly instruction groups values into 4s,
               // kNumAccum = N / 2
+
 #pragma unroll
               for (uint32_t i = 0; i < WGMMA::kNumAccum / 4; i++) {
                 const bool &predicate = kIsUniformBScales || i < num_former_iters;
@@ -395,106 +427,71 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads, 1) void sm90_fp8_g
                 shifted_accum[i * 4 + 2] += (predicate ? scale_1_0 : scale_1_1) * accum[i * 4 + 2];
                 shifted_accum[i * 4 + 3] += (predicate ? scale_1_0 : scale_1_1) * accum[i * 4 + 3];
               }
+
+              // if (blockIdx.x == 0 && threadIdx.x == 0) {
+              //   printf(" k block idx : %d, a_scale_0 : %f, a_scale_1 : %f, b_scale_1 : %f \n", k_block_idx,
+              //   a_scale_0,
+              //          a_scale_1, b_scale_0);
+              //   printf("accum 0 : %f, accum 1 : %f", shifted_accum[0], shifted_accum[1]);
+              // }
             }
-            ++read_state;
           }
         });
       } else {
 #pragma unroll
-        for (int stage_idx = 0; stage_idx < kNumStages; stage_idx++) {
-          empty_barrier_arrive(stage_idx);
+        for (int k_block_idx = 0; k_block_idx < num_k_blocks; advance_pipeline(k_block_idx)) {
+          tma_barriers[stage_idx].wait(phase);
+          empty_barrier_arrive();
         }
-        constexpr uint32_t kNumElemBytes = sizeof(__nv_bfloat16);
-        constexpr uint32_t TMA_D_BLOCK_N =
-            kSwizzleDMode == 0 ? bN : (kSwizzleDMode / kNumElemBytes); // size in the N-direction of D swizzle atom
-        constexpr uint32_t WGMMA_M_PER_WARP = WGMMA::M / 4;
-
-        CUTE_STATIC_ASSERT(bM % 8 == 0, "Invalid bM size - not divisible by 8 so invalid swizzling atom for K-major");
-        CUTE_STATIC_ASSERT(bN % TMA_D_BLOCK_N == 0 && bN / TMA_D_BLOCK_N <= 32,
-                           "Unaligned TMA store (bN not aligned with atom size) or too many TMA store instructions");
-        CUTE_STATIC_ASSERT(TMA_D_BLOCK_N % 8 == 0, "Invalid TMA Block N"); // need this for the 8 x 8
-
-        if (!do_wgmma_store)
-          continue;
-        if (threadIdx.x < bN / TMA_D_BLOCK_N)
-          cute::tma_store_wait<0>();
-        cutlass::arch::NamedBarrier::sync(kNumWGMMAStoreThreads, 1);
-
-        // this check does nothing for sm90, since atom N size is always divisible by 4
-        CUTE_STATIC_ASSERT(WGMMA::kNumAccum % 4 == 0, "Invalid STSM x2 vectorization");
-
-#pragma unroll
-        for (uint32_t local_idx = 0; local_idx < bM / WAVE_BLOCK_M; local_idx++) {
-          auto m_offset = local_idx * WAVE_BLOCK_M;
-          auto shifted_accum = final_accum + WGMMA::kNumAccum * local_idx;
-#pragma unroll
-          for (auto i = 0; i < WGMMA::kNumAccum / 4; i++) { // this is also in units of / 8 columns
-            uint8_t *smem_ptr = nullptr;
-            if constexpr (kSwizzleDMode > 0) {
-              // a bank group is 4 smem banks, 4 * 4 = 16 bytes
-              constexpr uint32_t kNumBankGroupBytes = 16;
-              // construct a new atom size that slices number of N elements into 8 column chunks
-              // TMA_D_BLOCK_N / 8 is the number of 8-column chunks in a swizzle atom
-              auto atom_offset = i / (TMA_D_BLOCK_N / 8);
-              auto in_atom_offset = i % (TMA_D_BLOCK_N / 8);
-
-              /*
-              so each thread is responsible for the outputs of 16 STSM 8 x 16 blocks (for bf16).
-              swizzle atoms are also structured in 8 x swizzle_mode blocks.
-              so for a given 8 column chunk that the thread is resp for calculates, we need to place it  inside the
-              appopriate atom atom_offset describes the actual atom it belongs to in a row, and in_atom_offset describes
-              the 8-column chunk it belongs to in an atom
-
-              kNumBankGroupBytes can be seen as the 8 elem (for bf16) payload that is used, which also
-              conveniently equals
-              */
-
-              // row-major linearized calc - each lane takes num banks inside a swizzle atom?
-              auto bank_group_index = in_atom_offset + lane_idx * (kSwizzleDMode / kNumBankGroupBytes);
-              // deepGEMM says here to reshape the atom into another view + swizzle
-              // original : (BLOCK_M, kSwizzleDMode / kNumBankGroupBytes)
-              // new: (BLOCK_M * (kSwizzleDMode / kNumBankGroupBytes) / 8, 8)
-
-              // 128 B swizzling, then the column dimension is already 8
-              constexpr bool kHasShortcut = (kSwizzleDMode / kNumBankGroupBytes) == 8;
-              auto row = kHasShortcut ? (in_atom_offset / 8 + lane_idx) : (bank_group_index / 8);
-              auto col = kHasShortcut ? (in_atom_offset) : (bank_group_index % 8);
-              // swizzle operator
-              col ^= row % (kSwizzleDMode / 16);
-              // cast to byte units for swizzle math
-              smem_ptr = reinterpret_cast<uint8_t *>(sD) + m_offset * kSwizzleDMode + // wave offset
-                         atom_offset * bM * kSwizzleDMode +                           // atom unit offset
-                         warpIdx * (WGMMA_M_PER_WARP * kSwizzleDMode) +               // inside wave - current offset
-                         row * (kNumBankGroupBytes * 8) + col * kNumBankGroupBytes; // in-atom offset, using (row, col)
-            } else {
-              // coordinates - m_offset = wave_idx chunk, warpIdx splits current wave across 4, and then each lane holds
-              // one row
-              smem_ptr =
-                  reinterpret_cast<uint8_t *>(sD + (m_offset + warpIdx * WGMMA_M_PER_WARP + lane_idx) * bN + i * 8);
-            }
-            // copy register values to swizzled smem tile
-            // only the addresses of the first 16 lanes are used
-            custom_SM90_U32x2_STSM_N<__nv_bfloat162>{}.copy(
-                __float22bfloat162_rn({shifted_accum[i * 4 + 0], shifted_accum[i * 4 + 1]}),
-                __float22bfloat162_rn({shifted_accum[i * 4 + 2], shifted_accum[i * 4 + 3]}), smem_ptr);
-          }
-        }
-
-        cute::tma_store_fence();
-        cutlass::arch::NamedBarrier::sync(kNumWGMMAStoreThreads, 1);
-
-        constexpr bool kWithGroupOffsetD = kGemmType == GemmType::MGroupedMasked;
-        CUTE_STATIC_ASSERT(kNumWGMMAStoreThreads >= bN / TMA_D_BLOCK_N, "Too many TMA blocks");
-
-        if (threadIdx.x < bN / TMA_D_BLOCK_N) {
-          auto in_block_n_offset = threadIdx.x * TMA_D_BLOCK_N;
-          auto smem_ptr = sD + in_block_n_offset * bM;
-          cute::SM90_TMA_STORE_2D::copy(&d_tensor_map, smem_ptr, n_block_idx * bN + in_block_n_offset,
-                                        scheduler.template get_global_idx<kWithGroupOffsetD>(M, m_block_idx, bM));
-          cute::tma_store_arrive();
-        }
-        __syncwarp();
       }
+
+      constexpr uint32_t kNumElemBytes = sizeof(__nv_bfloat16);
+      constexpr uint32_t TMA_D_BLOCK_N =
+          kSwizzleDMode == 0 ? bN : (kSwizzleDMode / kNumElemBytes); // size in the N-direction of D swizzle atom
+      constexpr uint32_t WGMMA_M_PER_WARP = WGMMA::M / 4;
+
+      CUTE_STATIC_ASSERT(bM % 8 == 0, "Invalid bM size - not divisible by 8 so invalid swizzling atom for K-major");
+      CUTE_STATIC_ASSERT(bN % TMA_D_BLOCK_N == 0 && bN / TMA_D_BLOCK_N <= 32,
+                         "Unaligned TMA store (bN not aligned with atom size) or too many TMA store instructions");
+      CUTE_STATIC_ASSERT(TMA_D_BLOCK_N % 8 == 0, "Invalid TMA Block N"); // need this for the 8 x 8
+
+      if (!do_wgmma_store)
+        continue;
+      if (threadIdx.x < bN / TMA_D_BLOCK_N)
+        cute::tma_store_wait<0>();
+      cutlass::arch::NamedBarrier::sync(kNumWGMMAStoreThreads, 1);
+
+      // this check does nothing for sm90, since atom N size is always divisible by 4
+      CUTE_STATIC_ASSERT(WGMMA::kNumAccum % 4 == 0, "Invalid STSM x2 vectorization");
+
+#pragma unroll
+      for (uint32_t local_idx = 0; local_idx < bM / WAVE_BLOCK_M; local_idx++) {
+        auto m_offset = local_idx * WAVE_BLOCK_M;
+        auto shifted_accum = final_accum + WGMMA::kNumAccum * local_idx;
+        __nv_bfloat16 *shifted_smem_ptr =
+            reinterpret_cast<__nv_bfloat16 *>(reinterpret_cast<uint8_t *>(sD) + m_offset * kSwizzleDMode);
+        store_accum_to_swizzled_smem<bN, bM, kSwizzleDMode, WGMMA_M_PER_WARP>(shifted_accum, shifted_smem_ptr, warpIdx,
+                                                                              lane_idx);
+      }
+
+      // cute::tma_store_fence();
+      cutlass::arch::NamedBarrier::sync(kNumWGMMAStoreThreads, 1);
+
+      constexpr bool kWithGroupOffsetD = kGemmType == GemmType::MGroupedMasked;
+      CUTE_STATIC_ASSERT(kNumWGMMAStoreThreads >= bN / TMA_D_BLOCK_N, "Too many TMA blocks");
+
+      if (threadIdx.x < bN / TMA_D_BLOCK_N) {
+        auto in_block_n_offset = threadIdx.x * TMA_D_BLOCK_N;
+        auto smem_ptr = sD + in_block_n_offset * bM;
+        cute::SM90_TMA_STORE_2D::copy(&d_tensor_map, smem_ptr, n_block_idx * bN + in_block_n_offset,
+                                      scheduler.template get_global_idx<kWithGroupOffsetD>(M, m_block_idx, bM));
+        cute::tma_store_arrive();
+      }
+      __syncwarp();
     }
   }
 }
+
+}  // namespace sm90_fp8_gemm_impl
+}  // namespace kernels
+}  // namespace tiny_infer

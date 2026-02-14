@@ -5,8 +5,7 @@
 #include <tiny_infer/utils/error.hpp>
 #include <tiny_infer/jit/utils/files.hpp>
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
-#include <tiny_infer/kernels/common/common.hpp>
-#include <stdexcept>
+#include <tiny_infer/kernels/common/jit_common.hpp>
 
 
 
@@ -30,6 +29,18 @@ struct GemmConfig {
     uint32_t num_math_threads;
     uint32_t num_sms;
     int num_stages;
+
+    inline void to_str() {
+        printf("GemmConfig:\n");
+        printf("  gemm_type: %d\n", static_cast<int>(gemm_type));
+        printf("  block_m: %u, block_n: %u, block_k: %u\n", block_m, block_n, block_k);
+        printf("  smem_size: %d\n", smem_config.smem_size);
+        printf("  swizzle_a_mode: %d, swizzle_b_mode: %d, swizzle_cd_mode: %d\n", 
+               smem_config.swizzle_a_mode, smem_config.swizzle_b_mode, smem_config.swizzle_cd_mode);
+        printf("  num_tma_multicast: %u, tma_multicast_a: %d\n", num_tma_multicast, tma_multicast_a);
+        printf("  num_tma_threads: %u, num_math_threads: %u\n", num_tma_threads, num_math_threads);
+        printf("  num_sms: %u, num_stages: %d\n", num_sms, num_stages);
+    }
 };
 
 struct GDNConfig {
@@ -155,8 +166,8 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
   }
   
   inline std::pair<int, int> get_inner_outer_dims(Major major, int mn, int k) {
-    int inner = (major == MN) ? k : mn;
-    int outer = (major == MN) ? mn : k;
+    int inner = (major == Major::MN) ? mn : k;
+    int outer = (major == Major::MN) ? k : mn;
     return std::make_pair(inner, outer);
   }
   
@@ -254,11 +265,11 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
   
   static CUtensorMap make_tma_a_desc(custom::Tensor &t, Major major, uint32_t num_groups, uint32_t block_m, uint32_t block_k,
                                      uint32_t outer_stride, const int &swizzle_size, const int& l2_promotion_size) {
-    uint32_t global_m = t.ndim > 2 ? t.shape[1] : t.shape[0];
-    uint32_t global_k = t.ndim > 2 ? t.shape[2] : t.shape[1];
-    auto [gmem_inner_dim, gmem_outer_dim] = get_inner_outer_dims(major, global_m, global_k);
+    uint32_t global_m = t.size(-2);
+    uint32_t global_k = t.size(-1);
+    auto [gmem_inner_dim, gmem_outer_dim] = get_inner_outer_dims(major, global_m * num_groups, global_k);
     auto [smem_inner_dim, smem_outer_dim] = get_inner_outer_dims(major, block_m, block_k);
-    return make_tma_2d_desc(t, gmem_inner_dim, gmem_outer_dim * num_groups, outer_stride, smem_inner_dim, smem_outer_dim,
+    return make_tma_2d_desc(t, gmem_inner_dim, gmem_outer_dim, outer_stride, smem_inner_dim, smem_outer_dim,
                             swizzle_size, l2_promotion_size);
   }
 
@@ -274,8 +285,8 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
   
   static CUtensorMap make_tma_b_desc(custom::Tensor &t, Major major, uint32_t num_groups, uint32_t block_n, uint32_t block_k,
                                      uint32_t outer_stride, const int &swizzle_size,const int& l2_promotion_size) {
-    uint32_t global_n = t.ndim > 2 ? t.shape[1] : t.shape[0];
-    uint32_t global_k = t.ndim > 2 ? t.shape[2] : t.shape[1];
+    uint32_t global_n = t.size(-2);
+    uint32_t global_k = t.size(-1);
     auto [gmem_inner_dim, gmem_outer_dim] = get_inner_outer_dims(major, global_n, global_k);
     auto [smem_inner_dim, smem_outer_dim] = get_inner_outer_dims(major, block_n, block_k);
     return make_tma_2d_desc(t, gmem_inner_dim, gmem_outer_dim * num_groups, outer_stride, smem_inner_dim, smem_outer_dim,
@@ -286,8 +297,8 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
   
   static CUtensorMap make_tma_d_desc(custom::Tensor &t, Major major, uint32_t num_groups, uint32_t block_m, uint32_t block_n,
                                      uint32_t outer_stride, const int &swizzle_size, const int& l2_promotion_size) {
-    uint32_t global_m = t.ndim > 2 ? t.shape[1] : t.shape[0];
-    uint32_t global_n = t.ndim > 2 ? t.shape[2] : t.shape[1];
+    uint32_t global_m = t.size(-2);
+    uint32_t global_n = t.size(-1);
     auto [gmem_inner_dim, gmem_outer_dim] = get_inner_outer_dims(major, global_m, global_n);
     auto [smem_inner_dim, smem_outer_dim] = get_inner_outer_dims(major, block_m, block_n);
     return make_tma_2d_desc(t, gmem_inner_dim, gmem_outer_dim * num_groups, outer_stride, smem_inner_dim, smem_outer_dim,
@@ -295,12 +306,11 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
   }
   
   // scale factor tma descriptor (mostly for A)
-  static CUtensorMap make_tma_sf_desc(custom::Tensor &t, Major major, int num_groups, int block_mn, int block_k) {
-    if (major != MN) {
+  static CUtensorMap make_tma_sf_desc(custom::Tensor &t, Major major, int num_groups, int global_mn, int global_k, int block_mn, int block_k) {
+    if (major != Major::MN) {
       HOST_ERROR("Tma_sf_desc should be always in MN major");
     }
-    int global_mn = t.shape[0];
-    int global_k = t.shape[1];
+
   
     // for the scale factor tensors, really for the activations, we should make mn
     // the contiguous dimension, since in any GEMM the k dimension is what is
@@ -315,12 +325,12 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
     // be 16 byte aligned furthermore the size of the data transfer must also be a
     // multiple of 16 bytes
     uint32_t num_elements = 16 / get_type_size(t.dtype);
-    global_mn = ti_align(global_mn, (int)num_elements);
-    return make_tma_2d_desc(t, global_mn,
-                            ti_ceil_div(global_k,
-                                     block_k * (t.dtype == TensorDType::FP32 ? 1 : 4)) *
-                                num_groups, // always multiply by num_groups on the outer dim
-                            global_mn, block_mn, 1, 0, 0);
+    uint32_t aligned_global_mn = ti_align(global_mn, (int)num_elements);
+    // global_k is already in scale-block units (K/block_k for FP32, K/(block_k/4) for NVFP4)
+    // so we should NOT divide by block_k again
+    return make_tma_2d_desc(t, aligned_global_mn,
+                            ti_ceil_div(global_k, block_k) * (t.dtype == TensorDType::FP32 ? 1 : 4) * num_groups, // already in k_blocks, just multiply by num_groups
+                            aligned_global_mn, block_mn, 1, 0, 0);
   }
 
 // prepare chunk indices for chunked varlen kernels

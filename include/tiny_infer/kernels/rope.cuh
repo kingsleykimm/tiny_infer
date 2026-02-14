@@ -12,6 +12,11 @@
 // =============================================================================
 // INTERLEAVED RoPE kernels (original RoFormer style)
 // =============================================================================
+
+namespace tiny_infer {
+namespace kernels {
+namespace rope_impl {
+
 template <typename T>
 __global__ inline void interleaved_rope_kernel(T *A, float rope_theta, size_t batch_size, size_t num_heads,
                                                size_t seq_len, size_t head_dim, int BN, int BD) {
@@ -238,3 +243,7 @@ inline void RoPE(custom::Tensor &A, float rope_theta, bool interleaved, int seq_
   }
   CUDA_CHECK(cudaGetLastError());
 }
+
+}  // namespace rope_impl
+}  // namespace kernels
+}  // namespace tiny_infer

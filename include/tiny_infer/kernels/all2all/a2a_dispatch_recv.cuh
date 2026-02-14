@@ -1,10 +1,10 @@
 #pragma once
 #include "a2a_kernels.h"
-#include "launch_utils.cuh"
 #include "tiny_infer/utils/utils.h"
 #include <cooperative_groups.h>
 #include <cuda.h>
-#include <tiny_infer/kernels/common/common.hpp>
+#include <tiny_infer/kernels/common/jit_common.hpp>
+#include <tiny_infer/kernels/common/launch_utils.cuh>
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
 
 /*

@@ -12,6 +12,10 @@
 
 #define MAX_K 32
 
+namespace tiny_infer {
+namespace kernels {
+namespace softmax_impl {
+
 // this is the for (B, N, C) with larger C - cast this last softmax to float for
 // precision
 
@@ -782,3 +786,7 @@ inline void vocab_softmax(custom::Tensor &inp, custom::Tensor &out, custom::Tens
     HOST_ERROR("softmax.cu: vocab_softmax only supports FP32 or BF16 input tensors");
   }
 }
+
+}  // namespace softmax_impl
+}  // namespace kernels
+}  // namespace tiny_infer

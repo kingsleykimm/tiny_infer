@@ -17,12 +17,13 @@
 #include <string>
 #include <utility>
 
-namespace kernel_api {
+namespace tiny_infer {
+namespace kernels {
 
 // ============================================================================
 // Cast operations (from cast.cuh)
 // ============================================================================
-void cast(custom::Tensor &inp, custom::Tensor &out, std::optional<custom::Tensor> scale, cudaStream_t stream);
+void cast(custom::Tensor &inp, custom::Tensor &out, std::optional<custom::Tensor>& scale, cudaStream_t stream);
 // Overload without scale parameter
 void cast(custom::Tensor &inp, custom::Tensor &out, cudaStream_t stream);
 
@@ -219,6 +220,9 @@ void transpose_sf(custom::Tensor &sf, custom::Tensor &transposed_sf, cudaStream_
 // All2All operations (from all2all/all2all.hpp)
 // ============================================================================
 
+void topk_logits(custom::Tensor& logits, custom::Tensor& output_indices, custom::Tensor& output_values, 
+    uint32_t * top_k_arr, uint32_t top_k_val, bool renormalize, cudaStream_t stream);
+
 void a2a_dispatch(
     All2All& all2all,
     custom::Tensor& out_expert_num_tokens,
@@ -247,4 +251,5 @@ void a2a_combine(
     cudaStream_t stream = nullptr
 );
 
-} // namespace kernel_api
+}  // namespace kernels
+}  // namespace tiny_infer

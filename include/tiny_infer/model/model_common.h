@@ -84,5 +84,5 @@ custom::Tensor & scales, cudaStream_t& stream, std::tuple<int, int> quant_block_
     HOST_ASSERT(scales.dtype == TensorDType::FP32, "Scales must be of type FP32");
     // weight can actually be 3D
     custom::Tensor transposed_scales = custom::empty_like(scales);
-    kernel_api::transpose_sf(scales, scales, stream);
+    tiny_infer::kernels::transpose_sf(scales, scales, stream);
 }

@@ -680,7 +680,7 @@ bool test_channellast_fwd(const Conv1dTestShape& shape, const TestConfig& config
         // Run kernel (returns output)
         auto start = std::chrono::high_resolution_clock::now();
 
-        custom::Tensor output_c = causal_conv1d_channellast_fwd(
+        custom::Tensor output_c = tiny_infer::jit::causal_conv1d_channellast_fwd(
             input_c, weight_c, bias_c, init_c, final_c, seq_idx_c,
             shape.width, shape.silu_activation, stream);
 
@@ -820,7 +820,7 @@ bool test_varlen_fwd(const VarlenTestShape& shape, const TestConfig& config) {
         // Run kernel (returns output)
         auto start = std::chrono::high_resolution_clock::now();
 
-        custom::Tensor output_c = causal_conv1d_varlen_fwd(
+        custom::Tensor output_c = tiny_infer::jit::causal_conv1d_varlen_fwd(
             input_c, weight_c, bias_c, cu_seqlens_c, init_c, final_c,
             shape.width, shape.silu_activation, stream);
 
@@ -917,7 +917,7 @@ bool test_update(const UpdateTestShape& shape, const TestConfig& config) {
         auto start = std::chrono::high_resolution_clock::now();
         std::optional<custom::Tensor> cu_seqlens_c = std::nullopt;
         custom::Tensor output_c = custom::empty_like(input_c);
-        causal_conv1d_update(
+        tiny_infer::jit::causal_conv1d_update(
             input_c, conv_state_c, weight_c, output_c, bias_c,
             conv_state_indices_c, cache_seqlens_c,
             cu_seqlens_c, cu_seqlens_c,
@@ -1026,7 +1026,7 @@ bool test_spec_decoding_update(const SpecDecodingTestShape& shape, const TestCon
         auto start = std::chrono::high_resolution_clock::now();
 
         custom::Tensor output_c = custom::empty({static_cast<size_t>(shape.batch_size), 1, static_cast<size_t>(shape.dim)}, input_c.dtype, input_c.device);
-        causal_conv1d_update(
+        tiny_infer::jit::causal_conv1d_update(
             input_c, conv_state_c, weight_c, output_c, bias_c,
             conv_state_indices_c, cache_seqlens_c,
             num_accepted_c, cu_seqlens_c,
@@ -1151,7 +1151,7 @@ bool test_varlen_update(const VarlenUpdateTestShape& shape, const TestConfig& co
         auto start = std::chrono::high_resolution_clock::now();
 
         custom::Tensor output_c = custom::empty_like(input_c);
-        causal_conv1d_update(
+        tiny_infer::jit::causal_conv1d_update(
             input_c, conv_state_c, weight_c, output_c, bias_c,
             conv_state_indices_c, cache_seqlens_c,
             num_accepted_c, cu_seqlens_opt_c,

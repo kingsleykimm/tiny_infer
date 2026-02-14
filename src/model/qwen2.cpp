@@ -448,16 +448,16 @@ custom::Tensor Qwen2Model::generate(custom::Tensor& batch, cublasLtContext* hand
         for (int j = 0; j < max_tokens; j++) {
             custom::Tensor logits = this->forward(input_ids, kv_cache, handle, workspace, workspace_size, streams);
             if (this->config.generation_config.do_sample) {
-                kernel_api::vocab_softmax(logits, outputs, seen_tokens, j, no_logprobs, this->config.generation_config.temperature,
+                tiny_infer::kernels::vocab_softmax(logits, outputs, seen_tokens, j, no_logprobs, this->config.generation_config.temperature,
                     false, this->config.generation_config.top_k, this->config.generation_config.top_p,
                     this->config.generation_config.repetition_penalty, nullptr);
                 }
             else {
-                kernel_api::vocab_softmax(logits, outputs, seen_tokens, j, no_logprobs, 1.0f, true, 0, 0.0f, 1.0f, nullptr);
+                tiny_infer::kernels::vocab_softmax(logits, outputs, seen_tokens, j, no_logprobs, 1.0f, true, 0, 0.0f, 1.0f, nullptr);
             }
                 // current batch tensor is size (batch_size, seq_len), and we concat size (batch_size, 1)
             custom::Tensor token_inds = outputs[{":", j}];
-            kernel_api::mark_seen_tokens(seen_tokens, token_inds, seen_tokens_stream);
+            tiny_infer::kernels::mark_seen_tokens(seen_tokens, token_inds, seen_tokens_stream);
             custom::unsqueeze(token_inds, -1);
             int32_t token_ind = std::get<int32_t>(token_inds.item());
             if (batch_size == 1) {

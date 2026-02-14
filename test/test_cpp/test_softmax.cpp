@@ -30,7 +30,7 @@ void test_softmax_last_dim_fp32() {
                    reinterpret_cast<std::byte *>(A.data_ptr<float>()),
                    /*owns_memory=*/false, /*device=*/0, /*rank=*/0,
                    TensorDType::FP32);
-        kernel_api::softmax(myT, -1, NULL);
+        tiny_infer::kernels::softmax(myT, -1, NULL);
         CUDA_CHECK(cudaGetLastError());
         CUDA_CHECK(cudaDeviceSynchronize());
 
@@ -103,7 +103,7 @@ void test_softmax_last_dim_bf16() {
                    TensorDType::BF16);
         myT.to(0);
 
-        kernel_api::softmax(myT, -1, NULL);
+        tiny_infer::kernels::softmax(myT, -1, NULL);
         CUDA_CHECK(cudaGetLastError());
         CUDA_CHECK(cudaDeviceSynchronize());
 

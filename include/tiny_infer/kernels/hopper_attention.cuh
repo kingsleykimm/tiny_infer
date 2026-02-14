@@ -22,9 +22,15 @@
 #include <tiny_infer/kernels/hopper_softmax.hpp>
 #include <tiny_infer/utils/dtype.h>
 #include <tiny_infer/utils/error.hpp>
+#include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/utils/utils.h>
 
-namespace hopper_attention {
+using namespace tiny_infer::kernels::hopper_softmax_impl;
+
+namespace tiny_infer {
+namespace kernels {
+namespace hopper_attention_impl {
+
 struct SoftmaxParams {
   float scale_softmax_log2;
   float scale_softmax;
@@ -148,8 +154,8 @@ __global__ void __launch_bounds__(decltype(cute::size(TiledMMAQK{}))::value)
   }
 
   SoftmaxParams softmax_params{std::log2f(expf(1 / sqrtf(K))), 1 / sqrtf(K)};
-  using Fusion = CausalFusion;
-  using SoftmaxT = Softmax<TP, Fusion, SoftmaxParams>;
+  using Fusion = hopper_softmax_impl::CausalFusion;
+  using SoftmaxT = hopper_softmax_impl::Softmax<TP, Fusion, SoftmaxParams>;
   SoftmaxT softmax(softmax_params);
   cute::ThrMMA mmaQK = tiled_mma_qk.get_thread_slice(threadIdx.x);
   cute::ThrMMA mmaPV = tiled_mma_pv.get_thread_slice(threadIdx.x);
@@ -419,7 +425,6 @@ void kernel_attention(TQ *Query, TK *Key, TV *Value, TO *Output, float *lse, int
 
   // CUDA_CHECK(cudaDeviceSynchronize());
 }
-}; // namespace hopper_attention
 
 inline void cutlass_attention_bf16_fp32(custom::Tensor &Query, custom::Tensor &Key, custom::Tensor &Value,
                                         custom::Tensor &O, custom::Tensor &lse, cudaStream_t stream) {
@@ -433,10 +438,14 @@ inline void cutlass_attention_bf16_fp32(custom::Tensor &Query, custom::Tensor &K
                   O.dtype == TensorDType::BF16 && lse.dtype == TensorDType::FP32,
               "hopper_attention.cu: cutlass_attention_bf16_fp32 expects BF16 Q/K/V/O and FP32 lse tensors");
 
-  hopper_attention::kernel_attention(Query.get_data<cute::bfloat16_t>(), Key.get_data<cute::bfloat16_t>(),
-                                     Value.get_data<cute::bfloat16_t>(), O.get_data<cute::bfloat16_t>(),
-                                     lse.get_data<float>(), B, num_q_heads, num_k_heads, M, K, N, stream);
+  kernel_attention(Query.get_data<cute::bfloat16_t>(), Key.get_data<cute::bfloat16_t>(),
+                   Value.get_data<cute::bfloat16_t>(), O.get_data<cute::bfloat16_t>(), lse.get_data<float>(), B,
+                   num_q_heads, num_k_heads, M, K, N, stream);
   CUDA_CHECK(cudaGetLastError());
 }
+
+} // namespace hopper_attention_impl
+} // namespace kernels
+} // namespace tiny_infer
 
 // should taken in padding mask

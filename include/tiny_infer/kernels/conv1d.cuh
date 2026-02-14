@@ -5,7 +5,11 @@
 
 #pragma once
 
-#include <tiny_infer/kernels/common/common.hpp>
+#include <tiny_infer/kernels/common/jit_common.hpp>
+
+namespace tiny_infer {
+namespace kernels {
+namespace conv1d_impl {
 
 // ============================================================================
 // Helper utilities
@@ -1033,3 +1037,7 @@ __global__ __launch_bounds__(Ktraits::kNThreads) void causal_conv1d_update_kerne
 //   CUDA_CHECK(cudaFreeAsync(d_chunk_indices, stream));
 //   CUDA_CHECK(cudaFreeAsync(d_chunk_offsets, stream));
 // }
+
+}  // namespace conv1d_impl
+}  // namespace kernels
+}  // namespace tiny_infer

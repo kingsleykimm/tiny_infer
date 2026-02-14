@@ -115,3 +115,26 @@ private:
   }                                                                                                                    \
   }
 #endif
+
+// macro to map CC -> kNumThreads
+#ifndef DISPATCH_COMPUTE_CAP_NUM_THREADS
+#define DISPATCH_COMPUTE_CAP_NUM_THREADS(compute_capacity, BLOCK_THREADS, ...)                                         \
+  if (compute_capacity.first >= 8) {                                                                                   \
+    constexpr uint32_t BLOCK_THREADS = 1024;                                                                           \
+    __VA_ARGS__                                                                                                        \
+  } else {                                                                                                             \
+    constexpr uint32_t BLOCK_THREADS = 512;                                                                            \
+    __VA_ARGS__                                                                                                        \
+  }
+#endif
+
+#ifndef DISPATCH_BOOL_FLAG
+#define DISPATCH_BOOL_FLAG(flag, var, ...)                                                                             \
+  if (flag) {                                                                                                          \
+    static constexpr bool var = true;                                                                                  \
+    __VA_ARGS__                                                                                                        \
+  } else {                                                                                                             \
+    static constexpr bool var = false;                                                                                 \
+    __VA_ARGS__                                                                                                        \
+  }
+#endif

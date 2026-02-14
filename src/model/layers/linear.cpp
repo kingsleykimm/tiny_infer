@@ -29,13 +29,13 @@ custom::Tensor Linear::forward(custom::Tensor & input,cublasLtContext* handle,
     if (this->bias.has_value()) {
         if (this->bias->storage.dtype == TensorDType::FP32) {
             // then we need to cast the C and D tensors to the same type a
-            kernel_api::matmul(handle, input, this->weight.storage, null_tensor,
+            tiny_infer::kernels::matmul(handle, input, this->weight.storage, null_tensor,
                 output_tensor_accum, &alpha,
               &beta, this->bias->storage.data, stream,
               true, false, false, false,
                seq_len, out_dim, in_dim, batch_size_A, batch_size_B, workspace, workspace_size);
                if (cast_back) {
-                kernel_api::cast(output_tensor_accum, output_tensor, stream);
+                tiny_infer::kernels::cast(output_tensor_accum, output_tensor, stream);
                }
                else {
                 output_tensor = std::move(output_tensor_accum);
@@ -49,7 +49,7 @@ custom::Tensor Linear::forward(custom::Tensor & input,cublasLtContext* handle,
 
             }
             else {
-                kernel_api::matmul(handle, input, this->weight.storage, null_tensor,
+                tiny_infer::kernels::matmul(handle, input, this->weight.storage, null_tensor,
                     output_tensor, &alpha,
                     &beta, this->bias->storage.data, stream,
                     true, false, false, false,
@@ -58,14 +58,14 @@ custom::Tensor Linear::forward(custom::Tensor & input,cublasLtContext* handle,
             }
         }
     else {
-        kernel_api::matmul(handle, input, this->weight.storage, null_tensor,
+        tiny_infer::kernels::matmul(handle, input, this->weight.storage, null_tensor,
             output_tensor_accum, &alpha,
             &beta,
             nullptr, stream,
             true, false, false, false,
             seq_len, out_dim, in_dim, batch_size_A, batch_size_B, workspace, workspace_size);
         if (cast_back) {
-            kernel_api::cast(output_tensor_accum, output_tensor, stream);
+            tiny_infer::kernels::cast(output_tensor_accum, output_tensor, stream);
         }
         else {
             output_tensor = std::move(output_tensor_accum);
@@ -97,20 +97,20 @@ custom::Tensor Linear::forward(custom::Tensor & input, std::optional<custom::Ten
         beta = 1.0f;
         if (residual->dtype != TensorDType::FP32) {
             custom::Tensor residual_casted = custom::empty_like(residual.value(), TensorDType::FP32);
-            kernel_api::cast(residual.value(), residual_casted, stream);
+            tiny_infer::kernels::cast(residual.value(), residual_casted, stream);
             residual_input = std::make_optional(std::move(residual_casted));
         }
         else {
             residual_input = std::move(residual);
         }
-        kernel_api::matmul(handle, input, this->weight.storage, residual_input,
+        tiny_infer::kernels::matmul(handle, input, this->weight.storage, residual_input,
             output_tensor_accum, &alpha,
             &beta,
             nullptr, stream,
             true, false,false, false,
             seq_len, out_dim, in_dim, batch_size_A, batch_size_B, workspace, workspace_size);
         if (cast_back) {
-            kernel_api::cast(output_tensor_accum, output_tensor, stream);
+            tiny_infer::kernels::cast(output_tensor_accum, output_tensor, stream);
         }
         else {
             output_tensor = std::move(output_tensor_accum);
@@ -118,14 +118,14 @@ custom::Tensor Linear::forward(custom::Tensor & input, std::optional<custom::Ten
     }
     else {
         residual_input = std::nullopt;
-        kernel_api::matmul(handle, input, this->weight.storage, residual_input,
+        tiny_infer::kernels::matmul(handle, input, this->weight.storage, residual_input,
             output_tensor_accum, &alpha,
             &beta,
             nullptr, stream,
             true, false,false, false,
             seq_len, out_dim, in_dim, batch_size_A, batch_size_B, workspace, workspace_size);
         if (cast_back) {
-            kernel_api::cast(output_tensor_accum, output_tensor, stream);
+            tiny_infer::kernels::cast(output_tensor_accum, output_tensor, stream);
         }
         else {
             output_tensor = std::move(output_tensor_accum);

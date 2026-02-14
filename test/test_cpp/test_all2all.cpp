@@ -133,7 +133,7 @@ bool test_dispatch(
         std::optional<custom::Tensor> bound_m = std::nullopt;
 
         // Call dispatch
-        kernel_api::a2a_dispatch(
+        tiny_infer::kernels::a2a_dispatch(
             all2all,
             out_expert_num_tokens, out_expert_x, out_expert_x_scale,
             dp_x, dp_x_scale, indices, weights, bound_m,
@@ -229,7 +229,7 @@ bool test_combine(
         std::optional<custom::Tensor> bound_m = std::nullopt;
 
         // Call combine
-        kernel_api::a2a_combine(
+        tiny_infer::kernels::a2a_combine(
             all2all,
             out_tokens, indices, weights, expert_y, bound_m,
             true, true, false, stream);
