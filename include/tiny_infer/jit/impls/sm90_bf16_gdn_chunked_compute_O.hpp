@@ -48,6 +48,8 @@ public:
         R"(
 #include <tiny_infer/kernels/sm90_bf16_gdn_chunked_compute_O.cuh>
 
+using namespace tiny_infer::kernels::sm90_gdn_compute_o_impl;
+
 static void __instantiate_kernel() {{
     auto kernel_ptr = reinterpret_cast<void *>(&sm90_bf16_gdn_chunked_compute_O<
         {}, {}, {},

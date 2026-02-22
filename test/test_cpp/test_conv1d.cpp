@@ -30,6 +30,7 @@
 #include <tiny_infer/kernels/conv1d.cuh>
 #include <tiny_infer/utils/dtype.h>
 #include <tiny_infer/utils/tensor.h>
+#include <tiny_infer/utils/utils.h>
 #include <tiny_infer/jit/api.hpp>
 using test_utils::check_tensor_close;
 using test_utils::from_torch_tensor;

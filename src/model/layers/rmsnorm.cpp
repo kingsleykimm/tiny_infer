@@ -16,7 +16,8 @@ custom::Tensor RMSNorm::forward(custom::Tensor & input, std::optional<custom::Te
     // }
     // pass in a deepcopy to RMSNorm because we almost always use a residual as well, and we mutate in-place so we want to make a deepcopy
     // printf("rms norm eps %f\n", eps);
-    tiny_infer::kernels::rmsnorm(input, dim, stream, residual, affines, is_prenorm, eps);
+    std::optional<custom::Tensor> out = std::nullopt;
+    tiny_infer::kernels::zc_rmsnorm(input, out, dim, stream, residual, affines, is_prenorm, eps);
     // CUDA_CHECK(cudaDeviceSynchronize());
     // if (!casted_input.is_finite()) {
     //     printf("casted input is not finite\n");

@@ -40,6 +40,20 @@ struct DeviceProps {
         size_t get_smem_size() {
             return get_prop()->sharedMemPerBlock;
         }
+
+        // returns portable and nonportable cluster sizes
+        std::pair<size_t, size_t> get_max_clusters() {
+            auto [major, minor] = get_major_minor();
+            if (major >= 9) {
+                if (major == 9) {
+                    return std::make_pair(8, 16);
+                }
+            }
+            else {
+                HOST_ERROR("get_max_clusters: Cluster launch is not supported on this device");
+            }
+            return std::make_pair(0, 0);
+        }
     
 };
 

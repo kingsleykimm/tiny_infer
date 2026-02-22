@@ -41,6 +41,7 @@
 #include <tiny_infer/jit/api.hpp>
 #include <tiny_infer/utils/dtype.h>
 #include <tiny_infer/utils/tensor.h>
+#include <tiny_infer/utils/utils.h>
 
 using test_utils::check_tensor_close;
 using test_utils::from_torch_tensor;

@@ -196,7 +196,8 @@ inline GemmConfig search_configs(
 // block_mn is kind of decided by the mn size - if mn is small, we can use a small block_n
 inline std::tuple<int, int, int> get_transpose_config(
     int mn,
-    int sf_k
+    int sf_k,
+    TensorDType dtype = TensorDType::FP32
 ) {
     const std::vector<int> block_mn_candidates = {128, 64, 32, 16, 8};
     const std::vector<int> num_threads_candidates = {512, 256, 128, 64, 32};
@@ -207,7 +208,7 @@ inline std::tuple<int, int, int> get_transpose_config(
     for (const auto block_mn : block_mn_candidates) {
         // Potential issue #1: Need to account for padding (PADDED_SF_K in transpose_fp32)
         int padded_sf_k = sf_k + (sf_k + 1) % 2;
-        int smem_size = block_mn * padded_sf_k * sizeof(float);
+        int smem_size = block_mn * padded_sf_k * get_type_size(dtype);
         
         int usage = ti_ceil_div(mn, block_mn); // this is the number of blocks used
         // we want high intra-sm occupancy,
@@ -352,6 +353,7 @@ inline GDNConfig get_uw_config(
     const uint32_t & seq_len,
     const uint32_t & num_chunks,
     const uint32_t & num_v_heads,
+    const bool use_gate,
     const uint32_t & chunk_size = 64,
     const uint32_t & num_sms = SM90Arch::kMaxSMs
 ) {
@@ -374,11 +376,14 @@ inline GDNConfig get_uw_config(
     const uint32_t smem_u_size = ti_align(bf16_size * chunk_size * shape_v, 1024);
     const uint32_t smem_w_size = ti_align(bf16_size * chunk_size * shape_k, 1024);
     const uint32_t smem_a_size = ti_align(bf16_size * chunk_size * chunk_size, 128);
-    const uint32_t smem_beta_size = ti_align(bf16_size * chunk_size * 8, 128);
+    const uint32_t smem_beta_size = ti_align(bf16_size * chunk_size, 128);
     const uint32_t smem_barrier_size = ti_align(SM90Arch::get_barrier_size(), 8);
 
-    const uint32_t total_smem_size = smem_k_size + smem_v_size + smem_a_size + smem_u_size + smem_w_size + 
+    uint32_t total_smem_size = smem_k_size + smem_v_size + smem_a_size + smem_u_size + smem_w_size + 
                                      smem_beta_size + smem_barrier_size;
+    if (use_gate) {
+        total_smem_size += sizeof(float) * chunk_size;
+    }
 
     // Validate shared memory usage
     if (total_smem_size > static_cast<uint32_t>(smem_capacity)) {
@@ -656,12 +661,8 @@ inline GDNConfig get_seq_state_config(
     const uint32_t smem_constrained_blocks = smem_capacity / total_smem_size;
     const uint32_t thread_constrained_num_blocks = SM90Arch::kMaxThreadsPerSM / (num_math_threads + num_tma_threads);
     uint32_t total_blocks;
-    if (kIsVarLen) {
-        total_blocks = batch_size * num_v_heads * ti_ceil_div(shape_v, block_v);
-    }
-    else {
-        total_blocks = batch_size * num_v_heads * ti_ceil_div(shape_v, block_v);
-    }
+    total_blocks = batch_size * num_v_heads * ti_ceil_div(shape_v, block_v);
+
 
     const uint32_t per_sm_blocks = std::min(smem_constrained_blocks, thread_constrained_num_blocks) ;
     const uint32_t total_waves = ti_ceil_div(total_blocks, per_sm_blocks * num_sms);

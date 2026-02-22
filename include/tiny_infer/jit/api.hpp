@@ -7,6 +7,7 @@
 #include <tiny_infer/jit/impls/sm90_bf16_chunked_seq_state.hpp>
 #include <tiny_infer/jit/impls/sm90_bf16_gdn_chunked_compute_O.hpp>
 #include <tiny_infer/jit/impls/conv1d.hpp>
+#include <tiny_infer/jit/impls/rmsnorm.hpp>
 #include "utils/layout.hpp"
 
 // API functions to access underlying jit kernels.
@@ -100,13 +101,14 @@ inline void bf16_gdn_compute_u_w(
     custom::Tensor& u,
     custom::Tensor& w,
     custom::Tensor& beta,
+    std::optional<custom::Tensor> & gate,
     const std::string& compiled_dims, 
     cudaStream_t& stream,
     std::optional<custom::Tensor>& cu_seqlens) {
 
         int major = device_prop->get_major_minor().first;
         if (major == 9) {
-            sm90_bf16_compute_u_w(k, v, u, w, beta, compiled_dims, stream, cu_seqlens);
+            sm90_bf16_compute_u_w(k, v, u, w, beta, gate,compiled_dims, stream, cu_seqlens);
         }
     }
 
@@ -274,6 +276,84 @@ inline void transpose_sf(custom::Tensor &sf, custom::Tensor &transposed_sf, cuda
     if (major == 9) {
         sm90_transpose_sf(sf, transposed_sf, stream);
     }
+}
+
+inline custom::Tensor transpose_to_mn_major(custom::Tensor &input, cudaStream_t stream, uint32_t alignment = 16) {
+    HOST_ASSERT(input.ndim >= 2, "Input must have at least two dimensions");
+    HOST_ASSERT(input.major != Major::MN, "Input must not be in MN major");
+    size_t mn = input.size(-2);
+    size_t k = input.size(-1);
+
+    size_t aligned_mn = ti_align(mn, alignment / get_type_size(input.dtype));
+    size_t num_groups = 1;
+    std::vector<size_t> out_shape = std::vector<size_t>(input.shape.begin(), input.shape.begin() + input.ndim - 2);
+    for (size_t i = 0; i < input.ndim - 2; i++) {
+        num_groups *= input.size(i);
+    }
+    out_shape.push_back(aligned_mn);
+    out_shape.push_back(k);
+    custom::Tensor out = custom::empty(out_shape, input.dtype, input.device, stream);
+    if (input.dtype == TensorDType::FP32) {
+        sm90_transpose_fp32(input.get_data<float>(), out.get_data<float>(), 
+        mn, k, num_groups, alignment, stream);
+    } else if (input.dtype == TensorDType::BF16) {
+        sm90_transpose_bf16(input.get_data<__nv_bfloat16>(), out.get_data<__nv_bfloat16>(), 
+        mn, k, num_groups, alignment, stream);
+    } else {
+        HOST_ERROR("transpose: unsupported dtype (only FP32 and BF16)");
+    }
+
+    out.major = Major::MN;
+
+    out.strides[out.ndim - 2] = 1;
+    out.strides[out.ndim - 1] = aligned_mn;
+
+    // stride swapping, we don't change shapes
+    return out;
+}
+
+// ============================================================================
+// Zero-centered RMSNorm (JIT-compiled)
+// ============================================================================
+inline void zc_rmsnorm(custom::Tensor &inp, std::optional<custom::Tensor> &out, int dim, cudaStream_t stream,
+                       std::optional<custom::Tensor> &residual,
+                       std::optional<custom::Tensor> &affines,
+                       bool is_postnorm, float eps = 1e-6) {
+    if (dim < 0) dim += inp.ndim;
+    size_t num_rows = 1;
+    for (size_t i = 0; i < inp.ndim - 1; i++) num_rows *= inp.size(i);
+    size_t hidden_dim = inp.size(-1);
+    bool has_affines = affines.has_value();
+    bool has_residual = residual.has_value();
+
+    std::string input_dtype;
+    if (inp.dtype == TensorDType::FP32) {
+        input_dtype = "float";
+    } else if (inp.dtype == TensorDType::BF16) {
+        input_dtype = "__nv_bfloat16";
+    } else {
+        HOST_ERROR("zc_rmsnorm: unsupported dtype (only FP32 and BF16)");
+    }
+
+    std::string output_dtype = input_dtype;
+    if (out.has_value()) {
+        if (out->dtype == TensorDType::FP32) {
+            output_dtype = "float";
+        } else if (out->dtype == TensorDType::BF16) {
+            output_dtype = "__nv_bfloat16";
+        } else {
+            HOST_ERROR("zc_rmsnorm: unsupported dtype (only FP32 and BF16)");
+        }
+    }
+
+    void* inp_ptr = inp.data;
+    void* residual_ptr = has_residual ? residual->data : nullptr;
+    void* affines_ptr = has_affines ? affines->data : nullptr;
+
+    zc_rmsnorm_jit(inp_ptr, out.has_value() ? out->data : nullptr, residual_ptr, affines_ptr,
+                   is_postnorm, has_affines, has_residual,
+                   num_rows, hidden_dim, eps,
+                   input_dtype, output_dtype,  stream);
 }
 
 }  // namespace jit

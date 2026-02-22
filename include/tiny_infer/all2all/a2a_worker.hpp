@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <driver_types.h>
 #include <optional>
-#include <tiny_infer/kernels/common/jit_common.hpp>
+#include <tiny_infer/kernels/common/common.hpp>
 #include <tiny_infer/utils/error.hpp>
 /* 
 Worker state to perform auxiliary functilns while kernels are running, separated from kernel frontends

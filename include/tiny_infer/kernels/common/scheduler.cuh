@@ -3,7 +3,7 @@ Based off of DeepGEMM Scheduler
 */
 #include "cute/config.hpp"
 #include "cutlass/detail/helper_macros.hpp"
-#include <tiny_infer/kernels/common/jit_common.hpp>
+#include <tiny_infer/kernels/common/common.hpp>
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
 #include <tiny_infer/utils/types.h>
 
@@ -256,24 +256,21 @@ struct RecurrentGDNScheduler {
     // however, we can pack multiple head indices into the same SM
     cur_block_idx = (++current_iter) * kNumBlocks + blockIdx.x;
 
-    // Check if we've exhausted all work items (including padding)
     if (cur_block_idx >= num_blocks) {
-      is_valid_work = false;
       return false;
     }
 
     // Check if this is a padded work item (beyond actual work, but within cluster padding)
     // Padded work items keep the cluster alive but don't do real computation
-    bool same_seq_slab = (cur_block_idx / kNumVHeads) == ((cur_block_idx ^ 1) / kNumVHeads);
-    bool same_k_head = k_head_idx == (((v_head_idx ^ 1) * kNumKHeads) / kNumVHeads);
+    // bool same_seq_slab = (cur_block_idx / kNumVHeads) == ((cur_block_idx ^ 1) / kNumVHeads);
+    // bool same_k_head = k_head_idx == (((v_head_idx ^ 1) * kNumKHeads) / kNumVHeads);
 
-    is_peer_cta_alive = (cur_block_idx ^ 1) < actual_num_blocks && same_seq_slab && same_k_head;
+    // is_peer_cta_alive = (cur_block_idx ^ 1) < actual_num_blocks && same_seq_slab && same_k_head;
     v_head_idx = cur_block_idx % kNumVHeads;
     k_head_idx = (v_head_idx * kNumKHeads) / kNumVHeads; // equivalent to dividing by kNumTMAMulticast
     int v_head_blocked_idx = cur_block_idx / kNumVHeads;
     v_block_idx = v_head_blocked_idx % num_v_blocks;
     batch_index = v_head_blocked_idx / num_v_blocks;
-    is_valid_work = true;
 
     return true;
   }
@@ -388,8 +385,8 @@ struct ChunkGDNScheduler {
       // Check if sequence ends within this chunk
       if (seq_end > global_seq_end) {
         // seq_end_in_chunk is the last valid row index (0-indexed within chunk)
-        seq_end_in_chunk = BLOCK_M - (seq_end - global_seq_end);
-        seq_len = seq_end_in_chunk - seq_start;
+        seq_end_in_chunk = BLOCK_M - 1 - (seq_end - global_seq_end);
+        seq_len = seq_end_in_chunk + 1;
       } else {
         seq_end_in_chunk = -1; // no boundary in this chunk, or chunk is fully valid
         seq_len = BLOCK_M;

@@ -8,7 +8,6 @@
 #include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/jit/utils/heuristics.hpp>
 #include <tiny_infer/jit/utils/culib.hpp>
-#include <tiny_infer/kernels/common/jit_common.hpp>
 
 class SM90_BF16_GDN_State_Passing_Runtime : LaunchRuntime<SM90_BF16_GDN_State_Passing_Runtime> {
 
@@ -29,6 +28,7 @@ class SM90_BF16_GDN_State_Passing_Runtime : LaunchRuntime<SM90_BF16_GDN_State_Pa
             int * cu_chunks;
             __nv_bfloat16* U_ptr;
             float* gate_ptr;
+            uint32_t gate_stride;
 
             std::string compiled_dims;
             LaunchConfig launch_config;
@@ -38,6 +38,7 @@ class SM90_BF16_GDN_State_Passing_Runtime : LaunchRuntime<SM90_BF16_GDN_State_Pa
             const std::string code = fmt::format(R"(
 #include <tiny_infer/kernels/sm90_bf16_chunked_seq_state_update.cuh>
 
+using namespace tiny_infer::kernels::sm90_chunked_seq_state_impl;
 static void __instantiate_kernel() {{
     auto kernel_ptr = reinterpret_cast<void *>(&sm90_bf16_chunked_seq_state_update<
         {}, {},
@@ -61,9 +62,8 @@ static void __instantiate_kernel() {{
 
         static void launch_impl(KernelHandle& kernel, const LaunchConfigHandle& launch_config, const Args& args) {
             CUDA_CHECK(launch_kernel(kernel, launch_config,
-                args.state_tensor_map, args.k_tensor_map, args.w_tensor_map, args.u_tensor_map, args.final_state_tensor_map, 
-                args.U_ptr, args.gate_ptr,
-                args.batch_size, args.shape_T, args.cu_seqlens, args.cu_chunks));
+                args.state_tensor_map, args.k_tensor_map, args.w_tensor_map, args.u_tensor_map, args.final_state_tensor_map,
+                args.U_ptr, args.gate_ptr, args.gate_stride, args.batch_size, args.shape_T, args.cu_seqlens, args.cu_chunks));
         }
 };
 
@@ -81,6 +81,7 @@ inline void sm90_bf16_chunked_seq_state_update(
     std::optional<custom::Tensor>& cu_seqlens,
     const uint32_t chunk_size = 64
 ) {
+    HOST_ASSERT(!gate.has_value() || gate.value().major == Major::MN, "Gate must be in MN major");
     bool is_var_len = cu_seqlens.has_value();
     bool use_gate = gate.has_value();
     if (is_var_len) {
@@ -136,6 +137,7 @@ inline void sm90_bf16_chunked_seq_state_update(
         CUtensorMap final_state_tensor_map = make_tma_4d_desc(final_state, k_head_dim, v_head_dim, 
                 num_v_heads, batch_size, final_state.stride(2), final_state.stride(1), final_state.stride(0), 
                 tma_s_block_n, gdn_config.block_v, 1, 1, gdn_config.swizzle_state_mode, ti_align(tma_s_block_n * 2, 64));
+
         // Beta tensor: (total_seq_len, num_v_heads, v_head_dim)
         // Set up launch configuration - persistent scheduler uses num_sms as grid size
         LaunchConfig launch_config = {
@@ -172,7 +174,7 @@ inline void sm90_bf16_chunked_seq_state_update(
         args.swizzle_u_mode = gdn_config.swizzle_v_mode;
         args.swizzle_s_mode = gdn_config.swizzle_state_mode;
         args.swizzle_w_mode = gdn_config.swizzle_k_mode;
-        args.seq_len = total_seq_len;  // varlen doesn't use fixed seq_len
+        args.seq_len = 1;  // varlen doesn't use fixed seq_len
         args.is_var_len = true;
         args.use_gate = gate.has_value();
         args.k_tensor_map = k_tensor_map;
@@ -183,12 +185,14 @@ inline void sm90_bf16_chunked_seq_state_update(
         args.shape_T = total_seq_len;
         args.cu_seqlens = d_cu_seqlens;
         args.compiled_dims = compiled_dims;
-        args.launch_config = launch_config;
+        args.launch_config = launch_config; 
         args.is_initial_state = is_initial_state;
         args.output_final_state = output_final_state;
         args.cu_chunks = d_cu_chunks;
         args.U_ptr = u.get_data<__nv_bfloat16>();
-        args.gate_ptr = gate.has_value() ? gate->get_data<float>() : nullptr;
+        args.gate_ptr = gate.has_value() ? gate.value().get_data<float>() : nullptr;
+        args.gate_stride = gate.has_value() ? gate.value().size(0) : 0;
+
         // Generate, build, and launch kernel
         const std::string code = LaunchRuntime<SM90_BF16_GDN_State_Passing_Runtime>::generate(args);
         std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_bf16_chunked_seq_state_update_varlen", code);
@@ -240,6 +244,7 @@ inline void sm90_bf16_chunked_seq_state_update(
         CUtensorMap final_state_tensor_map = make_tma_4d_desc(final_state, k_head_dim, v_head_dim, 
         num_v_heads, batch_size, final_state.stride(2), final_state.stride(1), final_state.stride(0), 
         tma_s_block_n, gdn_config.block_v, 1, 1, gdn_config.swizzle_state_mode, ti_align(tma_s_block_n * 2, 64));
+
         // Set up launch configuration - persistent scheduler uses num_sms as grid size
         LaunchConfig launch_config = {
             dim3(gdn_config.num_math_threads + gdn_config.num_tma_threads, 1, 1),
@@ -282,7 +287,9 @@ inline void sm90_bf16_chunked_seq_state_update(
         args.output_final_state = output_final_state;
         args.cu_chunks = nullptr;
         args.U_ptr = nullptr;
-        args.gate_ptr = gate.has_value() ? gate->get_data<float>() : nullptr;
+        args.gate_ptr = gate.has_value() ? gate.value().get_data<float>() : nullptr;
+        args.gate_stride = gate.has_value() ? gate.value().size(1) : 0;
+
         // Generate, build, and launch kernel
         const std::string code = LaunchRuntime<SM90_BF16_GDN_State_Passing_Runtime>::generate(args);
         std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_bf16_chunked_seq_state_update_padded", code);

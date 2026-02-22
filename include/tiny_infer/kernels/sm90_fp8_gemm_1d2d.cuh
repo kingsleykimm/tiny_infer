@@ -185,7 +185,7 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads,
           // when we have MGroupedMasked, we need to use a group offset because
           // there are padding rows that grouped_layout does not contain
           // information on, but with MGroupedContiguous the rows are contiguous
-          constexpr bool kWithGroupOffsetA = kGemmType == GemmType::MGroupedMasked;
+          constexpr bool kWithGroupOffsetA = false;
           // [perform tma_copies, only through one thread in the cta
           __nv_fp8_e4m3 *cur_stage_sA = sA + write_index * bM * bK;
           __nv_fp8_e4m3 *cur_stage_sB = sB + write_index * bN * bK;
@@ -195,19 +195,38 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads,
           // if (blockIdx.x == 0) {
           //   printf("m_block_idx : %d, n_block_idx : %d\n", m_block_idx, n_block_idx);
           // }
-          tma_copy<bK, bM, kSwizzleAMode>(&a_tensor_map, &barrier, cur_stage_sA, k_block_idx * bK,
-                                          scheduler.template get_global_idx<kWithGroupOffsetA>(M, m_block_idx, bM),
-                                          numAMulticast);
 
-          tma_copy<bM, bK, 0>(&sfa_tensor_map, &barrier, cur_stage_sSFA, m_block_idx * bM,
-                              scheduler.template get_global_idx<kWithGroupOffsetA>(shape_k_scales, k_block_idx, 1),
-                              numAMulticast);
-          // to break down the k_global_idx a little more (I needed to):
-          // per group (or batch) there is an array of
+          // TODO: write the same 3d TMA descriptor handling that we did for b16 temm
+          if constexpr (kGemmType == GemmType::MGroupedMasked) {
+            tma_copy<bK, bM, kSwizzleAMode, __nv_fp8_e4m3, 3>(
+                &a_tensor_map, &barrier, cur_stage_sA, k_block_idx * bK,
+                scheduler.template get_global_idx<kWithGroupOffsetA>(M, m_block_idx, bM), numAMulticast,
+                scheduler.cur_group_idx);
 
-          tma_copy<bK, bN, kSwizzleBMode>(&b_tensor_map, &barrier, cur_stage_sB, k_block_idx * bK,
-                                          scheduler.template get_global_idx<true>(N, n_block_idx, bN, m_block_idx),
-                                          numBMulticast);
+            // sfa can still be 2d, since it's MN-major
+            tma_copy<bM, bK, 0>(&sfa_tensor_map, &barrier, cur_stage_sSFA, m_block_idx * bM,
+                                scheduler.template get_global_idx<true>(shape_k_scales, k_block_idx, 1), numAMulticast);
+            // to break down the k_global_idx a little more (I needed to):
+            // per group (or batch) there is an array of
+
+            tma_copy<bK, bN, kSwizzleBMode, __nv_fp8_e4m3, 3>(
+                &b_tensor_map, &barrier, cur_stage_sB, k_block_idx * bK,
+                scheduler.template get_global_idx<false>(N, n_block_idx, bN), numBMulticast, scheduler.cur_group_idx);
+          } else {
+            tma_copy<bK, bM, kSwizzleAMode>(&a_tensor_map, &barrier, cur_stage_sA, k_block_idx * bK,
+                                            scheduler.template get_global_idx<kWithGroupOffsetA>(M, m_block_idx, bM),
+                                            numAMulticast);
+
+            tma_copy<bM, bK, 0>(&sfa_tensor_map, &barrier, cur_stage_sSFA, m_block_idx * bM,
+                                scheduler.template get_global_idx<kWithGroupOffsetA>(shape_k_scales, k_block_idx, 1),
+                                numAMulticast);
+            // to break down the k_global_idx a little more (I needed to):
+            // per group (or batch) there is an array of
+
+            tma_copy<bK, bN, kSwizzleBMode>(&b_tensor_map, &barrier, cur_stage_sB, k_block_idx * bK,
+                                            scheduler.template get_global_idx<true>(N, n_block_idx, bN, m_block_idx),
+                                            numBMulticast);
+          }
           barrier.arrive_and_expect_tx(kTransactionBytes);
         }
       }
@@ -342,11 +361,6 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads,
         dispatch_num_former_iters<0, kGap, kEnd>(kShouldOptimize ? num_former_iters : 0, [&](int _) {
 #pragma unroll 8
           for (int k_block_idx = 0; k_block_idx < num_k_blocks; advance_pipeline(k_block_idx)) {
-
-            // if (cute::thread0()) {
-            //   printf("k_block_idx : %d, m_block_idx : %d, n_block_idx : %d\n", k_block_idx, m_block_idx,
-            //   n_block_idx);
-            // }
 
             int read_index = stage_idx;
 
@@ -483,8 +497,14 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads,
       if (threadIdx.x < bN / TMA_D_BLOCK_N) {
         auto in_block_n_offset = threadIdx.x * TMA_D_BLOCK_N;
         auto smem_ptr = sD + in_block_n_offset * bM;
-        cute::SM90_TMA_STORE_2D::copy(&d_tensor_map, smem_ptr, n_block_idx * bN + in_block_n_offset,
-                                      scheduler.template get_global_idx<kWithGroupOffsetD>(M, m_block_idx, bM));
+        if constexpr (kGemmType == GemmType::MGroupedMasked) {
+          cute::SM90_TMA_STORE_3D::copy(&d_tensor_map, smem_ptr, n_block_idx * bN + in_block_n_offset,
+                                        scheduler.template get_global_idx<false>(M, m_block_idx, bM),
+                                        scheduler.cur_group_idx);
+        } else {
+          cute::SM90_TMA_STORE_2D::copy(&d_tensor_map, smem_ptr, n_block_idx * bN + in_block_n_offset,
+                                        scheduler.template get_global_idx<false>(M, m_block_idx, bM));
+        }
         cute::tma_store_arrive();
       }
       __syncwarp();
@@ -492,6 +512,6 @@ __global__ __launch_bounds__(kNumMMAThreads + kNumTMAThreads,
   }
 }
 
-}  // namespace sm90_fp8_gemm_impl
-}  // namespace kernels
-}  // namespace tiny_infer
+} // namespace sm90_fp8_gemm_impl
+} // namespace kernels
+} // namespace tiny_infer

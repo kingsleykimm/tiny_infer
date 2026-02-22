@@ -103,6 +103,21 @@ private:
   }
 #endif
 
+#ifndef LAUNCH_VEC_SIZE
+#define LAUNCH_VEC_SIZE(dtype, var, ...)                                                                               \
+  switch (dtype) {                                                                                                     \
+    _LAUNCH_VALUE(1, var, 1, __VA_ARGS__)                                                                              \
+    _LAUNCH_VALUE(2, var, 2, __VA_ARGS__)                                                                              \
+    _LAUNCH_VALUE(4, var, 4, __VA_ARGS__)                                                                              \
+    _LAUNCH_VALUE(8, var, 8, __VA_ARGS__)                                                                              \
+    _LAUNCH_VALUE(16, var, 16, __VA_ARGS__)                                                                            \
+  default: {                                                                                                           \
+    assert(false && "Unsupported vec load size (must be 1, 2, 4, 8, 16)");                                             \
+    break;                                                                                                             \
+  }                                                                                                                    \
+  }
+#endif
+
 #ifndef LAUNCH_ACT_TYPE
 #define LAUNCH_ACT_TYPE(dtype, var, ...)                                                                               \
   switch (dtype) {                                                                                                     \
@@ -113,6 +128,21 @@ private:
     assert(false && "Unsupported dtype");                                                                              \
     break;                                                                                                             \
   }                                                                                                                    \
+  }
+#endif
+
+#ifndef LAUNCH_CONDITIONAL_TYPE
+#define LAUNCH_CONDITIONAL_TYPE(flag, true_dtype, false_dtype, var, ...)                                               \
+  if (flag) {                                                                                                          \
+    using var = true_dtype;                                                                                            \
+    {                                                                                                                  \
+      __VA_ARGS__;                                                                                                     \
+    }                                                                                                                  \
+  } else {                                                                                                             \
+    using var = false_dtype;                                                                                           \
+    {                                                                                                                  \
+      __VA_ARGS__;                                                                                                     \
+    }                                                                                                                  \
   }
 #endif
 

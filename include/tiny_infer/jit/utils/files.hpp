@@ -49,25 +49,6 @@ inline fs::path make_dir(const fs::path & file_path) {
     return file_path;
 }
 
-template<typename dtype_t>
-static dtype_t get_env(const std::string& name, dtype_t default_val = dtype_t()) {
-    auto env_var = std::getenv(name.c_str());
-
-    if (env_var == NULL) {
-        return default_val;
-    }
-    if constexpr (std::is_same_v<dtype_t, std::string>) {
-        return std::string(env_var);
-    }
-    else if constexpr (std::is_same_v<dtype_t, int>) {
-        return std::atoi(env_var);
-    }
-    else {
-        throw std::runtime_error("Invalid dtype for env variable"); // we need to throw here, because using HOST_ASSERT will create an ambiguous error trace
-        return default_val; // unreachable
-    }
-}
-
 static std::string get_uuid() {
     std::random_device rd;
     int pid = getpid();

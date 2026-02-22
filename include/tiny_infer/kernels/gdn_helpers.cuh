@@ -4,7 +4,6 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <tiny_infer/kernels/common/common.hpp>
-#include <tiny_infer/kernels/common/jit_common.hpp>
 #include <tiny_infer/utils/device.hpp>
 #include <tiny_infer/utils/error.hpp>
 

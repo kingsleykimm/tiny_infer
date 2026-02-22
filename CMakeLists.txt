@@ -29,8 +29,24 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
 
+# Use pre-built tokenizers-cpp library (built separately in run_cmake.sh)
 set(TOKENIZER_CPP_PATH ${CMAKE_SOURCE_DIR}/third_party/tokenizers-cpp)
-add_subdirectory(${TOKENIZER_CPP_PATH} tokenizers EXCLUDE_FROM_ALL)
+
+# Check if pre-built library exists
+set(TOKENIZERS_PREBUILT_DIR ${TOKENIZER_CPP_PATH}/build_tokenizers)
+if(EXISTS ${TOKENIZERS_PREBUILT_DIR}/libtokenizers_cpp.a)
+    message(STATUS "Using pre-built tokenizers-cpp from ${TOKENIZERS_PREBUILT_DIR}")
+    
+    # Create imported library target
+    add_library(tokenizers_cpp STATIC IMPORTED)
+    set_target_properties(tokenizers_cpp PROPERTIES
+        IMPORTED_LOCATION ${TOKENIZERS_PREBUILT_DIR}/libtokenizers_cpp.a
+        INTERFACE_INCLUDE_DIRECTORIES ${TOKENIZER_CPP_PATH}/include
+    )
+else()
+    message(STATUS "Pre-built tokenizers-cpp not found, building from source")
+    add_subdirectory(${TOKENIZER_CPP_PATH} tokenizers EXCLUDE_FROM_ALL)
+endif()
 
 # Find CUDA
 find_package(CUDAToolkit REQUIRED COMPONENTS cudart cublas cublasLt nvml cuda_driver nvrtc nvJitLink)

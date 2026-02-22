@@ -3,6 +3,7 @@
 #include <tiny_infer/utils/format.hpp>
 #include <nvrtc.h>
 #include <tiny_infer/utils/error.hpp>
+#include <tiny_infer/utils/utils.h>
 #include <tiny_infer/jit/utils/files.hpp>
 #include <tiny_infer/jit/utils/math.hpp>
 #include <tiny_infer/utils/device.hpp>
@@ -200,7 +201,7 @@ public:
             }
         }
 
-        flags = fmt::format("{} {} --gpu-architecture=sm_{} -default-device {}", flags, include_dirs, 
+        flags = fmt::format("{} {} --gpu-architecture=sm_{} -default-device {} --diag-suppress=639", flags, include_dirs, 
             device_prop->get_arch(major > 12 || minor >= 9), pch_flags);
     }
     

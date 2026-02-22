@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include <tiny_infer/kernels/common/jit_common.hpp>
+#include <tiny_infer/kernels/common/common.hpp>
 
 namespace tiny_infer {
 namespace kernels {

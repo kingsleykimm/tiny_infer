@@ -1,4 +1,7 @@
 #pragma once
+#include "common/sm90_utils.cuh"
+#include "tiny_infer/kernels/common/common.hpp"
+#include "tiny_infer/utils/error.hpp"
 #include <cuda_bf16.h>
 #include <cuda_fp8.h>
 #include <cuda_runtime.h>
@@ -32,59 +35,116 @@ __global__ inline void cast_kernel_f32_bf16(float *inp, __nv_bfloat16 *out, size
 
 // BF16 to FP8 with block scaling
 __global__ inline void cast_bf16_to_e4m3_blkscaled_128_kernel(__nv_bfloat16 *inp, __nv_fp8_e4m3 *out, float *scale,
-                                                              size_t nelem, int quant_block_size, float fp8_e4m3_max) {
-  extern __shared__ float sMem[];
-  float *block_max = sMem;
+                                                              size_t hidden_dim, size_t num_scales_per_row) {
 
   int tid = threadIdx.x;
-  int in_quant_block_idx = tid % quant_block_size;
-  int num_warps = blockDim.x / warpSize;
-  int inWarpIdx = tid & 0x1f;
-  int warpIdx = tid / warpSize;
-  size_t grid_stride = static_cast<size_t>(blockDim.x) * gridDim.x;
-  size_t global_ind = static_cast<size_t>(blockIdx.x) * blockDim.x + tid;
+  int warp_id = tid >> 5; // Which warp within this block (tid / 32)
+  int lane_id = tid & 31; // Which thread within the warp (tid % 32)
 
-  while (global_ind < nelem) {
-    if (tid < num_warps) {
-      block_max[tid] = -INFINITY;
+  size_t col_start = blockIdx.y * ((blockDim.x >> 5) * 128);
+  size_t warp_col_offset = warp_id * 128; // Each warp processes 128 elements
+  size_t global_col = col_start + warp_col_offset;
+
+  __nv_bfloat16 *inp_ptr = inp + blockIdx.x * hidden_dim + global_col;
+  __nv_fp8_e4m3 *out_ptr = out + blockIdx.x * hidden_dim + global_col + lane_id * 4;
+  __nv_bfloat16 bf16_vals[4];
+  float f_vals[4];
+  float row_max = 0.0f;
+
+  if (global_col + lane_id * 4 < hidden_dim) {
+    uint2 val = ld_global_uint2_dispatch(reinterpret_cast<uint2 *>(inp_ptr + lane_id * 4));
+    VEC_LOAD_CVT<uint2, __nv_bfloat16>::convert(val, &bf16_vals[0]);
+
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+      f_vals[i] = __bfloat162float(bf16_vals[i]);
+      row_max = fmax(row_max, fabsf(f_vals[i]));
     }
-    __syncthreads();
+  }
+  for (int offset = 1; offset < 32; offset <<= 1) {
+    row_max = fmax(row_max, __shfl_xor_sync(uint32_t(-1), row_max, offset));
+  }
 
-    __nv_bfloat16 val = inp[global_ind];
-    __nv_bfloat16 warpMax = val;
-    for (int i = 1; i < warpSize; i *= 2) {
-      __nv_bfloat16 shfl_val = __shfl_xor_sync(uint32_t(-1), warpMax, i);
-      if (warpMax < shfl_val)
-        warpMax = shfl_val;
+  // Avoid division by zero: if row_max is 0, set S to 1.0f
+  float S = row_max > 0.0f ? row_max / 448.0f : 1.0f;
+
+  if (global_col + lane_id * 4 < hidden_dim) {
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+      float clamped = fmaxf(-448.0f, fminf(448.0f, f_vals[i] / S));
+      out_ptr[i] = __nv_fp8_e4m3(clamped);
+    }
+  }
+
+  // Each warp's first thread writes its scale
+  if (lane_id == 0 && global_col < hidden_dim) {
+    size_t scale_idx = blockIdx.x * num_scales_per_row + blockIdx.y * (blockDim.x >> 5) + warp_id;
+    scale[scale_idx] = S;
+  }
+}
+
+// if the intermediate size is K, then the output of the gate + up projection is (num_rows, 2 * K)
+__global__ inline void fused_silu_mul_quant_kernel(__nv_bfloat16 *gemm_out, __nv_fp8_e4m3 *swiglu_out, float *scale,
+                                                   size_t hidden_dim, size_t num_scales_per_row) {
+  int tid = threadIdx.x;
+  int warp_id = tid >> 5; // Which warp within this block (tid / 32)
+  int lane_id = tid & 31; // Which thread within the warp (tid % 32)
+
+  size_t col_start = blockIdx.y * ((blockDim.x >> 5) * 128);
+  size_t warp_col_offset = warp_id * 128; // Each warp processes 128 elements
+  size_t gate_global_col = col_start + warp_col_offset;
+  size_t up_global_col = col_start + warp_col_offset + hidden_dim;
+
+  __nv_bfloat16 *inp_ptr = gemm_out + blockIdx.x * hidden_dim;
+  __nv_fp8_e4m3 *out_ptr = swiglu_out + blockIdx.x * hidden_dim + gate_global_col + lane_id * 4;
+  __nv_bfloat16 gate_vals[4];
+  __nv_bfloat16 up_vals[4];
+
+  float f_vals[8] = {0};
+
+  if (gate_global_col + lane_id * 4 < hidden_dim) {
+    uint2 gate = ld_global_uint2_dispatch(reinterpret_cast<uint2 *>(inp_ptr + gate_global_col + lane_id * 4));
+    uint2 up = ld_global_uint2_dispatch(reinterpret_cast<uint2 *>(inp_ptr + up_global_col + lane_id * 4));
+
+    VEC_LOAD_CVT<uint2, __nv_bfloat16>::convert(gate, &gate_vals[0]);
+    VEC_LOAD_CVT<uint2, __nv_bfloat16>::convert(up, &up_vals[0]);
+
+    for (int i = 0; i < 4; i++) {
+      f_vals[i] = __bfloat162float(gate_vals[i]);
+      f_vals[i] = __bfloat162float(up_vals[i]);
+    }
+  }
+
+#pragma unroll
+  for (int i = 0; i < 4; i++) {
+    float silu = f_vals[i] / (1.0f + expf(-f_vals[i]));
+    float mul = silu * f_vals[i + 4];
+    f_vals[i] = mul; // rewrite into registers, since we don't need the gate values anymore
+  }
+
+  float row_max = 0.0f;
+  if (gate_global_col + lane_id * 4 < hidden_dim) {
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+      row_max = fmax(row_max, fabsf(f_vals[i]));
     }
 
-    if (inWarpIdx == 0) {
-      block_max[warpIdx] = __bfloat162float(warpMax);
+    for (int offset = 1; offset < 32; offset <<= 1) {
+      row_max = fmax(row_max, __shfl_xor_sync(uint32_t(-1), row_max, offset));
     }
-    __syncthreads();
 
-    if (in_quant_block_idx == 0) {
-      int start_warp_idx = warpIdx;
-      int end_warp_idx = warpIdx + quant_block_size / warpSize;
-      __nv_bfloat16 blockMax = -INFINITY;
-      for (int warp_idx = start_warp_idx; warp_idx < end_warp_idx; warp_idx++) {
-        blockMax = max(blockMax, block_max[warp_idx]);
-      }
-      for (int warp_idx = start_warp_idx; warp_idx < end_warp_idx; warp_idx++) {
-        block_max[warp_idx] = blockMax;
-      }
+    float S = row_max > 0.0f ? row_max / 448.0f : 1.0f;
+
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+      float clamped = fmaxf(-448.0f, fminf(448.0f, f_vals[i] / S));
+      out_ptr[i] = __nv_fp8_e4m3(clamped);
     }
-    __syncthreads();
 
-    float block_max_val = block_max[warpIdx];
-    float S = block_max_val / fp8_e4m3_max;
-    out[global_ind] = __nv_fp8_e4m3(__bfloat162float(val) / S);
-
-    size_t global_quant_block_idx = global_ind / quant_block_size;
-    if (in_quant_block_idx == 0) {
-      scale[global_quant_block_idx] = S;
+    if (lane_id == 0 && gate_global_col < hidden_dim) {
+      size_t scale_idx = blockIdx.x * num_scales_per_row + blockIdx.y * (blockDim.x >> 5) + warp_id;
+      scale[scale_idx] = S;
     }
-    global_ind += grid_stride;
   }
 }
 
@@ -99,11 +159,56 @@ inline void cast_f32_to_bf16(const float *inp, __nv_bfloat16 *out, size_t n, dim
   cast_kernel_f32_bf16<<<grid, block, 0, stream>>>(const_cast<float *>(inp), out, n);
 }
 
-inline void cast_bf16_to_fp8_blkscaled(const __nv_bfloat16 *inp, __nv_fp8_e4m3 *out, float *scale, size_t nelem,
-                                       int quant_block_size, float fp8_e4m3_max, dim3 grid, dim3 block,
-                                       size_t smem_size, cudaStream_t stream) {
-  cast_bf16_to_e4m3_blkscaled_128_kernel<<<grid, block, smem_size, stream>>>(
-      const_cast<__nv_bfloat16 *>(inp), out, scale, nelem, quant_block_size, fp8_e4m3_max);
+inline void cast_bf16_to_fp8_blkscaled(const __nv_bfloat16 *inp, __nv_fp8_e4m3 *out, float *scale, size_t num_rows,
+                                       size_t hidden_dim, cudaStream_t stream) {
+  constexpr int kBlockSize = 128; // each warp can do one 128 elem chunk
+  size_t num_scales_per_row = hidden_dim >> 7;
+  HOST_ASSERT(uintptr_t(inp) % 8 == 0, "inp must be aligned to 8 bytes, because of bf16x4 loads");
+  HOST_ASSERT(hidden_dim % kBlockSize == 0, "hidden_dim must be divisible by kBlockSize");
+
+  const int num_threads =
+      std::min(num_scales_per_row * 32, static_cast<size_t>(device_prop->get_prop()->maxThreadsPerBlock));
+  const int num_col_ctas = ti_ceil_div(hidden_dim, (num_threads >> 5) * 128);
+
+  dim3 dimGrid(num_rows, num_col_ctas);
+  dim3 dimBlock(num_threads);
+
+  if (get_env<int>("KERNEL_DEBUG", 0)) {
+    printf("cast_bf16_to_fp8_blkscaled: num_rows: %zu, num_col_ctas: %d, hidden_dim: %zu, num_scales_per_row: %zu\n",
+           num_rows, num_col_ctas, hidden_dim, num_scales_per_row);
+  }
+  auto kernel = (void *)cast_bf16_to_e4m3_blkscaled_128_kernel;
+  void *args[] = {
+      &inp, &out, &scale, &hidden_dim, &num_scales_per_row,
+  };
+
+  CUDA_CHECK(cudaLaunchKernel(kernel, dimGrid, dimBlock, args, 0, stream));
+  CUDA_SYNC_DEBUG();
+}
+
+inline void fused_silu_mul_quant(__nv_bfloat16 *gemm_out, __nv_fp8_e4m3 *swiglu_out, float *scale, size_t num_rows,
+                                 size_t hidden_dim, cudaStream_t stream) {
+  constexpr int kBlockSize = 128; // each warp can do one 128 elem chunk
+  size_t num_scales_per_row = hidden_dim >> 7;
+  HOST_ASSERT(uintptr_t(gemm_out) % 8 == 0, "gemm_out must be aligned to 8 bytes, because of bf16x4 loads");
+  HOST_ASSERT(hidden_dim % kBlockSize == 0, "hidden_dim must be divisible by kBlockSize");
+
+  const int num_threads =
+      std::min(num_scales_per_row * 32, static_cast<size_t>(device_prop->get_prop()->maxThreadsPerBlock));
+  const int num_col_ctas = ti_ceil_div(hidden_dim, (num_threads >> 5) * 128);
+
+  dim3 dimGrid(num_rows, num_col_ctas);
+  dim3 dimBlock(num_threads);
+  if (get_env<int>("KERNEL_DEBUG", 0)) {
+    printf("fused_silu_mul_quant: num_rows: %zu, num_col_ctas: %d, hidden_dim: %zu, num_scales_per_row: %zu\n",
+           num_rows, num_col_ctas, hidden_dim, num_scales_per_row);
+  }
+  auto kernel = (void *)fused_silu_mul_quant_kernel;
+  void *args[] = {
+      &gemm_out, &swiglu_out, &scale, &hidden_dim, &num_scales_per_row,
+  };
+  CUDA_CHECK(cudaLaunchKernel(kernel, dimGrid, dimBlock, args, 0, stream));
+  CUDA_SYNC_DEBUG();
 }
 
 inline void cast_(custom::Tensor &inp, custom::Tensor &out, std::optional<custom::Tensor> &scale, cudaStream_t stream) {
@@ -142,11 +247,12 @@ inline void cast_(custom::Tensor &inp, custom::Tensor &out, std::optional<custom
   } else if (inp.dtype == TensorDType::BF16 && out.dtype == TensorDType::FP8) {
     HOST_ASSERT(scale.has_value(), "cast.cu, bf16 to fp8 requires an additional scale tensor to be passed in");
     HOST_ASSERT(scale->dtype == TensorDType::FP32, "cast.cu: scale tensor for fp8 must be fp32");
-    float e4m3_max = get_finfo_from_TDType(TensorDType::FP8).max;
-    int quant_block_size = 128;
-    size_t smem_size = sizeof(float) * block.x / 32;
+    size_t num_rows = 1;
+    for (int i = 0; i < inp.ndim - 1; i++) {
+      num_rows *= inp.shape[i];
+    }
     cast_bf16_to_fp8_blkscaled(inp.get_data<__nv_bfloat16>(), out.get_data<__nv_fp8_e4m3>(), scale->get_data<float>(),
-                               nelem, quant_block_size, e4m3_max, grid, block, smem_size, stream);
+                               num_rows, inp.size(-1), stream);
     CUDA_SYNC_DEBUG();
   } else {
     printf("inp dtype: %d, out dtype: %d\n", static_cast<int>(inp.dtype), static_cast<int>(out.dtype));
@@ -155,6 +261,6 @@ inline void cast_(custom::Tensor &inp, custom::Tensor &out, std::optional<custom
   CUDA_CHECK(cudaGetLastError());
 }
 
-} // namespace cast_impl_impl
+} // namespace cast_impl
 } // namespace kernels
 } // namespace tiny_infer

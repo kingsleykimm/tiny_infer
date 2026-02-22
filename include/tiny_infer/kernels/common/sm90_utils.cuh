@@ -4,6 +4,7 @@ https://github.com/deepseek-ai/DeepGEMM/blob/main/deep_gemm/include/deep_gemm/co
  */
 #pragma once
 
+#include "cute/util/type_traits.hpp"
 #include <cute/arch/cluster_sm90.hpp>
 #include <cute/arch/copy_sm90_desc.hpp>
 #include <cute/arch/copy_sm90_tma.hpp>
@@ -15,6 +16,7 @@ https://github.com/deepseek-ai/DeepGEMM/blob/main/deep_gemm/include/deep_gemm/co
 #include <cutlass/numeric_types.h>
 #include <cutlass/pipeline/sm90_pipeline.hpp>
 
+#include <tiny_infer/kernels/common/common.hpp>
 #include <tiny_infer/utils/types.h>
 
 template <int N_, typename MMA> struct FP8MMA {
@@ -476,6 +478,11 @@ __device__ __forceinline__ uint32_t get_gmma_desc_stride_k() {
   return kMajor == Major::K ? 1 : get_block_atom_inner_size<BLOCK_MN, kSwizzleMode, dtype_t>();
 }
 
+template <Major kMajor, uint32_t BLOCK_MN, uint32_t BLOCK_K, uint32_t kSwizzleMode, typename dtype_t>
+__device__ __forceinline__ uint32_t get_gmma_desc_stride_mn() {
+  return kMajor == Major::K ? 1 : get_block_atom_inner_size<BLOCK_MN, kSwizzleMode, dtype_t>();
+}
+
 template <typename dtype_t>
 CUTE_DEVICE cute::GmmaDescriptor make_smem_desc(dtype_t *smem_ptr, uint32_t layout_type, uint32_t LBO, uint32_t SBO) {
   cute::GmmaDescriptor desc;
@@ -525,9 +532,11 @@ __device__ __forceinline__ cute::GmmaDescriptor create_wgmma_desc(dtype_t *smem_
     // {SBO, LBO} means the byte stride between atoms on {MN, K} for
     // non-swizzling
     constexpr uint32_t BLOCK_MN_ATOM = get_block_atom_inner_size<BLOCK_MN, kSwizzleMode, dtype_t>();
-    uint32_t SBO = BLOCK_MN_ATOM * 8 * sizeof(dtype_t);
+    const int num_swizzle_atoms = BLOCK_MN / (kSwizzleMode / sizeof(dtype_t));
+    // uint32_t SBO = 8 * kSwizzleMode * num_swizzle_atoms;
+    uint32_t SBO = 8 * BLOCK_MN_ATOM * sizeof(dtype_t);
     uint32_t LBO = BLOCK_K * BLOCK_MN_ATOM * sizeof(dtype_t); // offset by entire chunk
-    if constexpr (kSwizzleMode == 16) {                       // no swizzling, but interleave
+    if constexpr (kSwizzleMode == 16) {                       // no swizzling, but interleave means swap
       uint32_t temp = SBO;
       SBO = LBO;
       LBO = temp;
@@ -547,6 +556,11 @@ __forceinline__ __device__ uint32_t pack_float_2(float a, float b) {
 }
 
 // store into shared, "l" = long, "f" = float
+CUTE_DEVICE void st_shared(const __nv_bfloat16 *ptr, __nv_bfloat16 val) {
+  uint16_t val16 = __bfloat16_as_ushort(val);
+  asm volatile("{ st.shared.u16 [%0], %1; }" : : "l"(__cvta_generic_to_shared(ptr)), "h"(val16) :);
+}
+
 CUTE_DEVICE void st_shared(const float *ptr, float val) {
   asm volatile("{ st.shared.f32 [%0], %1; }" : : "l"(__cvta_generic_to_shared(ptr)), "f"(val) :);
 }
@@ -596,6 +610,13 @@ CUTE_DEVICE __nv_bfloat162 ld_sharedbf16x2(__nv_bfloat16 *ptr) {
   uint32_t ret;
   asm volatile("{ ld.shared.u32 %0, [%1]; }" : "=r"(ret) : "l"(__cvta_generic_to_shared(ptr)) : "memory");
   return *reinterpret_cast<__nv_bfloat162 *>(&ret);
+}
+
+CUTE_DEVICE __nv_bfloat16 ld_shared(__nv_bfloat16 *ptr) {
+  uint16_t ret;
+  asm volatile("{ ld.shared.u16 %0, [%1]; }" : "=h"(ret) : "l"(__cvta_generic_to_shared(ptr)) : "memory");
+  return __short_as_bfloat16(ret);
+  ;
 }
 
 CUTE_DEVICE uint32_t ld_shared(uint32_t *ptr) {
@@ -699,37 +720,96 @@ __forceinline__ __device__ void st_global_nc_uint4(uint4 val, const uint4 *ptr) 
                :);
 }
 
-__forceinline__ __device__ uint32_t *mapa_shared_addr_cluster(uint32_t *smem_addr, uint32_t peer_rank) {
-  uint32_t result_u32;
-  uint32_t smem_u32 = static_cast<uint32_t>(__cvta_generic_to_shared(smem_addr));
-  asm volatile("{mapa.shared::cluster.u32 %0, %1, %2; } \n" : "=r"(result_u32) : "r"(smem_u32), "r"(peer_rank) :);
-  uint32_t *result;
-  uint64_t result_u64;
-  asm volatile("{cvt.u64.u32 %0, %1;} \n" : "=l"(result_u64) : "r"(result_u32) :);
-  asm volatile("{cvta.shared.u64 %0, %1;} \n" : "=l"(result) : "l"(result_u64) :);
+__forceinline__ __device__ uint16_t ld_global_uint16_dispatch(uint16_t *ptr) {
+  uint16_t result;
+  asm volatile("{ ld.global.u16 %0, [%1]; \n}" : "=h"(result) : "l"(ptr) :);
   return result;
 }
 
-template <typename uint_t> __forceinline__ __device__ uint_t ld_global_uint_dispatch(uint_t *ptr) { return (uint_t)0; }
-
-template <> __forceinline__ __device__ uint32_t ld_global_uint_dispatch<uint32_t>(uint32_t *ptr) {
+__forceinline__ __device__ uint32_t ld_global_uint32_dispatch(uint32_t *ptr) {
   uint32_t result;
   asm volatile("{ ld.global.u32 %0, [%1]; \n}" : "=r"(result) : "l"(ptr) :);
   return result;
 }
 
-template <> __forceinline__ __device__ uint2 ld_global_uint_dispatch<uint2>(uint2 *ptr) {
+__forceinline__ __device__ uint2 ld_global_uint2_dispatch(uint2 *ptr) {
   uint2 result;
   asm volatile("{ ld.global.v2.u32 {%0, %1}, [%2]; \n}" : "=r"(result.x), "=r"(result.y) : "l"(ptr) :);
   return result;
 }
 
-template <> __forceinline__ __device__ uint4 ld_global_uint_dispatch<uint4>(uint4 *ptr) {
+__forceinline__ __device__ uint4 ld_global_uint4_dispatch(uint4 *ptr) {
   uint4 result;
   asm volatile("{ ld.global.v4.u32 {%0, %1, %2, %3}, [%4]; \n}"
                : "=r"(result.x), "=r"(result.y), "=r"(result.z), "=r"(result.w)
                : "l"(ptr)
                :);
+  return result;
+}
+template <typename uint_t> __forceinline__ __device__ uint_t ld_global_uint_dispatch(uint_t *ptr) {
+  if constexpr (cute::is_same_v<uint_t, uint16_t>) {
+    return ld_global_uint16_dispatch(ptr);
+  } else if constexpr (cute::is_same_v<uint_t, uint32_t>) {
+    return ld_global_uint32_dispatch(ptr);
+  } else if constexpr (cute::is_same_v<uint_t, uint2>) {
+    return ld_global_uint2_dispatch(ptr);
+  } else if constexpr (cute::is_same_v<uint_t, uint4>) {
+    return ld_global_uint4_dispatch(ptr);
+  } else {
+    DEVICE_ASSERT(false);
+  }
+}
+
+__forceinline__ __device__ void st_global_uint16_dispatch(uint16_t val, uint16_t *ptr) {
+  asm volatile("{ st.global.u16 [%0], %1; \n}" ::"l"(ptr), "h"(val) :);
+}
+
+__forceinline__ __device__ void st_global_uint32_dispatch(uint32_t val, uint32_t *ptr) {
+  asm volatile("{ st.global.u32 [%0], %1; \n}" ::"l"(ptr), "r"(val) :);
+}
+
+__forceinline__ __device__ void st_global_uint2_dispatch(uint2 val, uint2 *ptr) {
+  asm volatile("{ st.global.v2.u32 [%0], {%1, %2}; \n}" ::"l"(ptr), "r"(val.x), "r"(val.y) :);
+}
+
+__forceinline__ __device__ void st_global_uint4_dispatch(uint4 val, uint4 *ptr) {
+  asm volatile("{ st.global.v4.u32 [%0], {%1, %2, %3, %4}; \n}" ::"l"(ptr), "r"(val.x), "r"(val.y), "r"(val.z),
+               "r"(val.w)
+               :);
+}
+
+template <typename uint_t> __forceinline__ __device__ void st_global_uint_dispatch(uint_t val, uint_t *ptr) {
+  if constexpr (cute::is_same_v<uint_t, uint16_t>) {
+    st_global_uint16_dispatch(val, ptr);
+  } else if constexpr (cute::is_same_v<uint_t, uint32_t>) {
+    st_global_uint32_dispatch(val, ptr);
+  } else if constexpr (cute::is_same_v<uint_t, uint2>) {
+    st_global_uint2_dispatch(val, ptr);
+  } else if constexpr (cute::is_same_v<uint_t, uint4>) {
+    st_global_uint4_dispatch(val, ptr);
+  } else {
+    DEVICE_ASSERT(false);
+  }
+}
+
+// =============== Cluster Operations ================= //
+
+__forceinline__ __device__ uint32_t mapa_shared_addr_cluster(uint32_t *smem_addr, uint32_t peer_rank) {
+  uint32_t result_u32;
+  uint32_t smem_u32 = static_cast<uint32_t>(__cvta_generic_to_shared(smem_addr));
+  asm volatile("{mapa.shared::cluster.u32 %0, %1, %2; } \n" : "=r"(result_u32) : "r"(smem_u32), "r"(peer_rank) :);
+  return result_u32;
+}
+
+__forceinline__ __device__ uint32_t atom_add_shared_cluster(uint32_t smem_addr, uint32_t val) {
+  uint32_t result;
+  asm volatile("{atom.add.shared::cluster.u32 %0, [%1], %2; \n}" : "=r"(result) : "r"(smem_addr), "r"(val) :);
+  return result;
+}
+
+__forceinline__ __device__ uint32_t ld_shared_cluster_u32(uint32_t smem_addr) {
+  uint32_t result;
+  asm volatile("{ld.shared::cluster.u32 %0, [%1]; \n}" : "=r"(result) : "r"(smem_addr) :);
   return result;
 }
 
@@ -794,7 +874,7 @@ __device__ __forceinline__ void store_accum_to_swizzled_smem(float *accum, __nv_
       int in_atom_offset = i % (kSwizzleAtomSize / 8);
       int bank_group_index = in_atom_offset + lane_idx * (kSwizzleMode / kNumBankGroupBytes);
       int row = bank_group_index / 8, col = bank_group_index % 8;
-      col ^= row % (kSwizzleMode / 16);
+      col ^= row % (kSwizzleMode / 16); //
       ptr = reinterpret_cast<uint8_t *>(smem_ptr) + atom_offset * BLOCK_OUTER * kSwizzleMode +
             WGMMA_M_PER_WARP * kSwizzleMode * warp_idx + row * (kNumBankGroupBytes * 8) + col * kNumBankGroupBytes;
     } else {

@@ -14,7 +14,7 @@ namespace kernels {
 // ============================================================================
 // Cast operations
 // ============================================================================
-void cast(custom::Tensor &inp, custom::Tensor &out, std::optional<custom::Tensor>& scale, cudaStream_t stream) {
+void cast(custom::Tensor &inp, custom::Tensor &out, std::optional<custom::Tensor> &scale, cudaStream_t stream) {
   tiny_infer::kernels::cast_impl::cast_(inp, out, scale, stream);
 }
 
@@ -22,6 +22,19 @@ void cast(custom::Tensor &inp, custom::Tensor &out, std::optional<custom::Tensor
 void cast(custom::Tensor &inp, custom::Tensor &out, cudaStream_t stream) {
   std::optional<custom::Tensor> scale = std::nullopt;
   tiny_infer::kernels::cast_impl::cast_(inp, out, scale, stream);
+}
+
+// post fp8 gate + up proj in Moe, fused silu mul quant for down proj
+void fused_silu_mul_quant(custom::Tensor &gemm_out, custom::Tensor &swiglu_out, custom::Tensor &scale,
+                          cudaStream_t stream) {
+  size_t num_rows = 1;
+  for (int i = 0; i < gemm_out.ndim - 1; i++) {
+    num_rows *= gemm_out.size(i);
+  }
+  size_t hidden_dim = gemm_out.size(-1);
+  tiny_infer::kernels::cast_impl::fused_silu_mul_quant(gemm_out.get_data<__nv_bfloat16>(),
+                                                       swiglu_out.get_data<__nv_fp8_e4m3>(), scale.get_data<float>(),
+                                                       num_rows, hidden_dim, stream);
 }
 
 // ============================================================================
@@ -41,16 +54,36 @@ void softmax(custom::Tensor &inp, int dim, cudaStream_t stream) {
 void vocab_softmax(custom::Tensor &inp, custom::Tensor &out, custom::Tensor &seen_tokens, size_t cur_token,
                    std::optional<custom::Tensor> &logprobs, float temperature, bool greedy, int top_k, float top_p,
                    float repetition_penalty, cudaStream_t stream) {
-  tiny_infer::kernels::softmax_impl::vocab_softmax(inp, out, seen_tokens, cur_token, logprobs, temperature, greedy, top_k,
-                                              top_p, repetition_penalty, stream);
+  tiny_infer::kernels::softmax_impl::vocab_softmax(inp, out, seen_tokens, cur_token, logprobs, temperature, greedy,
+                                                   top_k, top_p, repetition_penalty, stream);
 }
 
 // ============================================================================
-// RMSNorm operations
+// RMSNorm operations (JIT path)
 // ============================================================================
-void rmsnorm(custom::Tensor &inp, int dim, cudaStream_t stream, std::optional<custom::Tensor> &residual,
-             std::optional<custom::Tensor> &affines, bool is_prenorm, float eps) {
-  tiny_infer::kernels::rmsnorm_impl::rmsnorm(inp, dim, stream, residual, affines, is_prenorm, eps);
+void zc_rmsnorm(custom::Tensor &inp, std::optional<custom::Tensor> &out, int dim, cudaStream_t stream,
+                std::optional<custom::Tensor> &residual, std::optional<custom::Tensor> &affines, bool is_postnorm,
+                float eps) {
+  tiny_infer::jit::zc_rmsnorm(inp, out, dim, stream, residual, affines, is_postnorm, eps);
+}
+
+void last_dim_l2_norm(custom::Tensor &inp, std::optional<custom::Tensor> &out, float eps, cudaStream_t stream) {
+  size_t num_rows = 1;
+  for (int i = 0; i < inp.ndim - 1; i++) {
+    num_rows *= inp.size(i);
+  }
+  size_t hidden_dim = inp.size(-1);
+  if (inp.dtype == TensorDType::FP32) {
+    tiny_infer::kernels::l2norm_impl::last_dim_l2_norm<float>(
+        inp.get_data<float>(), out.has_value() ? out->get_data<float>() : nullptr, num_rows, hidden_dim, stream, eps);
+  } else if (inp.dtype == TensorDType::BF16) {
+    tiny_infer::kernels::l2norm_impl::last_dim_l2_norm<__nv_bfloat16>(
+        inp.get_data<__nv_bfloat16>(), out.has_value() ? out->get_data<__nv_bfloat16>() : nullptr, num_rows, hidden_dim,
+        stream, eps);
+  } else {
+    HOST_ERROR("last_dim_l2_norm.cu: Unsupported dtype for last_dim_l2_norm");
+    CUDA_CHECK(cudaGetLastError());
+  }
 }
 
 // ============================================================================
@@ -164,9 +197,9 @@ void fp8_gemm(std::pair<custom::Tensor &, custom::Tensor &> act, std::pair<custo
 
 // GDN compute U and W
 void bf16_gdn_compute_u_w(custom::Tensor &k, custom::Tensor &v, custom::Tensor &u, custom::Tensor &w,
-                          custom::Tensor &beta, const std::string &compiled_dims, cudaStream_t &stream,
-                          std::optional<custom::Tensor> &cu_seqlens) {
-  tiny_infer::jit::bf16_gdn_compute_u_w(k, v, u, w, beta, compiled_dims, stream, cu_seqlens);
+                          custom::Tensor &beta, std::optional<custom::Tensor> &gate, const std::string &compiled_dims,
+                          cudaStream_t &stream, std::optional<custom::Tensor> &cu_seqlens) {
+  tiny_infer::jit::bf16_gdn_compute_u_w(k, v, u, w, beta, gate, compiled_dims, stream, cu_seqlens);
 }
 
 // GDN recurrent forward
@@ -230,6 +263,10 @@ void transpose_sf(custom::Tensor &sf, custom::Tensor &transposed_sf, cudaStream_
   tiny_infer::jit::transpose_sf(sf, transposed_sf, stream);
 }
 
+custom::Tensor transpose_to_mn_major(custom::Tensor &input, cudaStream_t stream) {
+  return tiny_infer::jit::transpose_to_mn_major(input, stream);
+}
+
 void topk_logits(custom::Tensor &logits, custom::Tensor &output_indices, custom::Tensor &output_values,
                  uint32_t *top_k_arr, uint32_t top_k_val, bool renormalize, cudaStream_t stream) {
   size_t num_rows = 1;
@@ -240,16 +277,16 @@ void topk_logits(custom::Tensor &logits, custom::Tensor &output_indices, custom:
   if (output_indices.dtype == TensorDType::INT32) {
     if (logits.dtype == TensorDType::FP32) {
       tiny_infer::kernels::topk_impl::radix_topkk_unified(logits.get_data<float>(), output_indices.get_data<uint32_t>(),
-                                output_values.get_data<float>(), top_k_arr, top_k_val, renormalize, num_rows,
-                                hidden_dim, stream);
+                                                          output_values.get_data<float>(), top_k_arr, top_k_val,
+                                                          renormalize, num_rows, hidden_dim, stream);
     } else if (logits.dtype == TensorDType::BF16) {
-      tiny_infer::kernels::topk_impl::radix_topkk_unified(logits.get_data<__nv_bfloat16>(), output_indices.get_data<uint32_t>(),
-                                output_values.get_data<__nv_bfloat16>(), top_k_arr, top_k_val, renormalize, num_rows,
-                                hidden_dim, stream);
+      tiny_infer::kernels::topk_impl::radix_topkk_unified(
+          logits.get_data<__nv_bfloat16>(), output_indices.get_data<uint32_t>(),
+          output_values.get_data<__nv_bfloat16>(), top_k_arr, top_k_val, renormalize, num_rows, hidden_dim, stream);
     } else if (logits.dtype == TensorDType::FP16) {
-      tiny_infer::kernels::topk_impl::radix_topkk_unified(logits.get_data<__half>(), output_indices.get_data<uint32_t>(),
-                                output_values.get_data<__half>(), top_k_arr, top_k_val, renormalize, num_rows,
-                                hidden_dim, stream);
+      tiny_infer::kernels::topk_impl::radix_topkk_unified(
+          logits.get_data<__half>(), output_indices.get_data<uint32_t>(), output_values.get_data<__half>(), top_k_arr,
+          top_k_val, renormalize, num_rows, hidden_dim, stream);
     } else {
       HOST_ASSERT(false, "Invalid logits dtype");
     }

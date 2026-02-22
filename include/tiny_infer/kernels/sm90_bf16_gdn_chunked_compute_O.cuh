@@ -10,7 +10,7 @@
 #include <cute/swizzle.hpp>
 #include <cutlass/arch/barrier.h>
 #include <cutlass/arch/reg_reconfig.h>
-#include <tiny_infer/kernels/common/jit_common.hpp>
+#include <tiny_infer/kernels/common/common.hpp>
 #include <tiny_infer/kernels/common/scheduler.cuh>
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
 

@@ -8,7 +8,9 @@ remember that the minimum tma payload size is 128 bytes - this should be account
 */
 
 #pragma once
+#include <cstring>
 #include "tiny_infer/jit/utils/sm90_arch.hpp"
+#include <cuda.h>
 #include <tiny_infer/utils/format.hpp>
 #include <tiny_infer/utils/device.hpp>
 #include <tiny_infer/jit/runtime.hpp>
@@ -33,20 +35,25 @@ class SM90_BF16_GDN_Compute_U_W_Runtime : LaunchRuntime<SM90_BF16_GDN_Compute_U_
             uint32_t seq_len;
 
             bool is_var_len;
+            bool use_gating;
 
             CUtensorMap k_tensor_map;
             CUtensorMap v_tensor_map;
             CUtensorMap u_tensor_map;
             CUtensorMap w_tensor_map;
-            CUtensorMap beta_tensor_map;
 
             uint32_t shape_T;
+            uint32_t beta_stride;
+            uint32_t gate_stride;
 
             int chunk_indices_length;
             int * chunk_indices;
             int * cu_seqlens;
 
-            __nv_bfloat16 * beta;
+            __nv_bfloat16 * U_ptr;
+            __nv_bfloat16 * W_ptr;
+            __nv_bfloat16 * beta_ptr;
+            float * gate_ptr;
             std::string compiled_dims;
             LaunchConfig launch_config;
         };
@@ -55,13 +62,14 @@ class SM90_BF16_GDN_Compute_U_W_Runtime : LaunchRuntime<SM90_BF16_GDN_Compute_U_
             const std::string code = fmt::format(R"(
 #include <tiny_infer/kernels/sm90_bf16_gdn_compute_u_w.cuh>
 
+using namespace tiny_infer::kernels::sm90_gdn_compute_u_w_impl;
 static void __instantiate_kernel() {{
     auto kernel_ptr = reinterpret_cast<void *>(&sm90_bf16_compute_u_w<
         {}, {}, {}, {},
         {}, {}, {},
         {}, {}, {}, {},
         {}, {}, {},
-        {}, {}
+        {}, {}, {}
     >);
 }}
             )",
@@ -73,7 +81,7 @@ static void __instantiate_kernel() {{
             args.num_blocks, args.launch_config.num_multicast, args.num_tma_threads, args.num_math_threads,
             args.swizzle_k_mode, args.swizzle_v_mode, args.swizzle_a_mode,
             get_compiled_dim(args.compiled_dims, 't', args.seq_len),
-            args.is_var_len
+            args.is_var_len, args.use_gating
             );
             return code;
         }
@@ -81,9 +89,9 @@ static void __instantiate_kernel() {{
         static void launch_impl(KernelHandle& kernel, const LaunchConfigHandle& launch_config, const Args& args) {
             printf("Launching kernel\n"); fflush(stdout);
             CUDA_CHECK(launch_kernel(kernel, launch_config,
-                args.k_tensor_map, args.v_tensor_map, args.u_tensor_map, args.w_tensor_map, args.beta_tensor_map,
+                args.k_tensor_map, args.v_tensor_map, args.u_tensor_map, args.w_tensor_map,
                 args.batch_size, args.shape_T,
-                args.chunk_indices_length, args.chunk_indices, args.cu_seqlens));
+                args.chunk_indices_length, args.chunk_indices, args.cu_seqlens, args.U_ptr, args.W_ptr, args.beta_ptr, args.gate_ptr, args.beta_stride, args.gate_stride));
         }
 };
 
@@ -93,18 +101,25 @@ inline void sm90_bf16_compute_u_w(
     custom::Tensor& u,
     custom::Tensor& w, 
     custom::Tensor& beta, // NOTE: (batch_size, num_v_heads), or (len(cu_seqlens) -1, num_v_heads) - we don't use a seqlen tensor here
-    const std::string& compiled_dims,
+    std::optional<custom::Tensor>& gate,
+    const std::string& compiled_dims,   
     cudaStream_t stream,
     std::optional<custom::Tensor>& cu_seqlens,
     const uint32_t chunk_size = 64
 ) {
     bool is_var_len = cu_seqlens.has_value();
-    HOST_ASSERT(beta.size(-1) >= 8, "Number of beta heads must be at least 8 for TMA load requirements, gmem_stride must be at least 8 * 2 = 16");
 
+    HOST_ASSERT(beta.major == Major::MN, "Beta must be in MN major");
+    HOST_ASSERT(!gate.has_value() || gate.value().major == Major::MN, "Gate must be in MN major");
+    // HOST_ASSERT(beta.size(-1) >= 8, "Number of beta heads must be at least 8 for TMA load requirements, gmem_stride must be at least 8 * 2 = 16");
+
+    
     if (is_var_len) {
         // Variable length sequences: tensors are (total_seq_len, num_heads, head_dim)
         HOST_ASSERT(k.ndim == 3 && v.ndim == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
-        
+
+        // beta shape should be (total_num_tokens, num_v_heads), strides are MN-major
+        HOST_ASSERT(beta.ndim == 2, "Beta must be 2D and match v dimensions");
         custom::Tensor& cu_seqlens_tensor = cu_seqlens.value();
         HOST_ASSERT(cu_seqlens_tensor.ndim == 1, "cu_seqlens must be a 1D tensor");
         
@@ -128,7 +143,7 @@ inline void sm90_bf16_compute_u_w(
         // Get kernel configuration from heuristics
         // chunk_indices stores pairs (batch_idx, chunk_idx), so actual num_chunks = size / 2
         const uint32_t num_chunks = static_cast<uint32_t>(chunk_indices.size() / 2);
-        GDNConfig gdn_config = get_uw_config<true>(k_head_dim, v_head_dim, 1, 0, num_chunks, num_v_heads, chunk_size);
+        GDNConfig gdn_config = get_uw_config<true>(k_head_dim, v_head_dim, 1, 0, num_chunks, num_v_heads, gate.has_value(), chunk_size);
 
         // Create TMA descriptors for all tensors
         // K tensor: (total_seq_len, num_k_heads, k_head_dim)
@@ -144,7 +159,7 @@ inline void sm90_bf16_compute_u_w(
         // W tensor: same layout as K (output)
         CUtensorMap w_tensor_map = make_tma_3d_desc(w, k_head_dim, num_v_heads, total_seq_len,
             w.stride(1), w.stride(0), gdn_config.block_k, 1, chunk_size, gdn_config.swizzle_k_mode, ti_align(gdn_config.block_k * 2, 64));
-        CUtensorMap beta_tensor_map = make_tma_2d_desc(beta, num_v_heads, total_seq_len, beta.stride(0), 8, chunk_size, 0, 128);
+
         // Beta tensor: (total_seq_len, num_v_heads, v_head_dim)
         // Set up launch configuration - persistent scheduler uses num_sms as grid size
         LaunchConfig launch_config = {
@@ -168,7 +183,7 @@ inline void sm90_bf16_compute_u_w(
         SM90_BF16_GDN_Compute_U_W_Runtime::Args args;
         args.shape_k = k_head_dim;
         args.shape_v = v_head_dim;
-        args.batch_size = batch_size;
+        args.batch_size = 1;
         args.chunk_size = chunk_size;
         args.num_k_heads = num_k_heads;
         args.num_v_heads = num_v_heads;
@@ -185,14 +200,19 @@ inline void sm90_bf16_compute_u_w(
         args.v_tensor_map = v_tensor_map;
         args.u_tensor_map = u_tensor_map;
         args.w_tensor_map = w_tensor_map;
-        args.beta_tensor_map = beta_tensor_map;
         args.shape_T = total_seq_len;
         args.chunk_indices_length = static_cast<int>(chunk_indices.size() / 2);  // chunk_indices stores pairs (batch_idx, chunk_idx)
         args.chunk_indices = d_chunk_indices;
         args.cu_seqlens = d_cu_seqlens;
-        args.beta = beta.get_data<__nv_bfloat16>();
         args.compiled_dims = compiled_dims;
         args.launch_config = launch_config;
+        args.U_ptr = u.get_data<__nv_bfloat16>();
+        args.W_ptr = w.get_data<__nv_bfloat16>();
+        args.beta_ptr = beta.get_data<__nv_bfloat16>();
+        args.gate_ptr = gate.has_value() ? gate.value().get_data<float>() : nullptr;
+        args.use_gating = gate.has_value();
+        args.beta_stride = beta.size(0);
+        args.gate_stride = gate.has_value() ? gate->size(0) : 0;
 
         // Generate, build, and launch kernel
         const std::string code = LaunchRuntime<SM90_BF16_GDN_Compute_U_W_Runtime>::generate(args);
@@ -205,7 +225,8 @@ inline void sm90_bf16_compute_u_w(
     else {
         // Fixed length sequences: tensors are (batch_size, seq_len, num_heads, head_dim)
         HOST_ASSERT(k.ndim == 4 && v.ndim == 4, "Fixed length expects 4D tensors (batch, seq, heads, dim)");
-        HOST_ASSERT(beta.ndim == 3 && beta.size(0) == v.size(0) && beta.size(1) == v.size(1) && beta.size(2) == v.size(2), "Beta must be 3D and match k and v dimensions");
+        HOST_ASSERT(beta.ndim == 3 && beta.size(0) == v.size(0), "Beta must be 3D");
+
         const uint32_t batch_size = static_cast<uint32_t>(k.size(0));
         const uint32_t seq_len = static_cast<uint32_t>(k.size(1));
         const uint32_t num_k_heads = static_cast<uint32_t>(k.size(2));
@@ -213,26 +234,24 @@ inline void sm90_bf16_compute_u_w(
         const uint32_t k_head_dim = static_cast<uint32_t>(k.size(3));
         const uint32_t v_head_dim = static_cast<uint32_t>(v.size(3));
 
-        const uint32_t total_seq_len = batch_size * seq_len;
 
         // Get kernel configuration from heuristics
-        GDNConfig gdn_config = get_uw_config<false>(k_head_dim, v_head_dim, batch_size, seq_len, 0, num_v_heads, chunk_size);
+        GDNConfig gdn_config = get_uw_config<false>(k_head_dim, v_head_dim, batch_size, seq_len, 0, num_v_heads, gate.has_value(), chunk_size);
 
         // Create TMA descriptors - reshape 4D to 3D view for TMA
         // K tensor: viewed as (batch*seq, num_k_heads, k_head_dim)
-        CUtensorMap k_tensor_map = make_tma_3d_desc(k, k_head_dim, num_k_heads, total_seq_len,
-            k.stride(2), k.stride(1), gdn_config.block_k, 1, chunk_size, gdn_config.swizzle_k_mode, ti_align(gdn_config.block_k * 2, 64));
+        CUtensorMap k_tensor_map = make_tma_4d_desc(k, k_head_dim, num_k_heads, seq_len, batch_size,
+            k.stride(-2), k.stride(-3), k.stride(-4), gdn_config.block_k, 1, chunk_size, 1, gdn_config.swizzle_k_mode, ti_align(gdn_config.block_k * 2, 64));
         // V tensor: viewed as (batch*seq, num_v_heads, v_head_dim)
-        CUtensorMap v_tensor_map = make_tma_3d_desc(v, v_head_dim, num_v_heads, total_seq_len,
-            v.stride(2), v.stride(1), gdn_config.block_v, 1, chunk_size, gdn_config.swizzle_v_mode, ti_align(gdn_config.block_v * 2, 64));
+        CUtensorMap v_tensor_map = make_tma_4d_desc(v, v_head_dim, num_v_heads, seq_len, batch_size,
+            v.stride(-2), v.stride(-3), v.stride(-4), gdn_config.block_v, 1, chunk_size, 1, gdn_config.swizzle_v_mode, ti_align(gdn_config.block_v * 2, 64));
         // U tensor: same layout as V (output)
-        CUtensorMap u_tensor_map = make_tma_3d_desc(u, v_head_dim, num_v_heads, total_seq_len,
-            u.stride(2), u.stride(1), gdn_config.block_v, 1, chunk_size, gdn_config.swizzle_v_mode, ti_align(gdn_config.block_v * 2, 64));
+        CUtensorMap u_tensor_map = make_tma_4d_desc(u, v_head_dim, num_v_heads, seq_len, batch_size,
+            u.stride(-2), u.stride(-3), u.stride(-4), gdn_config.block_v, 1, chunk_size, 1, gdn_config.swizzle_v_mode, ti_align(gdn_config.block_v * 2, 64));
         // W tensor: same layout as K (output)
-        CUtensorMap w_tensor_map = make_tma_3d_desc(w, k_head_dim, num_v_heads, total_seq_len,
-            w.stride(2), w.stride(1), gdn_config.block_k, 1, chunk_size, gdn_config.swizzle_k_mode, ti_align(gdn_config.block_k * 2, 64));
-        
-        CUtensorMap beta_tensor_map = make_tma_2d_desc(beta, num_v_heads, total_seq_len, beta.stride(1), 8, chunk_size, 0, 128);
+        CUtensorMap w_tensor_map = make_tma_4d_desc(w, k_head_dim, num_v_heads, seq_len, batch_size,
+            w.stride(-2), w.stride(-3), w.stride(-4), gdn_config.block_k, 1, chunk_size, 1, gdn_config.swizzle_k_mode, ti_align(gdn_config.block_k * 2, 64));
+            HOST_ASSERT(seq_len % 8 == 0, "total_seq_len must be multiple of 8 for TMA load requirements");
         
         // CUtensorMap beta_tensor_map = make_tma_2d_desc(beta ,num_v_heads, total_seq_len,
         //         beta.stride(1), 1, chunk_size, 0, ti_align(chunk_size * 2, 64));
@@ -267,15 +286,19 @@ inline void sm90_bf16_compute_u_w(
         args.v_tensor_map = v_tensor_map;
         args.u_tensor_map = u_tensor_map;
         args.w_tensor_map = w_tensor_map;
-        args.beta_tensor_map = beta_tensor_map;
         args.shape_T = seq_len;
         args.chunk_indices_length = 0;
         args.chunk_indices = nullptr;
         args.cu_seqlens = nullptr;
-        args.beta = beta.get_data<__nv_bfloat16>();
         args.compiled_dims = compiled_dims;
         args.launch_config = launch_config;
-
+        args.U_ptr = nullptr;
+        args.W_ptr = nullptr;
+        args.use_gating = gate.has_value();
+        args.beta_ptr = beta.get_data<__nv_bfloat16>();
+        args.gate_ptr = gate.has_value() ? gate.value().get_data<float>() : nullptr;
+        args.beta_stride = beta.size(1); // 2nd dimension is the seq_len (padded for alignment)
+        args.gate_stride = gate.has_value() ? gate->size(1) : 0;
         // Generate, build, and launch kernel
         const std::string code = LaunchRuntime<SM90_BF16_GDN_Compute_U_W_Runtime>::generate(args);
         std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_bf16_compute_u_w_padded", code);

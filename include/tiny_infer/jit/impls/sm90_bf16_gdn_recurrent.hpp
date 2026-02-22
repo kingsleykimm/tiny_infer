@@ -63,6 +63,8 @@ class SM90_BF16_GDN_Recurrent_Runtime : public LaunchRuntime<SM90_BF16_GDN_Recur
             const std::string code = fmt::format(R"(
 #include <tiny_infer/kernels/sm90_bf16_gdn_recurrent.cuh>
 
+using namespace tiny_infer::kernels::sm90_gdn_recurrent_impl;
+
 static void __instantiate_kernel() {{
     auto kernel_ptr = reinterpret_cast<void *>(&fused_recurrent_gated_delta_rule_bf16<
         {}, {}, {}, {},

@@ -43,6 +43,7 @@ inline LaunchConfigHandle create_launch_config(
     if (smem_size > 0) {
         CUDA_CHECK(cuFuncSetAttribute(kernel, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem_size));
     }
+    
     LaunchConfigHandle launch_handle;
     std::memset(&launch_handle, 0, sizeof(launch_handle));
     launch_handle.blockDimX = blockDim.x;
@@ -63,7 +64,9 @@ inline LaunchConfigHandle create_launch_config(
                    gridDim.x, num_multicast);
         }
         // Required for cluster sizes > 1: allow non-portable cluster configurations
-        CUDA_CHECK(cuFuncSetAttribute(kernel, CU_FUNC_ATTRIBUTE_NON_PORTABLE_CLUSTER_SIZE_ALLOWED, 1));
+        if (num_multicast > device_prop->get_max_clusters().first) {
+            CUDA_CHECK(cuFuncSetAttribute(kernel, CU_FUNC_ATTRIBUTE_NON_PORTABLE_CLUSTER_SIZE_ALLOWED, 1));
+        }
         attr.id = CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION;
         attr.value.clusterDim.x = num_multicast;
         attr.value.clusterDim.y = 1;

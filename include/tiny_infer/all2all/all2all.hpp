@@ -2,7 +2,7 @@
 #include <optional>
 #include <cuda.h>
 #include <mpi.h>
-#include "tiny_infer/kernels/common/jit_common.hpp"
+#include "tiny_infer/kernels/common/common.hpp"
 #include "tiny_infer/utils/utils.h"
 #include <tiny_infer/utils/dtype.h>
 #include <tiny_infer/utils/parallel.h>

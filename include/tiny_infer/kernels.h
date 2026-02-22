@@ -18,7 +18,7 @@
 #include <tiny_infer/kernels/hopper_attention.cuh>
 #include <tiny_infer/kernels/mark_seen.cuh>
 #include <tiny_infer/kernels/matmul.cuh>
-#include <tiny_infer/kernels/rmsnorm.cuh>
+#include <tiny_infer/kernels/l2norm.cuh>
 #include <tiny_infer/kernels/rope.cuh>
 #include <tiny_infer/kernels/softmax.cuh>
 #include <tiny_infer/kernels/swiglu.cuh>

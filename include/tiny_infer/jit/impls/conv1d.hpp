@@ -63,6 +63,7 @@ public:
         return fmt::format(R"(
 #include <tiny_infer/kernels/conv1d.cuh>
 
+using namespace tiny_infer::kernels::conv1d_impl;
 static void __instantiate_kernel() {{
     using Ktraits = Causal_conv1d_channellast_fwd_kernel_traits<{}, {}, 64, true, {}, {}>;
     auto kernel_ptr = reinterpret_cast<void *>(&causal_conv1d_channellast_fwd_kernel<Ktraits, {}>);

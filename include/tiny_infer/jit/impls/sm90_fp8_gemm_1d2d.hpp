@@ -30,6 +30,8 @@ class SM90_FP8_GEMM1D2D_Runtime : LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime> {
             const std::string code = fmt::format(R"(
             #include <tiny_infer/kernels/sm90_fp8_gemm_1d2d.cuh>
 
+            using namespace tiny_infer::kernels::sm90_fp8_gemm_impl;
+
             static void __instantiate_kernel() {{
                 
             auto kernel_ptr = reinterpret_cast<void *>(&sm90_fp8_gemm_1d2d<
@@ -146,8 +148,8 @@ inline void sm90_fp8_grouped_gemm_1d2d_contiguous(custom::Tensor& A, custom::Ten
     size_t non_contig_A_stride = A.major == Major::K ? A.stride(0) : A.stride(1);
     // B is 3D (num_groups, N, K): stride(-2) = stride(1) = K gives the row stride,
     // NOT stride(0) = N*K which is the group stride and would cause illegal TMA addresses
-    size_t non_contig_B_stride = B.major == Major::K ? B.stride(-2) : B.stride(-1);
     // Major::K is a misnomer here, but it should be interpreted as row-major
+    size_t non_contig_B_stride = B.major == Major::K ? B.stride(-2) : B.stride(-1);
     size_t non_contig_D_stride = D.major == Major::K ? D.stride(-2) : D.stride(-1);
     CUtensorMap a_tensor_map = make_tma_a_desc(A, A.major, 1, gemm_config.block_m, gemm_config.block_k,
         non_contig_A_stride, gemm_config.smem_config.swizzle_a_mode, ti_align(gemm_config.block_k, 64));
@@ -203,18 +205,12 @@ inline void sm90_fp8_grouped_gemm_1d2d_masked(custom::Tensor& A, custom::Tensor&
             device_prop->get_num_sms());
         
         
-        // A is 3D (num_groups, max_M, K) and B is 3D (num_groups, N, K):
-        // stride(-2) gives the row stride (K), not stride(0) which is the group stride
-        size_t non_contig_A_stride = A.major == Major::K ? A.stride(-2) : A.stride(-1);
-        size_t non_contig_B_stride = B.major == Major::K ? B.stride(-2) : B.stride(-1);
-        // Major::K is a misnomer here, but it should be interpreted as row-major
-        size_t non_contig_D_stride = D.major == Major::K ? D.stride(-2) : D.stride(-1);
-        CUtensorMap a_tensor_map = make_tma_a_desc(A, A.major, num_groups, gemm_config.block_m, gemm_config.block_k,
-            non_contig_A_stride, gemm_config.smem_config.swizzle_a_mode, ti_align(gemm_config.block_k, 64));
-        CUtensorMap b_tensor_map = make_tma_b_desc(B, B.major, num_groups, gemm_config.block_n, gemm_config.block_k,
-                non_contig_B_stride, gemm_config.smem_config.swizzle_b_mode, ti_align(gemm_config.block_k, 64));
-        CUtensorMap d_tensor_map = make_tma_d_desc(D, D.major, num_groups, gemm_config.block_m, gemm_config.block_n,
-                non_contig_D_stride, gemm_config.smem_config.swizzle_cd_mode, ti_align(gemm_config.block_n, 64));    
+        CUtensorMap a_tensor_map = make_tma_a_desc_3d(A, A.major, num_groups, gemm_config.block_m, gemm_config.block_k,
+            gemm_config.smem_config.swizzle_a_mode, ti_align(gemm_config.block_k, 64));
+        CUtensorMap b_tensor_map = make_tma_b_desc_3d(B, B.major, num_groups, gemm_config.block_n, gemm_config.block_k,
+                gemm_config.smem_config.swizzle_b_mode, ti_align(gemm_config.block_k, 64));
+        CUtensorMap d_tensor_map = make_tma_d_desc_3d(D, D.major, num_groups, gemm_config.block_m, gemm_config.block_n,
+             gemm_config.smem_config.swizzle_cd_mode, ti_align(gemm_config.block_n, 64));    
         CUtensorMap sfa_tensor_map = make_tma_sf_desc(sfa, sfa.major, num_groups, M, K, gemm_config.block_m, gemm_config.block_k);
 
         LaunchConfig launch_config = {

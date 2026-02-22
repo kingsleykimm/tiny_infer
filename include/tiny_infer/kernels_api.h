@@ -27,6 +27,10 @@ void cast(custom::Tensor &inp, custom::Tensor &out, std::optional<custom::Tensor
 // Overload without scale parameter
 void cast(custom::Tensor &inp, custom::Tensor &out, cudaStream_t stream);
 
+
+// post fp8 gate + up proj in Moe, fused silu mul quant for down proj
+void fused_silu_mul_quant(custom::Tensor &gemm_out, custom::Tensor &swiglu_out, custom::Tensor &scale, cudaStream_t stream);
+
 // ============================================================================
 // Addition operations (from addition.cuh)
 // ============================================================================
@@ -44,8 +48,12 @@ void vocab_softmax(custom::Tensor &inp, custom::Tensor &out, custom::Tensor &see
 // ============================================================================
 // RMSNorm operations (from rmsnorm.cuh)
 // ============================================================================
-void rmsnorm(custom::Tensor &inp, int dim, cudaStream_t stream, std::optional<custom::Tensor> &residual,
-             std::optional<custom::Tensor> &affines, bool is_prenorm, float eps);
+void zc_rmsnorm(custom::Tensor &inp, std::optional<custom::Tensor> &out, int dim, cudaStream_t stream,
+    std::optional<custom::Tensor> &residual, std::optional<custom::Tensor> &affines, bool is_postnorm,
+    float eps);
+
+
+// l2 norm operations (from rmsnorm.cuh)
 
 // ============================================================================
 // RoPE operations (from rope.cuh)
@@ -175,6 +183,15 @@ void bf16_gdn_chunked_compute_O(
     std::optional<custom::Tensor>& cu_seqlens,
     const uint32_t chunk_size = 64);
 
+// Zero-centered RMSNorm (JIT-compiled)
+void zc_rmsnorm(custom::Tensor &inp, std::optional<custom::Tensor> &out, int dim, cudaStream_t stream,
+                std::optional<custom::Tensor> &residual,
+                std::optional<custom::Tensor> &affines,
+                bool is_postnorm, float eps);
+
+
+void last_dim_l2_norm(custom::Tensor &inp, std::optional<custom::Tensor> &out, float eps = 1e-6,
+    cudaStream_t stream = nullptr);
 // Conv1d operations
 custom::Tensor causal_conv1d_channellast_fwd(
     custom::Tensor &input, 
@@ -215,6 +232,8 @@ void causal_conv1d_update(
 
     // prepare fp8 weights
 void transpose_sf(custom::Tensor &sf, custom::Tensor &transposed_sf, cudaStream_t& stream);
+
+custom::Tensor transpose_to_mn_major(custom::Tensor &input, cudaStream_t stream);
 
 // ============================================================================
 // All2All operations (from all2all/all2all.hpp)

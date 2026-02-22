@@ -7,7 +7,7 @@
 #include <cute/swizzle.hpp>
 #include <cute/tensor.hpp>
 #include <cutlass/cutlass.h>
-#include <tiny_infer/kernels/common/jit_common.hpp>
+#include <tiny_infer/kernels/common/common.hpp>
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
 #include <tiny_infer/utils/dtype.h>
 #include <tiny_infer/utils/error.hpp>

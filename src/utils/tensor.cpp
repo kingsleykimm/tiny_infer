@@ -349,7 +349,8 @@ custom::Tensor empty(const std::vector<size_t> & shape, TensorDType dtype, int d
     empty.data = nullptr;
     size_t type_size = get_type_size(dtype);
     if (device < 0) {
-        empty.data = (std::byte *) malloc(type_size * empty.nelem());
+        empty.data = (std::byte *) aligned_alloc(128, type_size * empty.nelem());
+        
     }
     else {
         CUDA_CHECK(cudaSetDevice(device));

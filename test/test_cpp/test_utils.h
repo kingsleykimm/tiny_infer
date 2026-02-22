@@ -4,7 +4,7 @@
 #include "ATen/core/ivalue_inl.h"
 #include "c10/core/ScalarType.h"
 #include "c10/core/TensorOptions.h"
-#include "tiny_infer/kernels/common/jit_common.hpp"
+#include "tiny_infer/kernels/common/common.hpp"
 #include "tiny_infer/utils/error.hpp"
 #include <tiny_infer/utils/dtype.h>
 #include <c10/core/Device.h>
@@ -93,7 +93,8 @@ inline bool check_tensor_close(const torch::Tensor &tensor1, const torch::Tensor
         printf("\033[0;32mTensor1 shape: %s, Strides: %s\033[0m\n", shape_to_string(tensor1.sizes().vec()).c_str(), shape_to_string(tensor1.strides().vec()).c_str());
         printf("\033[0;32mTensor2 shape: %s, Strides: %s\033[0m\n", shape_to_string(tensor2.sizes().vec()).c_str(), shape_to_string(tensor2.strides().vec()).c_str());
         std::cout << "\033[0;32mInd Diff: " << torch::abs(tensor1 - tensor2).argmax().item().toFloat() << "\033[0m" << std::endl;
-        std::cout << "\033[0;32mDiff: " << torch::abs(tensor1 - tensor2).max().item().toFloat() << "\033[0m" << std::endl;
+        std::cout << "\033[0;31mAvg Diff : " << torch::abs(tensor1 - tensor2).mean().item() << "\033[0m" << std::endl;
+        std::cout << "\033[0;31mDiff: " << torch::abs(tensor1 - tensor2).max().item().toFloat() << "\033[0m" << std::endl;
         std::cout << "\033[0;32mTensor 1 : " << tensor1.flatten()[argmax_ind].item() << "\033[0m" << std::endl;
         std::cout << "\033[0;32mTensor 2 : " << tensor2.flatten()[argmax_ind].item() << "\033[0m" << std::endl;
     }
@@ -104,7 +105,7 @@ inline bool check_tensor_close(const torch::Tensor &tensor1, const torch::Tensor
 template <typename ScalarType>
 inline bool check_tensor_close(torch::Tensor& tensor1, custom::Tensor& tensor2, float atol, float rtol) {
     // load tensor2 data into
-    tensor1 = tensor1.contiguous();
+    tensor1 = tensor1.contiguous().flatten();
     std::vector<int64_t> shape_ref_vec(tensor2.shape.begin(), tensor2.shape.begin() + tensor2.ndim);
     at::IntArrayRef arr(shape_ref_vec);
     std::vector<int64_t> strides_vec(tensor2.strides.begin(), tensor2.strides.begin() + tensor2.ndim);
@@ -114,7 +115,7 @@ inline bool check_tensor_close(torch::Tensor& tensor1, custom::Tensor& tensor2, 
     // Check if tensor2 data is on CUDA device
 
     torch::Tensor tens2 = torch::from_blob(tensor2.get_data<ScalarType>(), arr, strides,options);
-    tens2 = tens2.contiguous();
+    tens2 = tens2.contiguous().flatten();
 
 
     // std::cout << "Expected: \n";
@@ -123,7 +124,7 @@ inline bool check_tensor_close(torch::Tensor& tensor1, custom::Tensor& tensor2, 
     // std::cout << tens2.flatten().slice(0, 255, std::min(355, (int)tens2.numel())) << "\n";
     bool pass = torch::allclose(tensor1, tens2, rtol, atol);
     if (!pass) {
-        int argmax_ind = torch::abs(tensor1 - tens2).argmax().item().toInt();
+        int argmax_ind = torch::abs(tensor1 - tens2).flatten().argmax().item().toInt();
         std::cout << "\033[0;31mTensor mismatch\033[0m" << std::endl;
         printf("\033[0;31mTorch shape: %s, Strides: %s\033[0m\n", shape_to_string(tensor1.sizes().vec()).c_str(), shape_to_string(tensor1.strides().vec()).c_str());
         printf("\033[0;31mShape: %s, Strides: %s\033[0m\n", shape_to_string(tens2.sizes().vec()).c_str(), shape_to_string(tens2.strides().vec()).c_str());
@@ -134,7 +135,7 @@ inline bool check_tensor_close(torch::Tensor& tensor1, custom::Tensor& tensor2, 
         std::cout << "\033[0;31mTensor 2 : " << tens2.flatten()[argmax_ind].item() << "\033[0m" << std::endl;
     }
     else {
-        int argmax_ind = torch::abs(tensor1 - tens2).argmax().item().toInt();
+        int argmax_ind = torch::abs(tensor1 - tens2).flatten().argmax().item().toInt();
         std::cout << "\033[0;32mTensor passed\033[0m" << std::endl;
         printf("\033[0;32mTorch shape: %s, Strides: %s\033[0m\n", shape_to_string(tensor1.sizes().vec()).c_str(), shape_to_string(tensor1.strides().vec()).c_str());
         printf("\033[0;32mShape: %s, Strides: %s\033[0m\n", shape_to_string(tens2.sizes().vec()).c_str(), shape_to_string(tens2.strides().vec()).c_str());
@@ -220,9 +221,6 @@ inline std::tuple<torch::Tensor, torch::Tensor> quantize_fp8_1d_block(
     HOST_ASSERT(k_dim % 128 == 0, "K dimension must be divisible by 128 for FP8 block scaling");
 
     int num_k_blocks = k_dim / 128;
-
-
-
     torch::TensorOptions sf_options = torch::TensorOptions().dtype(torch::kFloat32);
     torch::Tensor sf;
     if (sf_major == Major::K) {

@@ -38,6 +38,7 @@
 #include <tiny_infer/utils/dtype.h>
 #include <tiny_infer/utils/tensor.h>
 #include <tiny_infer/utils/types.h>
+#include <tiny_infer/utils/utils.h>
 
 using test_utils::check_tensor_close;
 using test_utils::from_torch_tensor;
@@ -348,9 +349,25 @@ bool test_fp8_normal(int64_t M, int64_t N, int64_t K, float atol, float rtol, bo
     torch::Tensor A_bf16 = torch::randn({M, K}, bf16_options) * init_scale;
     torch::Tensor B_bf16 = torch::randn({N, K}, bf16_options) * init_scale;
 
-    // Quantize to FP8
+    // Quantize A to FP8 using custom cast kernel
     Major sfa_major = Major::K;
-    auto [A_fp8, sfa] = test_utils::quantize_fp8_1d_block(A_bf16, sfa_major, device);
+    int64_t num_scale_blocks = K / 128;
+    torch::Tensor A_fp8 = torch::empty({M, K}, torch::TensorOptions().dtype(torch::kFloat8_e4m3fn).device(device));
+    torch::Tensor sfa = torch::empty({M, num_scale_blocks}, torch::TensorOptions().dtype(torch::kFloat32).device(device));
+    
+    custom::Tensor A_bf16_custom = from_torch_tensor(A_bf16);
+    A_bf16_custom.dtype = TensorDType::BF16;
+    custom::Tensor A_fp8_custom = from_torch_tensor(A_fp8);
+    A_fp8_custom.dtype = TensorDType::FP8;
+    custom::Tensor sfa_custom_temp = from_torch_tensor(sfa);
+    sfa_custom_temp.dtype = TensorDType::FP32;
+    std::optional<custom::Tensor> sfa_opt;
+    sfa_opt.emplace(std::move(sfa_custom_temp));
+    
+    tiny_infer::kernels::cast(A_bf16_custom, A_fp8_custom, sfa_opt, stream);
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+    
+    // Quantize B to FP8 using reference method (weights are statically quantized)
     auto [B_fp8, sfb] = test_utils::quantize_fp8_2d_block(B_bf16, device);
 
     // Reference: dequant(A_fp8) @ dequant(B_fp8)^T — isolates kernel bugs from quantization error
@@ -598,9 +615,25 @@ bool test_fp8_grouped_contiguous(int64_t M, int64_t N, int64_t K, int num_groups
     reference = reference.to(torch::kCPU);
 
 
-    // Quantize to FP8
-    Major sfa_major = Major::MN;
-    auto [A_fp8, sfa] = test_utils::quantize_fp8_1d_block(A_bf16, sfa_major, device);
+    // Quantize A to FP8 using custom cast kernel
+    Major sfa_major = Major::K;  // Cast kernel produces K-major (row-major) scales
+    int64_t num_scale_blocks = K / 128;
+    torch::Tensor A_fp8 = torch::empty({total_M, K}, torch::TensorOptions().dtype(torch::kFloat8_e4m3fn).device(device));
+    torch::Tensor sfa = torch::empty({total_M, num_scale_blocks}, torch::TensorOptions().dtype(torch::kFloat32).device(device));
+    
+    custom::Tensor A_bf16_custom = from_torch_tensor(A_bf16);
+    A_bf16_custom.dtype = TensorDType::BF16;
+    custom::Tensor A_fp8_custom = from_torch_tensor(A_fp8);
+    A_fp8_custom.dtype = TensorDType::FP8;
+    custom::Tensor sfa_custom_temp = from_torch_tensor(sfa);
+    sfa_custom_temp.dtype = TensorDType::FP32;
+    std::optional<custom::Tensor> sfa_opt;
+    sfa_opt.emplace(std::move(sfa_custom_temp));
+    
+    tiny_infer::kernels::cast(A_bf16_custom, A_fp8_custom, sfa_opt, stream);
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+    
+    // Quantize B to FP8 using reference method (weights are statically quantized)
     torch::Tensor B_2d = B_bf16.reshape({num_groups * N, K});
     auto [B_fp8, sfb] = test_utils::quantize_fp8_2d_block(B_2d, device);
 
@@ -755,9 +788,34 @@ bool test_fp8_grouped_masked(int64_t M, int64_t N, int64_t K, int num_groups, fl
     int *grouped_layout = grouped_layout_tensor.data_ptr<int>();
     int * grouped_layout_cpu = grouped_layout_cpu_tensor.data_ptr<int>();
 
-    // Quantize to FP8
+    // Quantize A to FP8 using custom cast kernel
     Major sfa_major = Major::K;
-    auto [A_fp8, sfa] = test_utils::quantize_fp8_1d_block(A_bf16, sfa_major, device);
+    int64_t num_scale_blocks = K / 128;
+    torch::Tensor A_fp8 = torch::empty({num_groups, max_M, K}, torch::TensorOptions().dtype(torch::kFloat8_e4m3fn).device(device));
+    torch::Tensor sfa = torch::empty({num_groups, max_M, num_scale_blocks}, torch::TensorOptions().dtype(torch::kFloat32).device(device));
+    
+    // Flatten to 2D for cast kernel, then reshape back to 3D
+    torch::Tensor A_bf16_2d = A_bf16.reshape({num_groups * max_M, K});
+    torch::Tensor A_fp8_2d = A_fp8.reshape({num_groups * max_M, K});
+    torch::Tensor sfa_2d = sfa.reshape({num_groups * max_M, num_scale_blocks});
+    
+    custom::Tensor A_bf16_custom = from_torch_tensor(A_bf16_2d);
+    A_bf16_custom.dtype = TensorDType::BF16;
+    custom::Tensor A_fp8_custom = from_torch_tensor(A_fp8_2d);
+    A_fp8_custom.dtype = TensorDType::FP8;
+    custom::Tensor sfa_custom_temp = from_torch_tensor(sfa_2d);
+    sfa_custom_temp.dtype = TensorDType::FP32;
+    std::optional<custom::Tensor> sfa_opt;
+    sfa_opt.emplace(std::move(sfa_custom_temp));
+    
+    tiny_infer::kernels::cast(A_bf16_custom, A_fp8_custom, sfa_opt, stream);
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+    
+    // Reshape back to 3D
+    A_fp8 = A_fp8.reshape({num_groups, max_M, K});
+    sfa = sfa.reshape({num_groups, max_M, num_scale_blocks});
+    
+    // Quantize B to FP8 using reference method (weights are statically quantized)
     torch::Tensor B_2d = B_bf16.reshape({num_groups * N, K});
     auto [B_fp8, sfb] = test_utils::quantize_fp8_2d_block(B_2d, device);
 
@@ -867,14 +925,15 @@ bool test_fp8_cast(int64_t M, int64_t K, float atol, float rtol, bool verbose) {
     cudaStream_t stream;
     CUDA_CHECK(cudaStreamCreate(&stream));
 
+    auto scale = std::sqrt(K);
     // Create random BF16 input
-    torch::Tensor input_bf16 = torch::randn({M, K}, bf16_options);
+    torch::Tensor input_bf16 = torch::randn({M, K}, bf16_options) * scale;
 
     // Allocate FP8 output and FP32 scale tensor
     size_t nelem = M * K;
-    int64_t num_scale_blocks = nelem / 128;
+    int64_t num_scale_blocks = K / 128;
     torch::Tensor output_fp8 = torch::empty({M, K}, torch::TensorOptions().dtype(torch::kFloat8_e4m3fn).device(device));
-    torch::Tensor scale_tensor = torch::empty({num_scale_blocks}, torch::TensorOptions().dtype(torch::kFloat32).device(device));
+    torch::Tensor scale_tensor = torch::zeros({M, num_scale_blocks}, torch::TensorOptions().dtype(torch::kFloat32).device(device));
 
     // Build custom tensors for cast() API
     custom::Tensor inp_custom = from_torch_tensor(input_bf16);
@@ -898,15 +957,13 @@ bool test_fp8_cast(int64_t M, int64_t K, float atol, float rtol, bool verbose) {
 
     // Dequantize GPU result: output_fp8 * scale (expand scale to match)
     // GPU scale shape is (M * K / 128,) — reshape to (M, K/128) for expansion
+    // Compare FP8 tensors
     auto gpu_fp8_f32 = output_fp8.to(torch::kFloat32);
-    auto gpu_scale_2d = scale_tensor.reshape({M, K / 128});
-    auto gpu_scale_expanded = gpu_scale_2d.repeat_interleave(128, 1);
-    auto gpu_dequant = gpu_fp8_f32 * gpu_scale_expanded;
-
-    // Dequantize CPU reference
     auto ref_fp8_f32 = ref_fp8.to(torch::kFloat32);
-    auto ref_scale_expanded = ref_scale.contiguous().to(torch::kFloat32).repeat_interleave(128, -1);
-    auto ref_dequant = ref_fp8_f32 * ref_scale_expanded;
+    
+    // Compare scale tensors
+    auto gpu_scale_2d = scale_tensor.reshape({M, K / 128});
+    auto ref_scale_2d = ref_scale.contiguous().to(torch::kFloat32);
 
     if (verbose) {
       std::cout << "Input BF16 shape: " << shape_to_string(input_bf16.sizes().vec()) << "\n";
@@ -915,19 +972,34 @@ bool test_fp8_cast(int64_t M, int64_t K, float atol, float rtol, bool verbose) {
       std::cout << "Ref FP8 shape: " << shape_to_string(ref_fp8.sizes().vec()) << "\n";
       std::cout << "Ref scale shape: " << shape_to_string(ref_scale.sizes().vec()) << "\n";
 
-      auto diff = torch::abs(gpu_dequant - ref_dequant);
-      std::cout << "Max dequant diff: " << diff.max().item().toFloat() << "\n";
-      std::cout << "Mean dequant diff: " << diff.mean().item().toFloat() << "\n";
+      auto fp8_diff = torch::abs(gpu_fp8_f32 - ref_fp8_f32);
+      auto scale_diff = torch::abs(gpu_scale_2d - ref_scale_2d);
+      std::cout << "Max FP8 diff: " << fp8_diff.max().item().toFloat() << "\n";
+      std::cout << "Mean FP8 diff: " << fp8_diff.mean().item().toFloat() << "\n";
+      std::cout << "Max scale diff: " << scale_diff.max().item().toFloat() << "\n";
+      std::cout << "Mean scale diff: " << scale_diff.mean().item().toFloat() << "\n";
     }
 
-    // Compare dequantized values
-    bool passed = torch::allclose(gpu_dequant, ref_dequant, rtol, atol);
+    // Compare both FP8 values and scales
+    bool fp8_passed = test_utils::check_tensor_close(gpu_fp8_f32, ref_fp8_f32, rtol, atol);
+    bool scale_passed = test_utils::check_tensor_close(gpu_scale_2d, ref_scale_2d, rtol, atol);
+    bool passed = fp8_passed && scale_passed;
+
+  
+    
     if (passed) {
       std::cout << "\033[0;32mCast test PASSED\033[0m\n";
     } else {
-      auto diff = torch::abs(gpu_dequant - ref_dequant);
-      std::cout << "\033[0;31mCast test FAILED — max diff: " << diff.max().item().toFloat()
-                << ", mean diff: " << diff.mean().item().toFloat() << "\033[0m\n";
+      if (!fp8_passed) {
+        auto fp8_diff = torch::abs(gpu_fp8_f32 - ref_fp8_f32);
+        std::cout << "\033[0;31mFP8 comparison FAILED — max diff: " << fp8_diff.max().item().toFloat()
+                  << ", mean diff: " << fp8_diff.mean().item().toFloat() << "\033[0m\n";
+      }
+      if (!scale_passed) {
+        auto scale_diff = torch::abs(gpu_scale_2d - ref_scale_2d);
+        std::cout << "\033[0;31mScale comparison FAILED — max diff: " << scale_diff.max().item().toFloat()
+                  << ", mean diff: " << scale_diff.mean().item().toFloat() << "\033[0m\n";
+      }
     }
 
     CUDA_CHECK(cudaStreamDestroy(stream));

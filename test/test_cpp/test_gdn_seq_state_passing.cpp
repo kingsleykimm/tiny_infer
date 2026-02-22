@@ -35,10 +35,12 @@
 #include <torch/torch.h>
 
 #include "test_utils.h"
+#include "tiny_infer/jit/api.hpp"
 #include <tiny_infer/jit/compiler.hpp>
 #include <tiny_infer/jit/impls/sm90_bf16_chunked_seq_state.hpp>
 #include <tiny_infer/utils/dtype.h>
 #include <tiny_infer/utils/tensor.h>
+#include <tiny_infer/utils/utils.h>
 
 using test_utils::check_tensor_close;
 using test_utils::from_torch_tensor;
@@ -182,7 +184,7 @@ torch::Tensor state_passing_chunk_reference(
 
 // Reference implementation for full sequence state passing (padded mode)
 // K: (batch, seq_len, num_k_heads, shape_k)
-// U: (batch, seq_len, num_v_heads, shape_v) - modified in place
+// U: (batch, seq_len, num_v_heads, shape_v) - modified in place'
 // W: (batch, seq_len, num_v_heads, shape_k)
 // Returns: state tensor (batch, num_chunks, num_v_heads, shape_v, shape_k)
 // Also fills final_state (batch, num_v_heads, shape_v, shape_k) if output_final_state is true
@@ -231,7 +233,7 @@ torch::Tensor state_passing_reference_padded(
                 if (gate != nullptr) {
                     int64_t flat_start = b * seq_len + chunk_start;
                     int64_t flat_end = b * seq_len + chunk_end;
-                    auto gate_slice = gate->slice(0, flat_start, flat_end).select(1, h).contiguous();
+                    auto gate_slice = (*gate)[b].slice(0, chunk_start, chunk_end).select(1, h).contiguous();
                     float gate_last_val = gate_slice[-1].item<float>();
                     cur_S = state_passing_chunk_reference(K_chunk, U_chunk, W_chunk, cur_S, &gate_slice, gate_last_val);
                 } else {
@@ -390,9 +392,12 @@ bool test_padded_mode(const StatePassingTestShape& shape, const TestConfig& conf
         std::optional<custom::Tensor> gate_opt;
         if (config.use_gate) {
             auto float_opts = torch::TensorOptions().dtype(torch::kFloat32).device(device);
-            gate_tensor = torch::randn({shape.batch_size * shape.seq_len, shape.num_v_heads}, float_opts) * 0.05f;
+            gate_tensor = torch::randn({shape.batch_size, shape.seq_len, shape.num_v_heads}, float_opts) * 0.05f;
             gate_custom = from_torch_tensor(gate_tensor);
-            gate_opt.emplace(std::move(gate_custom));
+
+            custom::Tensor gate_custom_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            gate_opt.emplace(std::move(gate_custom_mn));
         }
         else {
             gate_opt = std::nullopt;
@@ -407,7 +412,9 @@ bool test_padded_mode(const StatePassingTestShape& shape, const TestConfig& conf
             std::cout << "U shape: " << shape_to_string(U.sizes().vec()) << "\n";
             std::cout << "W shape: " << shape_to_string(W.sizes().vec()) << "\n";
             std::cout << "Final state shape: " << shape_to_string(final_state_ref.sizes().vec()) << "\n";
-            if (config.use_gate) std::cout << "Gate enabled\n";
+            if (config.use_gate) {std::cout << "Gate enabled\n";
+                std::cout << "Transposed gate shape: " << gate_opt->shape_to_string() << "\n";
+            }
         }
 
         // Compute reference (modifies U_ref in place, fills final_state_ref if output_final_state)
@@ -604,7 +611,7 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         torch::Tensor U = torch::normal(0, scale_v, {total_tokens, shape.num_v_heads, shape.shape_v}, std::nullopt, bf16_opts);
         torch::Tensor W = torch::normal(0, scale_k, {total_tokens, shape.num_v_heads, shape.shape_k}, std::nullopt, bf16_opts);
         torch::Tensor ref_state;
-        custom::Tensor state_custom;  // Will be allocated by the kernel
+        custom::Tensor state_custom; 
 
         if (config.test_initial_state){
             float state_scale = scale_k * scale_v;
@@ -627,21 +634,26 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         std::optional<custom::Tensor> gate_opt = std::nullopt;
         if (config.use_gate) {
             auto float_opts = torch::TensorOptions().dtype(torch::kFloat32).device(device);
-            gate_tensor = torch::randn({total_tokens, shape.num_v_heads}, float_opts) * 0.05f;
+            gate_tensor = torch::randn({total_tokens, shape.num_v_heads}, float_opts) * 0.05;
             custom::Tensor gate_custom = from_torch_tensor(gate_tensor);
-            gate_opt.emplace(std::move(gate_custom));
+            custom::Tensor gate_custom_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            gate_opt.emplace(std::move(gate_custom_mn));
         }
 
         // Clone U for reference computation (since it will be modified in place)
         torch::Tensor U_ref = U.clone();
         torch::Tensor U_kernel = U.clone();
 
+     
         if (config.verbose) {
             std::cout << "K shape: " << shape_to_string(K.sizes().vec()) << "\n";
             std::cout << "U shape: " << shape_to_string(U.sizes().vec()) << "\n";
             std::cout << "W shape: " << shape_to_string(W.sizes().vec()) << "\n";
             std::cout << "Final state shape: " << shape_to_string(final_state_ref.sizes().vec()) << "\n";
-            if (config.use_gate) std::cout << "Gate enabled\n";
+            if (config.use_gate) {std::cout << "Gate enabled\n";
+                std::cout << "Transposed gate shape: " << gate_opt->shape_to_string() << "\n";
+            }
         }
 
         // Compute reference (modifies U_ref in place, fills final_state_ref if output_final_state)
@@ -725,9 +737,9 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
 
             std::cout << "\nSample U values (first 10 elements):\n";
             std::cout << "Reference:\n";
-            test_utils::inspect_tensor(U_ref, 10);
+            test_utils::inspect_tensor(U_ref, 510 * shape.num_v_heads * shape.shape_v, 510 * shape.num_v_heads * shape.shape_v + 10);
             std::cout << "Kernel:\n";
-            test_utils::inspect_tensor(u_custom, 10);
+            test_utils::inspect_tensor(u_custom, 510 * shape.num_v_heads * shape.shape_v, 510 * shape.num_v_heads * shape.shape_v + 10);
         }
 
         CUDA_CHECK(cudaStreamDestroy(stream));
@@ -805,19 +817,24 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
             auto float_opts = torch::TensorOptions().dtype(torch::kFloat32).device(device);
             gate_tensor = torch::randn({total_tokens, shape.num_v_heads}, float_opts) * 0.05f;
             custom::Tensor gate_custom = from_torch_tensor(gate_tensor);
-            gate_opt.emplace(std::move(gate_custom));
+            custom::Tensor gate_custom_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            gate_opt.emplace(std::move(gate_custom_mn));
         }
 
         // Clone U for reference computation (since it will be modified in place)
         torch::Tensor U_ref = U.clone();
         torch::Tensor U_kernel = U.clone();
 
+        
         if (config.verbose) {
             std::cout << "K shape: " << shape_to_string(K.sizes().vec()) << "\n";
             std::cout << "U shape: " << shape_to_string(U.sizes().vec()) << "\n";
             std::cout << "W shape: " << shape_to_string(W.sizes().vec()) << "\n";
             std::cout << "Final state shape: " << shape_to_string(final_state_ref.sizes().vec()) << "\n";
-            if (config.use_gate) std::cout << "Gate enabled\n";
+            if (config.use_gate) {std::cout << "Gate enabled\n";
+                std::cout << "Transposed gate shape: " << gate_opt->shape_to_string() << "\n";
+            }
         }
 
         // Compute reference (modifies U_ref in place, fills final_state_ref if output_final_state)

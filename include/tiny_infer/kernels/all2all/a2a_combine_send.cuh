@@ -5,7 +5,7 @@
 #include "tiny_infer/utils/utils.h"
 #include <cooperative_groups.h>
 #include <cuda.h>
-#include <tiny_infer/kernels/common/jit_common.hpp>
+#include <tiny_infer/kernels/common/common.hpp>
 #include <tiny_infer/kernels/common/sm90_utils.cuh>
 
 // reverse of dispatch_recv, we need to reverse the token order
