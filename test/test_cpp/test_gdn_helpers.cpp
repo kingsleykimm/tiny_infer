@@ -2,7 +2,7 @@
  * GDN Helper Kernels Testing Harness
  *
  * Tests:
- *   1. chunk_local_cumsum kernel (fixed length and varlen modes)
+ *   1. chunk_local_cumsum kernel (fixed length and varlen modes, headfirst and seqfirst)
  *   2. fused_gdn_gating_kernel
  *
  * Usage:
@@ -24,6 +24,7 @@
 #include "test_utils.h"
 #include <tiny_infer/kernels/gdn_helpers.cuh>
 #include <tiny_infer/jit/utils/common.hpp>
+#include <tiny_infer/kernels_api.h>
 
 using test_utils::check_tensor_close;
 using test_utils::shape_to_string;
@@ -48,14 +49,14 @@ torch::Tensor chunk_local_cumsum_reference(
     const std::vector<int>* cu_seqlens = nullptr  // nullptr for fixed length
 ) {
     auto g_float = g.to(torch::kFloat32).cpu();
-    int64_t total_seq = g.size(0);
-    int64_t num_heads = g.size(1);
     auto output = torch::zeros_like(g_float);
-
-    auto g_acc = g_float.accessor<float, 2>();
-    auto out_acc = output.accessor<float, 2>();
-
+    
+    
     if (cu_seqlens != nullptr) {
+        int64_t total_seq = g.size(0);
+        int64_t num_heads = g.size(1);
+        auto g_acc = g_float.accessor<float, 2>();
+        auto out_acc = output.accessor<float, 2>();
         // Varlen: each sequence has its own chunks
         int64_t batch_size = static_cast<int64_t>(cu_seqlens->size() - 1);
         for (int64_t b = 0; b < batch_size; b++) {
@@ -77,27 +78,61 @@ torch::Tensor chunk_local_cumsum_reference(
             }
         }
     } else {
+        size_t batch_size = g.size(0);
+        size_t seq_len = g.size(1);
+        size_t num_heads = g.size(2);
+        auto g_acc = g_float.accessor<float, 3>();
+        auto out_acc = output.accessor<float, 3>();
         // Fixed length: treat as one long sequence per batch
-        // Grid is ((seq_len + chunk_size - 1) / chunk_size, num_heads * batch_size)
-        // But input is flat (total_seq, num_heads), so just chunk across total_seq
-        int64_t num_chunks = (total_seq + chunk_size - 1) / chunk_size;
+        const int64_t num_chunks = (seq_len + chunk_size - 1) / chunk_size;
+
+        for (int64_t b = 0; b < batch_size; b++) {
         for (int64_t h = 0; h < num_heads; h++) {
             for (int64_t c = 0; c < num_chunks; c++) {
                 int64_t chunk_start = c * chunk_size;
-                int64_t chunk_end = std::min(chunk_start + chunk_size, total_seq);
+                int64_t chunk_end = std::min<int64_t>(chunk_start + chunk_size, seq_len);
                 float cumsum = 0.f;
                 for (int64_t t = chunk_start; t < chunk_end; t++) {
-                    cumsum += g_acc[t][h];
-                    out_acc[t][h] = cumsum;
+                    cumsum += g_acc[b][t][h];
+                    out_acc[b][t][h] = cumsum;
                 }
             }
         }
     }
+    }
     return output.to(g.device());
 }
 
-bool test_cumsum_fixed_length(const HelperTestConfig& config) {
-    std::cout << "\n--- Testing chunk_local_cumsum (fixed length) ---\n";
+// Helper: transpose (batch, seq_len, num_heads) -> (batch * num_heads, seq_len) for seqfirst tests
+torch::Tensor to_seqfirst_layout(const torch::Tensor& g_headfirst, int batch_size, int seq_len, int num_heads) {
+    // g_headfirst: (batch_size, seq_len, num_heads)
+    // permute to (batch_size, num_heads, seq_len) then reshape to (batch_size * num_heads, seq_len)
+    return g_headfirst.permute({0, 2, 1}).contiguous();
+}
+
+// Helper: convert seqfirst (batch * num_heads, seq_len) -> headfirst (batch, seq_len, num_heads)
+torch::Tensor from_seqfirst_layout(const torch::Tensor& g_seqfirst, int batch_size, int seq_len, int num_heads) {
+    return g_seqfirst.view({batch_size, num_heads, seq_len}).permute({0, 2, 1}).contiguous();
+}
+
+// For varlen: seqfirst layout is (num_heads, total_tokens) -- head is outer dim, tokens are contiguous
+torch::Tensor to_seqfirst_layout_varlen(const torch::Tensor& g_headfirst) {
+    // g_headfirst: (total_tokens, num_heads)
+    // seqfirst: (num_heads, total_tokens)
+    return g_headfirst.t().contiguous();
+}
+
+// For varlen: convert seqfirst (num_heads, total_tokens) -> headfirst (total_tokens, num_heads)
+torch::Tensor from_seqfirst_layout_varlen(const torch::Tensor& g_seqfirst) {
+    return g_seqfirst.t().contiguous();
+}
+
+// --------------------------------------------------------------------------
+// Headfirst tests (original layout)
+// --------------------------------------------------------------------------
+
+bool test_cumsum_headfirst_fixed_length(const HelperTestConfig& config) {
+    std::cout << "\n--- Testing chunk_local_cumsum headfirst (fixed length) ---\n";
     try {
         int batch_size = 2;
         int seq_len = 256;
@@ -106,32 +141,30 @@ bool test_cumsum_fixed_length(const HelperTestConfig& config) {
         int total_seq = batch_size * seq_len;
 
         torch::Device device = torch::kCUDA;
-        auto bf16_opts = torch::TensorOptions().dtype(torch::kBFloat16).device(device);
         auto f32_opts = torch::TensorOptions().dtype(torch::kFloat32).device(device);
 
-        // Input gate values
-        torch::Tensor g = torch::randn({total_seq, num_heads}, bf16_opts) * 0.3f;
+        // Input gate values in headfirst layout: (total_seq, num_heads)
+        torch::Tensor g = torch::randn({batch_size, seq_len, num_heads}, f32_opts) * 0.3f;
 
         // Reference
         torch::Tensor ref_output = chunk_local_cumsum_reference(g, chunk_size);
 
         // Kernel output
-        torch::Tensor kernel_output = torch::zeros({total_seq, num_heads}, f32_opts);
-
+        auto g_custom = test_utils::from_torch_tensor(g);
         cudaStream_t stream;
         CUDA_CHECK(cudaStreamCreate(&stream));
 
-        tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch<__nv_bfloat16>(
-            reinterpret_cast<__nv_bfloat16*>(g.data_ptr<at::BFloat16>()), kernel_output.data_ptr<float>(), batch_size, seq_len, num_heads, nullptr, nullptr, 0, stream);
+        tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch_headfirst<float>(
+            g.data_ptr<float>(), g_custom.get_data<float>(), batch_size, seq_len, num_heads, nullptr, nullptr, 0, stream);
         CUDA_CHECK(cudaStreamSynchronize(stream));
 
-        bool passed = check_tensor_close(ref_output, kernel_output, config.atol, config.rtol);
+        bool passed = check_tensor_close<float>(ref_output, g_custom, config.atol, config.rtol);
 
         if (config.verbose) {
             std::cout << "Reference (first 10): ";
             test_utils::inspect_tensor(ref_output, 10);
             std::cout << "Kernel (first 10): ";
-            test_utils::inspect_tensor(kernel_output, 10);
+            test_utils::inspect_tensor(g_custom, 10);
         }
 
         CUDA_CHECK(cudaStreamDestroy(stream));
@@ -142,10 +175,9 @@ bool test_cumsum_fixed_length(const HelperTestConfig& config) {
     }
 }
 
-bool test_cumsum_varlen(const HelperTestConfig& config) {
-    std::cout << "\n--- Testing chunk_local_cumsum (varlen) ---\n";
+bool test_cumsum_headfirst_varlen(const HelperTestConfig& config) {
+    std::cout << "\n--- Testing chunk_local_cumsum headfirst (varlen) ---\n";
     try {
-        // Jagged sequence lengths
         std::vector<int> seq_lengths = {128, 64, 192, 96};
         int num_heads = 8;
         int chunk_size = 64;
@@ -163,17 +195,12 @@ bool test_cumsum_varlen(const HelperTestConfig& config) {
         auto bf16_opts = torch::TensorOptions().dtype(torch::kBFloat16).device(device);
         auto f32_opts = torch::TensorOptions().dtype(torch::kFloat32).device(device);
 
-        // Input gate values
         torch::Tensor g = torch::randn({total_tokens, num_heads}, bf16_opts) * 0.3f;
-
-        // Reference
         torch::Tensor ref_output = chunk_local_cumsum_reference(g, chunk_size, &cu_seqlens);
 
-        // Prepare chunk_indices for varlen kernel
         std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens, chunk_size);
         int num_chunks = static_cast<int>(chunk_indices.size() / 2);
 
-        // Copy to device
         int* d_cu_seqlens = nullptr;
         int* d_chunk_indices = nullptr;
         CUDA_CHECK(cudaMalloc(&d_cu_seqlens, cu_seqlens.size() * sizeof(int)));
@@ -181,13 +208,12 @@ bool test_cumsum_varlen(const HelperTestConfig& config) {
         CUDA_CHECK(cudaMemcpy(d_cu_seqlens, cu_seqlens.data(), cu_seqlens.size() * sizeof(int), cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_chunk_indices, chunk_indices.data(), chunk_indices.size() * sizeof(int), cudaMemcpyHostToDevice));
 
-        // Kernel output
         torch::Tensor kernel_output = torch::zeros({total_tokens, num_heads}, f32_opts);
 
         cudaStream_t stream;
         CUDA_CHECK(cudaStreamCreate(&stream));
 
-        tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch<__nv_bfloat16>(
+        tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch_headfirst<__nv_bfloat16>(
             reinterpret_cast<__nv_bfloat16*>(g.data_ptr<at::BFloat16>()),
             kernel_output.data_ptr<float>(),
             batch_size, 0, num_heads,
@@ -221,10 +247,9 @@ bool test_cumsum_varlen(const HelperTestConfig& config) {
     }
 }
 
-bool test_cumsum_partial_chunks(const HelperTestConfig& config) {
-    std::cout << "\n--- Testing chunk_local_cumsum (partial chunks, varlen) ---\n";
+bool test_cumsum_headfirst_partial_chunks(const HelperTestConfig& config) {
+    std::cout << "\n--- Testing chunk_local_cumsum headfirst (partial chunks, varlen) ---\n";
     try {
-        // Sequence lengths that are NOT multiples of chunk_size
         std::vector<int> seq_lengths = {100, 45, 130, 70};
         int num_heads = 4;
         int chunk_size = 64;
@@ -260,7 +285,7 @@ bool test_cumsum_partial_chunks(const HelperTestConfig& config) {
         cudaStream_t stream;
         CUDA_CHECK(cudaStreamCreate(&stream));
 
-        tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch<__nv_bfloat16>(
+        tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch_headfirst<__nv_bfloat16>(
             reinterpret_cast<__nv_bfloat16*>(g.data_ptr<at::BFloat16>()),
             kernel_output.data_ptr<float>(),
             batch_size, 0, num_heads,
@@ -277,6 +302,222 @@ bool test_cumsum_partial_chunks(const HelperTestConfig& config) {
                 std::cout << seq_lengths[i];
                 if (i < seq_lengths.size() - 1) std::cout << ", ";
             }
+            std::cout << "]\n";
+        }
+
+        CUDA_CHECK(cudaFree(d_cu_seqlens));
+        CUDA_CHECK(cudaFree(d_chunk_indices));
+        CUDA_CHECK(cudaStreamDestroy(stream));
+        return passed;
+    } catch (const std::exception& e) {
+        std::cerr << "\033[0;31mError: " << e.what() << "\033[0m\n";
+        return false;
+    }
+}
+
+// --------------------------------------------------------------------------
+// Seqfirst tests (MN-major input layout)
+// --------------------------------------------------------------------------
+
+bool test_cumsum_seqfirst_fixed_length(const HelperTestConfig& config) {
+    std::cout << "\n--- Testing chunk_local_cumsum seqfirst (fixed length) ---\n";
+    try {
+        int batch_size = 2;
+        int seq_len = 256;
+        int num_heads = 8;
+        int chunk_size = 64;
+        int total_seq = batch_size * seq_len;
+
+        torch::Device device = torch::kCUDA;
+        auto bf16_opts = torch::TensorOptions().dtype(torch::kBFloat16).device(device);
+        auto f32_opts = torch::TensorOptions().dtype(torch::kFloat32).device(device);
+
+        // Generate gate in headfirst layout for reference
+        torch::Tensor g_headfirst = torch::randn({batch_size, seq_len, num_heads}, f32_opts) * 0.3f;
+
+        // Reference output is always headfirst: (total_seq, num_heads)
+        torch::Tensor ref_output = chunk_local_cumsum_reference(g_headfirst, chunk_size);
+
+        // Convert input to seqfirst (MN-major) layout: (batch * num_heads, seq_len)
+        torch::Tensor g_seqfirst = to_seqfirst_layout(g_headfirst, batch_size, seq_len, num_heads);
+
+        // Kernel output in headfirst layout: (total_seq, num_heads)
+        auto g_custom = test_utils::from_torch_tensor(g_seqfirst);
+
+        cudaStream_t stream;
+        CUDA_CHECK(cudaStreamCreate(&stream));
+
+        std::optional<custom::Tensor> cu_seqlens = std::nullopt;
+        std::optional<custom::Tensor> chunk_indices_opt = std::nullopt;
+
+        tiny_infer::kernels::chunk_local_cumsum<float>(
+            g_custom, g_custom,
+            batch_size, seq_len, num_heads, false,
+            cu_seqlens, chunk_indices_opt, stream);
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+
+        // Convert reference to seqfirst layout to match kernel output
+        torch::Tensor ref_seqfirst = to_seqfirst_layout(ref_output, batch_size, seq_len, num_heads);
+        bool passed = check_tensor_close<float>(ref_seqfirst, g_custom, config.atol, config.rtol);
+
+        if (config.verbose) {
+            std::cout << "g_headfirst shape: " << shape_to_string(g_headfirst.sizes().vec()) << "\n";
+            std::cout << "g_seqfirst shape: " << shape_to_string(g_seqfirst.sizes().vec()) << "\n";
+            std::cout << "Reference (first 10): ";
+            test_utils::inspect_tensor(ref_output, 10);
+            std::cout << "Kernel (first 10): ";
+            test_utils::inspect_tensor(g_custom, 10);
+        }
+
+        CUDA_CHECK(cudaStreamDestroy(stream));
+        return passed;
+    } catch (const std::exception& e) {
+        std::cerr << "\033[0;31mError: " << e.what() << "\033[0m\n";
+        return false;
+    }
+}
+
+bool test_cumsum_seqfirst_varlen(const HelperTestConfig& config) {
+    std::cout << "\n--- Testing chunk_local_cumsum seqfirst (varlen) ---\n";
+    try {
+        std::vector<int> seq_lengths = {128, 64, 192, 96};
+        int num_heads = 8;
+        int chunk_size = 64;
+
+        std::vector<int> cu_seqlens(seq_lengths.size() + 1);
+        cu_seqlens[0] = 0;
+        int total_tokens = 0;
+        for (size_t i = 0; i < seq_lengths.size(); i++) {
+            total_tokens += seq_lengths[i];
+            cu_seqlens[i + 1] = total_tokens;
+        }
+        int batch_size = static_cast<int>(seq_lengths.size());
+
+        torch::Device device = torch::kCUDA;
+
+        auto f32_opts = torch::TensorOptions().dtype(torch::kFloat32).device(device);
+
+        // Generate in headfirst layout for reference
+        torch::Tensor g_headfirst = torch::randn({total_tokens, num_heads}, f32_opts) * 0.3f;
+        torch::Tensor ref_output = chunk_local_cumsum_reference(g_headfirst, chunk_size, &cu_seqlens);
+
+        // Convert to seqfirst (MN-major) layout: (num_heads, total_tokens)
+        torch::Tensor g_seqfirst = to_seqfirst_layout_varlen(g_headfirst);
+
+        std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens, chunk_size);
+        int num_chunks = static_cast<int>(chunk_indices.size() / 2);
+
+        int* d_cu_seqlens = nullptr;
+        int* d_chunk_indices = nullptr;
+        CUDA_CHECK(cudaMalloc(&d_cu_seqlens, cu_seqlens.size() * sizeof(int)));
+        CUDA_CHECK(cudaMalloc(&d_chunk_indices, chunk_indices.size() * sizeof(int)));
+        CUDA_CHECK(cudaMemcpy(d_cu_seqlens, cu_seqlens.data(), cu_seqlens.size() * sizeof(int), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d_chunk_indices, chunk_indices.data(), chunk_indices.size() * sizeof(int), cudaMemcpyHostToDevice));
+
+        // Output is always headfirst: (total_tokens, num_heads)
+
+        cudaStream_t stream;
+        CUDA_CHECK(cudaStreamCreate(&stream));
+
+        auto g_custom = test_utils::from_torch_tensor(g_seqfirst);
+
+        tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch_seqfirst<float>(
+            g_custom.get_data<float>(), g_custom.get_data<float>(),
+            batch_size, total_tokens, num_heads,
+            d_cu_seqlens, d_chunk_indices, num_chunks, stream);
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+
+        // Convert reference to seqfirst layout to match kernel output
+        torch::Tensor ref_seqfirst = to_seqfirst_layout_varlen(ref_output);
+        bool passed = check_tensor_close<float>(ref_seqfirst, g_custom, config.atol, config.rtol);
+
+        if (config.verbose) {
+            std::cout << "Sequence lengths: [";
+            for (size_t i = 0; i < seq_lengths.size(); i++) {
+                std::cout << seq_lengths[i];
+                if (i < seq_lengths.size() - 1) std::cout << ", ";
+            }
+            std::cout << "]\n";
+            std::cout << "g_headfirst shape: " << shape_to_string(g_headfirst.sizes().vec()) << "\n";
+            std::cout << "g_seqfirst shape: " << shape_to_string(g_seqfirst.sizes().vec()) << "\n";
+            std::cout << "Reference (first 10): ";
+            test_utils::inspect_tensor(ref_output, 10);
+            std::cout << "Kernel (first 10): ";
+            test_utils::inspect_tensor(g_custom, 10);
+        }
+
+        CUDA_CHECK(cudaFree(d_cu_seqlens));
+        CUDA_CHECK(cudaFree(d_chunk_indices));
+        CUDA_CHECK(cudaStreamDestroy(stream));
+        return passed;
+    } catch (const std::exception& e) {
+        std::cerr << "\033[0;31mError: " << e.what() << "\033[0m\n";
+        return false;
+    }
+}
+
+bool test_cumsum_seqfirst_partial_chunks(const HelperTestConfig& config) {
+    std::cout << "\n--- Testing chunk_local_cumsum seqfirst (partial chunks, varlen) ---\n";
+    try {
+        std::vector<int> seq_lengths = {100, 45, 130, 70};
+        int num_heads = 4;
+        int chunk_size = 64;
+
+        std::vector<int> cu_seqlens(seq_lengths.size() + 1);
+        cu_seqlens[0] = 0;
+        int total_tokens = 0;
+        for (size_t i = 0; i < seq_lengths.size(); i++) {
+            total_tokens += seq_lengths[i];
+            cu_seqlens[i + 1] = total_tokens;
+        }
+        int batch_size = static_cast<int>(seq_lengths.size());
+
+        torch::Device device = torch::kCUDA;
+        auto bf16_opts = torch::TensorOptions().dtype(torch::kBFloat16).device(device);
+        auto f32_opts = torch::TensorOptions().dtype(torch::kFloat32).device(device);
+
+        torch::Tensor g_headfirst = torch::randn({total_tokens, num_heads}, f32_opts) * 0.3f;
+        torch::Tensor ref_output = chunk_local_cumsum_reference(g_headfirst, chunk_size, &cu_seqlens);
+
+        torch::Tensor g_seqfirst = to_seqfirst_layout_varlen(g_headfirst);
+
+        std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens, chunk_size);
+        int num_chunks = static_cast<int>(chunk_indices.size() / 2);
+
+        int* d_cu_seqlens = nullptr;
+        int* d_chunk_indices = nullptr;
+        CUDA_CHECK(cudaMalloc(&d_cu_seqlens, cu_seqlens.size() * sizeof(int)));
+        CUDA_CHECK(cudaMalloc(&d_chunk_indices, chunk_indices.size() * sizeof(int)));
+        CUDA_CHECK(cudaMemcpy(d_cu_seqlens, cu_seqlens.data(), cu_seqlens.size() * sizeof(int), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d_chunk_indices, chunk_indices.data(), chunk_indices.size() * sizeof(int), cudaMemcpyHostToDevice));
+
+        auto g_custom = test_utils::from_torch_tensor(g_seqfirst);
+
+        cudaStream_t stream;
+        CUDA_CHECK(cudaStreamCreate(&stream));
+
+        tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch_seqfirst<float>(
+            g_custom.get_data<float>(),
+            g_custom.get_data<float>(),
+            batch_size, total_tokens, num_heads,
+            d_cu_seqlens, d_chunk_indices, num_chunks,
+            stream
+        );
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+
+        // Convert reference to seqfirst layout to match kernel output
+        torch::Tensor ref_seqfirst = to_seqfirst_layout_varlen(ref_output);
+        bool passed = check_tensor_close<float>(ref_seqfirst, g_custom, config.atol, config.rtol);
+
+        if (config.verbose) {
+            std::cout << "Sequence lengths (partial): [";
+            for (size_t i = 0; i < seq_lengths.size(); i++) {
+                std::cout << seq_lengths[i];
+                if (i < seq_lengths.size() - 1) std::cout << ", ";
+            }
+
+            test_utils::inspect_tensor(ref_seqfirst, 10);
+            test_utils::inspect_tensor(g_custom, 10);
             std::cout << "]\n";
         }
 
@@ -311,7 +552,6 @@ torch::Tensor gating_reference_g(
 
     int64_t seqlen = a.size(0);
     int64_t num_v_heads = a.size(1);
-    // int64_t block_head_size = a.size(2);
 
     auto output = torch::zeros({seqlen, num_v_heads}, torch::kFloat32);
     auto A_acc = A_f.accessor<float, 1>();
@@ -335,7 +575,7 @@ torch::Tensor gating_reference_beta(
 ) {
     auto b_f = b.to(torch::kFloat32).cpu();
     int64_t seqlen = b.size(0);
-    int64_t num_v_heads = b.size(1);    
+    int64_t num_v_heads = b.size(1);
 
     auto output = torch::zeros({seqlen, num_v_heads}, torch::kFloat32);
     auto b_acc = b_f.accessor<float, 2>();
@@ -364,12 +604,10 @@ bool test_gdn_gating(const HelperTestConfig& config) {
         auto f32_opts = torch::TensorOptions().dtype(torch::kFloat32).device(device);
 
         // Create inputs
-        // A_log: (num_v_heads, block_head_size) - small negative values (log of decay rates)
         torch::Tensor A_log = torch::randn({num_v_heads}, bf16_opts) * 0.5f - 1.0f;
-        // a: (total_seqlen, num_v_heads, block_head_size) - gate input
         torch::Tensor a = torch::randn({total_seqlen, num_v_heads}, bf16_opts) * 0.5f;
-        // b: (total_seqlen, num_v_heads, block_head_size) - beta gate input
         torch::Tensor b = torch::randn({total_seqlen, num_v_heads}, bf16_opts);
+        torch::Tensor dt_bias = torch::ones({num_v_heads}, bf16_opts);
 
         // Reference
         torch::Tensor ref_g = gating_reference_g(A_log, a, 1.0f, threshold);
@@ -382,8 +620,6 @@ bool test_gdn_gating(const HelperTestConfig& config) {
         cudaStream_t stream;
         CUDA_CHECK(cudaStreamCreate(&stream));
 
-        // dt_bias: (num_v_heads,) - zero for this test (no bias contribution)
-        torch::Tensor dt_bias = torch::zeros({num_v_heads}, bf16_opts);
 
         tiny_infer::kernels::gdn_helpers_impl::fused_gdn_gating_kernel_launch<__nv_bfloat16, float>(
             reinterpret_cast<__nv_bfloat16*>(A_log.data_ptr<at::BFloat16>()),
@@ -450,7 +686,6 @@ int main(int argc, char** argv) {
 
     int passed = 0, failed = 0;
 
-    // Cumsum tests
     auto run = [&](bool result, const char* name) {
         if (result) {
             std::cout << "\033[0;32m[PASSED] " << name << "\033[0m\n";
@@ -461,10 +696,15 @@ int main(int argc, char** argv) {
         }
     };
 
-    std::cout << "\n=== chunk_local_cumsum Tests ===\n";
-    run(test_cumsum_fixed_length(config), "cumsum fixed length");
-    run(test_cumsum_varlen(config), "cumsum varlen");
-    run(test_cumsum_partial_chunks(config), "cumsum partial chunks (varlen)");
+    std::cout << "\n=== chunk_local_cumsum Tests (headfirst) ===\n";
+    run(test_cumsum_headfirst_fixed_length(config), "cumsum headfirst fixed length");
+    run(test_cumsum_headfirst_varlen(config), "cumsum headfirst varlen");
+    run(test_cumsum_headfirst_partial_chunks(config), "cumsum headfirst partial chunks (varlen)");
+
+    std::cout << "\n=== chunk_local_cumsum Tests (seqfirst) ===\n";
+    run(test_cumsum_seqfirst_fixed_length(config), "cumsum seqfirst fixed length");
+    run(test_cumsum_seqfirst_varlen(config), "cumsum seqfirst varlen");
+    run(test_cumsum_seqfirst_partial_chunks(config), "cumsum seqfirst partial chunks (varlen)");
 
     std::cout << "\n=== gdn_gating_kernel Tests ===\n";
     run(test_gdn_gating(config), "gdn gating kernel");

@@ -461,6 +461,7 @@ inline GDNConfig get_compute_O_config(
     const uint32_t& batch_size,
     const uint32_t& seq_len,          // Total seq_len for padded mode
     const uint32_t& num_chunks,       // Total chunks for varlen mode (across all sequences)
+    const uint32_t& use_gate,
     const uint32_t& chunk_size = 64,
     const uint32_t& num_sms = SM90Arch::kMaxSMs
 ) {
@@ -505,6 +506,8 @@ inline GDNConfig get_compute_O_config(
     // Q: chunk_size * BLOCK_K (full chunk loaded each k1 iteration)
     const uint32_t smem_q_per_stage = ti_align(bf16_size * chunk_size * block_k, 1024);
 
+    const uint32_t smem_gate_size = use_gate ? sizeof(float) * chunk_size : 0;
+
     const uint32_t smem_per_stage = smem_state_per_stage + smem_k_per_stage +
                                     smem_u_per_stage + smem_q_per_stage;
 
@@ -533,7 +536,7 @@ inline GDNConfig get_compute_O_config(
     const uint32_t ideal_stages = std::min((uint32_t)8, num_k1_blocks * num_k2_blocks);
 
     for (uint32_t num_stages = ideal_stages; num_stages >= 1; num_stages--) {
-        uint32_t total_smem = smem_per_stage * num_stages + smem_o_size +
+        uint32_t total_smem = smem_per_stage * num_stages + smem_o_size + smem_gate_size +
                               smem_barrier_per_stage * num_stages;
         if (total_smem <= static_cast<uint32_t>(smem_capacity)) {
             best_num_stages = num_stages;

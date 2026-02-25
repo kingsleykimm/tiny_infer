@@ -6,7 +6,7 @@
 #include <tiny_infer/utils/error.hpp>
 #include <tiny_infer/utils/utils.h>
 #include <tiny_infer/jit/utils/files.hpp>
-#include <tiny_infer/kernels/common/sm90_utils.cuh>
+
 #include <tiny_infer/kernels/common/common.hpp>
 
 
@@ -395,6 +395,7 @@ inline std::vector<int> prepare_chunk_indices(
     }
     return chunk_indices;
 }
+
 
 inline std::vector<int> prepare_cu_chunks(
   const std::vector<int>& cu_seqlens,

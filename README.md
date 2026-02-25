@@ -1,15 +1,13 @@
-# qwen2.c
-CUDA/c++ implementation of Qwen2
-
-## Motivation
-
-I started this project after learning how to write CUDA kernels - I wanted to get more familiarity with completing a C++/CUDA project end to end, and what better than to try to implement an open-sourced LLM? I decided to initially begin with an inference only setting and using ggml settings. Training would require implementing backward kernels + using a lot more VRAM than I had available.
+# Tiny Infer
+small inference library for CC 9.0 NVGPUs, with a focus on minimal dependencies besides CuTe/CuTLASS on the kernel side
 
 Today's Agenda:
-- [ ] Testing topk and bf16 gemm
-- [ ] write improved fp8 cast kernel with vectorized loads and coordination within warps
-- [ ] test cast kernel
+- [ ] test all2all kernels
 - [ ] start writing l2norm kernel, (dim = -1)
+- [ ] finish testing gdn seq state passing with varlen gating option
+   - [ ] need to clarify where the gating operations go, it looks like the U is stored pregating
+   - [ ] once this is done, finish up both sections of the blog post
+- [ ] begin testing compute O
 ---
 
 ## 📝 Roadmap
@@ -29,29 +27,15 @@ Today's Agenda:
         - [ ] Current step: Getting the MoE weights set up for the Grouped GEMM, we need to transpose scales to MN major, TMA-aligned
         - [ ] finish a2a kenrel set up, integrate into api
         - [ ] testing for moe:
-            - [ ] test fp8 gemms
-                - [ ] test fp8 quantization methods, could fuse activation quant into different kernels
-                - [ ] test sf_transpose layout
-                - [ ] test more obscure, ragged shapes
-                - [ ] test more random groupings for both contiguous and masked
-            - [ ] write flash infer inspired sampling kernels
-                - [ ] for now, write topk (unnorm) -> renorm softmax prob, output weights / indices (this should be a specialized kernel)
-                - [ ] now test
             - [ ] link topk with a2a dispatch and test
             - [ ] test full moe kernels
                 - [ ] first part is just fp8 kernel on FC1, with concat
                 - [ ] we then need to write a silu + mul + quant kernel (look at flashinfer's contiguous to fuse it in)
                 - [ ] fp8 inputs go again into the down_proj, we get bf16 activations, so test this full loop
-            - [ ] write dg inspired bf16 kernel for expert gate
-                - [ ] remember to make batched version as well, since we will be using this for most bf16 matmuls!
+            - [ ] Note - -when using manual virtual memory management from CUDA, Hazy research recommends allocating all device memory that will be used in peer ALL2ALL before the model forward pass, and share it across all devices, since the host side memory share takes a lot of cycles per layer
         - [ ] attention kernels (with optional gating):
             - [ ] rework fmha attention - current kernel can be used for prefill
             - [ ] write flash decode kernel
-
-
-    - [ ] Write the top-k softmax routing -> MLP.forward()
-    - [ ] Include shared-expert formulation
-    - [ ] Make it parallel across ep_size
 - [ ] Gated Attention
     - [ ] All that is different from normal attention looks like an output gate that can be fused into the existing kernel.
 - [ ] Multi-Token Prediction

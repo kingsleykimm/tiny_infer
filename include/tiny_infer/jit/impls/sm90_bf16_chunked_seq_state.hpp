@@ -237,12 +237,12 @@ inline void sm90_bf16_chunked_seq_state_update(
         uint32_t tma_s_block_n = gdn_config.swizzle_state_mode / sizeof(__nv_bfloat16);
         CUtensorMap state_tensor_map = make_tma_4d_desc(state, k_head_dim, v_head_dim, num_v_heads, 
             num_chunks * batch_size, 
-            state.stride(3), state.stride(2), state.stride(1),
+            state.stride(-2), state.stride(-3), state.stride(-4),
             tma_s_block_n, gdn_config.block_v, 1, 1,  // smem_dim_3 = 1 since we load one (batch, chunk) at a time
             gdn_config.swizzle_state_mode, ti_align(tma_s_block_n * 2, 64));
 
         CUtensorMap final_state_tensor_map = make_tma_4d_desc(final_state, k_head_dim, v_head_dim, 
-        num_v_heads, batch_size, final_state.stride(2), final_state.stride(1), final_state.stride(0), 
+        num_v_heads, batch_size, final_state.stride(-2), final_state.stride(-3), final_state.stride(-4), 
         tma_s_block_n, gdn_config.block_v, 1, 1, gdn_config.swizzle_state_mode, ti_align(tma_s_block_n * 2, 64));
 
         // Set up launch configuration - persistent scheduler uses num_sms as grid size

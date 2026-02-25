@@ -104,11 +104,12 @@ inline void bf16_gdn_compute_u_w(
     std::optional<custom::Tensor> & gate,
     const std::string& compiled_dims, 
     cudaStream_t& stream,
-    std::optional<custom::Tensor>& cu_seqlens) {
+    std::optional<custom::Tensor>& cu_seqlens,
+    std::optional<custom::Tensor>& chunk_indices) {
 
         int major = device_prop->get_major_minor().first;
         if (major == 9) {
-            sm90_bf16_compute_u_w(k, v, u, w, beta, gate,compiled_dims, stream, cu_seqlens);
+            sm90_bf16_compute_u_w(k, v, u, w, beta, gate,compiled_dims, stream, cu_seqlens, chunk_indices);
         }
     }
 
@@ -177,14 +178,17 @@ inline void bf16_gdn_chunked_compute_O(
     custom::Tensor& k,
     custom::Tensor& u,
     custom::Tensor& o,
+    std::optional<custom::Tensor>& gate,
     const std::string& compiled_dims,
     cudaStream_t stream,
     std::optional<custom::Tensor>& cu_seqlens,
+    std::optional<custom::Tensor>& chunk_indices,
+    std::optional<custom::Tensor>& cu_chunks,
     const uint32_t chunk_size = 64
 ) {
     int major = device_prop->get_major_minor().first;
     if (major == 9) {
-        sm90_bf16_gdn_chunked_compute_O(q, state, k, u, o, compiled_dims, stream, cu_seqlens, chunk_size);
+        sm90_bf16_gdn_chunked_compute_O(q, state, k, u, o, gate, compiled_dims, stream, cu_seqlens, chunk_indices, cu_chunks, chunk_size);
     }
 }
 

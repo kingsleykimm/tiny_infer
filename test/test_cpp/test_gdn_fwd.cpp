@@ -36,6 +36,8 @@
 #include <torch/torch.h>
 
 #include "test_utils.h"
+#include "tiny_infer/jit/utils/common.hpp"
+#include "tiny_infer/kernels_api.h"
 
 #include <tiny_infer/jit/compiler.hpp>
 #include <tiny_infer/utils/dtype.h>
@@ -88,6 +90,7 @@ struct TestConfig {
     bool test_varlen = true;
     bool test_padded = true;
     bool verbose = false;
+    bool test_initial_state = false;
     float atol = 0.01f;
     float rtol = 0.01f;
 };
@@ -97,6 +100,10 @@ static const std::vector<GdnFwdTestShape> padded_shapes = {
      "Padded: B=2, T=128, KH=4, VH=8, K=128, V=128, C=64"},
     {1, 256, 4, 16, 128, 128, 64,
      "Padded: B=1, T=256, KH=4, VH=16, K=128, V=128, C=64"},
+    {32, 256, 4, 16, 128, 128, 64,
+     "Padded: B=32, T=256, KH=4, VH=16, K=128, V=128, C=64"},
+    {32, 3000, 8, 16, 128, 128, 64,
+     "Padded: B=32, T=3000, KH=8, VH=16, K=128, V=128, C=64"},
 };
 
 static const std::vector<GdnFwdVarlenShape> varlen_shapes = {
@@ -104,6 +111,8 @@ static const std::vector<GdnFwdVarlenShape> varlen_shapes = {
      "Varlen: B=8, chunks [1,4], KH=4, VH=8, K=128, V=128, C=64"},
     {8, 2, 5, 8, 16, 128, 128, 64,
      "Varlen: B=8, chunks [2,5], KH=8, VH=16, K=128, V=128, C=64"},
+    {32, 10, 15, 8, 16, 128, 128, 64,
+     "Varlen: B=32, chunks [10,15], KH=8, VH=16, K=128, V=128, C=64"}, 
 };
 
 // ----------------------------------------------------------------------------- 
@@ -149,7 +158,10 @@ bool parse_args(int argc, char** argv, TestConfig& config) {
             config.atol = std::stof(argv[++i]);
         } else if (arg == "--rtol" && i + 1 < argc) {
             config.rtol = std::stof(argv[++i]);
-        } else {
+        } else if (arg == "--initial-state") {
+            config.test_initial_state = true;
+        }
+        else {
             std::cerr << "Error: Unknown argument '" << arg << "'\n";
             print_usage(argv[0]);
             return false;
@@ -215,37 +227,18 @@ torch::Tensor chunk_local_cumsum_reference(
     return output.to(g.device());
 }
 
-// ----------------------------------------------------------------------------- 
-// compute_u_w_reference (copied from test_gdn_compute_u_w.cpp)
-// -----------------------------------------------------------------------------
-
-// Forward substitution helper (not used in the current formula, kept for parity).
-torch::Tensor forward_substitution_reference(const torch::Tensor& A, const torch::Tensor& beta) {
-    int64_t chunk_size = A.size(0);
-    auto options = A.options();
-
-    torch::Tensor T = torch::eye(chunk_size, options);
-
-    for (int64_t i = 1; i < chunk_size; ++i) {
-        float beta_i = beta[i].item<float>();
-        for (int64_t j = 0; j < i; ++j) {
-            float A_ij = A[i][j].item<float>();
-            T[i] = T[i] + beta_i * A_ij * T[j];
-        }
-    }
-
-    return T;
-}
 
 // Reference implementation of compute_u_w for a single chunk
 // K: (chunk_size, shape_k)
 // V: (chunk_size, shape_v)
 // beta: (chunk_size,)
+// gate: optional (chunk_size,) - applies exp(gate[i]-gate[j]) decay to A and exp(gate) to W
 // Returns: (U, W, T) where U is (chunk_size, shape_v), W is (chunk_size, shape_k)
 std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> compute_u_w_chunk_reference(
     const torch::Tensor& K,
     const torch::Tensor& V,
-    const torch::Tensor& beta
+    const torch::Tensor& beta,
+    const std::optional<torch::Tensor>& gate = std::nullopt
 ) {
     auto options = K.options().dtype(torch::kFloat32);
     int64_t chunk_size = K.size(0);
@@ -257,20 +250,25 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> compute_u_w_chunk_refere
     auto KKT = torch::mm(K_f, K_f.t());  // (chunk_size, chunk_size)
     auto A = torch::tril(KKT, -1);
 
-    for (int64_t i = 0; i < chunk_size; ++i) {
-        A[i] = A[i] * beta_f[i];
+    if (gate.has_value()) {
+        auto gate_f = gate->to(torch::kFloat32);
+        A = A * torch::exp(gate_f.unsqueeze(1) - gate_f.unsqueeze(0));
     }
+
+    A = A * beta_f.unsqueeze(1);
 
     auto T = torch::inverse(A + torch::eye(chunk_size, options));
     HOST_ASSERT(!torch::isnan(T).any().item<bool>(), "inverse matrix T is nan");
-    for (int64_t i = 0; i < chunk_size; ++i) {
-        for (int64_t j = 0; j < chunk_size; ++j) {
-            T[i][j] *= beta_f[j];
-        }
-    }
+
+    T = T * beta_f.unsqueeze(0);
 
     auto U = torch::mm(T, V_f);
     auto W = torch::mm(T, K_f);
+
+    if (gate.has_value()) {
+        auto gate_f = gate->to(torch::kFloat32);
+        W = W * torch::exp(gate_f).unsqueeze(1);
+    }
 
     return std::make_tuple(U.to(K.dtype()), W.to(K.dtype()), T.to(K.dtype()));
 }
@@ -281,7 +279,8 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
     const torch::Tensor& V,
     const torch::Tensor& beta,
     int64_t chunk_size,
-    const std::vector<int>& cu_seqlens = {}
+    const std::vector<int>& cu_seqlens = {},
+    const std::optional<torch::Tensor>& gate = std::nullopt
 ) {
     bool is_varlen = !cu_seqlens.empty();
 
@@ -315,9 +314,12 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
                     auto K_chunk = K.slice(0, chunk_start, chunk_end).select(1, k_head);
                     auto V_chunk = V.slice(0, chunk_start, chunk_end).select(1, h);
                     auto beta_chunk = beta.slice(0, chunk_start, chunk_end).select(1, h);
+                    std::optional<torch::Tensor> gate_chunk = gate.has_value()
+                        ? std::optional<torch::Tensor>(gate->slice(0, chunk_start, chunk_end).select(1, h).to(torch::kFloat32))
+                        : std::nullopt;
 
                     auto [U_chunk, W_chunk, _] =
-                        compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk);
+                        compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk, gate_chunk);
 
                     U.slice(0, chunk_start, chunk_end).select(1, h).copy_(U_chunk);
                     W.slice(0, chunk_start, chunk_end).select(1, h).copy_(W_chunk);
@@ -329,9 +331,12 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
                     auto K_chunk = K.slice(0, last_chunk_start, seq_len).select(1, k_head);
                     auto V_chunk = V.slice(0, last_chunk_start, seq_len).select(1, h);
                     auto beta_chunk = beta.slice(0, last_chunk_start, seq_len).select(1, h);
+                    std::optional<torch::Tensor> gate_chunk = gate.has_value()
+                        ? std::optional<torch::Tensor>(gate->slice(0, last_chunk_start, seq_len).select(1, h).to(torch::kFloat32))
+                        : std::nullopt;
 
                     auto [U_chunk, W_chunk, _] =
-                        compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk);
+                        compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk, gate_chunk);
 
                     U.slice(0, last_chunk_start, seq_len).select(1, h).copy_(U_chunk);
                     W.slice(0, last_chunk_start, seq_len).select(1, h).copy_(W_chunk);
@@ -357,9 +362,12 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
                     auto V_chunk = V[b].slice(0, chunk_start, chunk_end).select(1, h);
                     auto beta_chunk =
                         beta[b].slice(0, chunk_start, chunk_end).select(1, h);
+                    std::optional<torch::Tensor> gate_chunk = gate.has_value()
+                        ? std::optional<torch::Tensor>((*gate)[b].slice(0, chunk_start, chunk_end).select(1, h).to(torch::kFloat32))
+                        : std::nullopt;
 
                     auto [U_chunk, W_chunk, _] =
-                        compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk);
+                        compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk, gate_chunk);
 
                     U[b].slice(0, chunk_start, chunk_end).select(1, h).copy_(U_chunk);
                     W[b].slice(0, chunk_start, chunk_end).select(1, h).copy_(W_chunk);
@@ -372,9 +380,12 @@ std::tuple<torch::Tensor, torch::Tensor> compute_u_w_reference(
                     auto V_chunk = V[b].slice(0, last_chunk_start, seq_len).select(1, h);
                     auto beta_chunk =
                         beta[b].slice(0, last_chunk_start, seq_len).select(1, h);
+                    std::optional<torch::Tensor> gate_chunk = gate.has_value()
+                        ? std::optional<torch::Tensor>((*gate)[b].slice(0, last_chunk_start, seq_len).select(1, h).to(torch::kFloat32))
+                        : std::nullopt;
 
                     auto [U_chunk, W_chunk, _] =
-                        compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk);
+                        compute_u_w_chunk_reference(K_chunk, V_chunk, beta_chunk, gate_chunk);
 
                     U[b].slice(0, last_chunk_start, seq_len).select(1, h).copy_(U_chunk);
                     W[b].slice(0, last_chunk_start, seq_len).select(1, h).copy_(W_chunk);
@@ -578,18 +589,25 @@ std::tuple<torch::Tensor, torch::Tensor> compute_O_chunk_reference(
     const torch::Tensor& S,
     const torch::Tensor& K,
     const torch::Tensor& U,
-    float scale_factor
+    float scale_factor,
+    const std::optional<torch::Tensor>& gate_chunk = std::nullopt
 ) {
     int64_t chunk_size = Q.size(0);
     (void)chunk_size;
 
-    auto QS = torch::mm(Q, S.t());
-    auto QKT = torch::mm(Q, K.t());
+    auto QS = torch::mm(Q.to(torch::kFloat32), S.to(torch::kFloat32).t());
+    auto QKT = torch::mm(Q.to(torch::kFloat32), K.to(torch::kFloat32).t());
 
-    auto mask = torch::tril(torch::ones({QKT.size(0), QKT.size(1)}, Q.options()));
+    auto mask = torch::tril(torch::ones({QKT.size(0), QKT.size(1)}, QKT.options()));
     auto P = QKT * scale_factor * mask;
 
-    auto PU = torch::mm(P, U);
+    if (gate_chunk.has_value()) {
+        auto g = gate_chunk->to(torch::kFloat32);
+        auto gate_diff = g.unsqueeze(1) - g.unsqueeze(0);
+        P = P * torch::exp(gate_diff);
+    }
+
+    auto PU = torch::mm(P, U.to(torch::kFloat32));
 
     return std::make_tuple(QS, PU);
 }
@@ -599,7 +617,8 @@ torch::Tensor compute_O_reference_padded(
     const torch::Tensor& S,
     const torch::Tensor& K,
     const torch::Tensor& U,
-    int64_t chunk_size
+    int64_t chunk_size,
+    const std::optional<torch::Tensor>& gate = std::nullopt
 ) {
     int64_t batch_size = Q.size(0);
     int64_t seq_len = Q.size(1);
@@ -631,9 +650,19 @@ torch::Tensor compute_O_reference_padded(
                     U[b].slice(0, chunk_start, chunk_end).select(1, h);
                 auto S_chunk = S[b][c][h];
 
+                std::optional<torch::Tensor> gate_chunk_opt = std::nullopt;
+                if (gate.has_value()) {
+                    gate_chunk_opt = gate.value()[b].slice(0, chunk_start, chunk_end).select(1, h).to(torch::kFloat32);
+                }
                 auto [QS_chunk, PU_chunk] = compute_O_chunk_reference(
-                    Q_chunk, S_chunk, K_chunk, U_chunk, scale_factor);
-                auto O_chunk = QS_chunk * scale_factor + PU_chunk;
+                    Q_chunk, S_chunk, K_chunk, U_chunk, scale_factor, gate_chunk_opt);
+                torch::Tensor O_chunk;
+                if (gate.has_value()) {
+                    auto g = gate_chunk_opt->to(torch::kFloat32);
+                    O_chunk = QS_chunk * scale_factor * torch::exp(g.unsqueeze(-1)) + PU_chunk;
+                } else {
+                    O_chunk = QS_chunk * scale_factor + PU_chunk;
+                }
                 O[b]
                     .slice(0, chunk_start, chunk_end)
                     .select(1, h)
@@ -651,7 +680,8 @@ torch::Tensor compute_O_reference_varlen(
     const torch::Tensor& K,
     const torch::Tensor& U,
     int64_t chunk_size,
-    const std::vector<int>& cu_seqlens
+    const std::vector<int>& cu_seqlens,
+    const std::optional<torch::Tensor>& gate = std::nullopt
 ) {
     int64_t total_tokens = Q.size(0);
     int64_t num_k_heads = Q.size(1);
@@ -689,9 +719,19 @@ torch::Tensor compute_O_reference_varlen(
                     U.slice(0, chunk_start, chunk_end).select(1, h);
                 auto S_chunk = S[chunk_offset + c][h];
 
+                std::optional<torch::Tensor> gate_chunk_opt = std::nullopt;
+                if (gate.has_value()) {
+                    gate_chunk_opt = gate.value().slice(0, chunk_start, chunk_end).select(1, h).to(torch::kFloat32);
+                }
                 auto [QS_chunk, PU_chunk] = compute_O_chunk_reference(
-                    Q_chunk, S_chunk, K_chunk, U_chunk, scale_factor);
-                auto O_chunk = QS_chunk * scale_factor + PU_chunk;
+                    Q_chunk, S_chunk, K_chunk, U_chunk, scale_factor, gate_chunk_opt);
+                torch::Tensor O_chunk;
+                if (gate.has_value()) {
+                    auto g = gate_chunk_opt->to(torch::kFloat32);
+                    O_chunk = QS_chunk * scale_factor * torch::exp(g.unsqueeze(-1)) + PU_chunk;
+                } else {
+                    O_chunk = QS_chunk * scale_factor + PU_chunk;
+                }
 
                 O.slice(0, chunk_start, chunk_end)
                     .select(1, h)
@@ -777,8 +817,9 @@ bool test_padded_mode(const GdnFwdTestShape& shape, const TestConfig& config) {
             {B, T, num_v_heads},
             std::nullopt, bf16_opts);
 
+        beta = torch::sigmoid(beta);
         torch::Tensor gate_raw = torch::normal(
-            0, 0.3f,
+            0, 0.1f,
             {B * T, num_v_heads},
             std::nullopt, bf16_opts);
 
@@ -794,56 +835,75 @@ bool test_padded_mode(const GdnFwdTestShape& shape, const TestConfig& config) {
 
         torch::Tensor gate_cumsum =
             chunk_local_cumsum_reference(gate_raw, chunk_size);
-
+        auto gate_cumsum_reshaped = gate_cumsum.view({B, T, num_v_heads});
         auto [U_ref, W_ref] =
-            compute_u_w_reference(K, V, beta, chunk_size);
+            compute_u_w_reference(K, V, beta, chunk_size, {}, gate_cumsum_reshaped);
 
         int64_t num_chunks = ceil_div_int64(T, chunk_size);
         float state_scale = scale_k * scale_v;
-        torch::Tensor state_init = torch::normal(
-            0, state_scale,
-            {B, num_chunks, num_v_heads, shape_v, shape_k},
-            std::nullopt, bf16_opts);
+        torch::Tensor state_init;
+        if (config.test_initial_state) {
+            state_init = torch::normal(
+                0, state_scale,
+                {B, num_chunks, num_v_heads, shape_v, shape_k},
+                std::nullopt, bf16_opts);
+        }
+        else {
+            state_init = torch::zeros(
+                {B, num_chunks, num_v_heads, shape_v, shape_k},
+                bf16_opts);
+        }
         torch::Tensor final_state_ref = torch::zeros(
             {B, num_v_heads, shape_v, shape_k}, bf16_opts);
 
         torch::Tensor U_state_ref = U_ref.clone();
         (void)U_state_ref;
 
-        torch::Tensor gate_cumsum_reshaped =
-            gate_cumsum.view({B * T, num_v_heads});
+        
 
         torch::Tensor state_per_chunk_ref =
             state_passing_reference_padded(
                 K, U_ref, W_ref, state_init, final_state_ref,
                 /*output_final_state=*/true,
                 chunk_size,
-                &gate_cumsum_reshaped);
+                &gate_cumsum);
+        
 
         torch::Tensor O_ref =
             compute_O_reference_padded(Q, state_per_chunk_ref, K, U_ref,
-                                       chunk_size);
+                                       chunk_size, gate_cumsum_reshaped);
 
         custom::Tensor q_custom = from_torch_tensor(Q);
         custom::Tensor k_custom = from_torch_tensor(K);
         custom::Tensor v_custom = from_torch_tensor(V);
         custom::Tensor beta_custom = from_torch_tensor(beta);
 
-        torch::Tensor gate_raw_f32 = gate_raw.to(torch::kFloat32);
+        torch::Tensor gate_raw_f32 = gate_raw.to(torch::kFloat32).reshape({B, T, num_v_heads});
         custom::Tensor gate_custom = from_torch_tensor(gate_raw_f32);
+
+        cudaStream_t stream;
+        CUDA_CHECK(cudaStreamCreate(&stream));
+        
 
         std::optional<custom::Tensor> cu_seqlens_opt = std::nullopt;
         std::vector<int> chunk_indices;
 
-        cudaStream_t stream;
-        CUDA_CHECK(cudaStreamCreate(&stream));
+
 
         auto start = std::chrono::high_resolution_clock::now();
 
+        
+        std::optional<custom::Tensor> initial_state_opt;
+        if (config.test_initial_state) {
+            initial_state_opt.emplace(std::move(from_torch_tensor(state_init)));
+        } else {
+            initial_state_opt = std::nullopt;
+        }
         auto result = GatedDeltaNet::chunked_forward(
             q_custom, k_custom, v_custom,
             beta_custom, gate_custom,
-            cu_seqlens_opt, chunk_indices,
+            initial_state_opt,
+            cu_seqlens_opt, cu_seqlens_opt, cu_seqlens_opt,
             stream);
 
         CUDA_CHECK(cudaStreamSynchronize(stream));
@@ -863,7 +923,15 @@ bool test_padded_mode(const GdnFwdTestShape& shape, const TestConfig& config) {
             check_tensor_close<__nv_bfloat16>(final_state_ref,
                                               final_state_custom,
                                               config.atol, config.rtol);
-
+        bool state_per_chunk_passed = check_tensor_close<__nv_bfloat16>(state_per_chunk_ref, initial_state_opt.value(), config.atol, config.rtol);
+                                        if (config.verbose) {
+                                            test_utils::inspect_tensor(O_ref, 10);
+                                            test_utils::inspect_tensor(O_custom, 10);
+                                            test_utils::inspect_tensor(final_state_ref, 10);
+                                            test_utils::inspect_tensor(final_state_custom, 10);
+                                            test_utils::inspect_tensor(state_per_chunk_ref, 10);
+                                            test_utils::inspect_tensor(initial_state_opt.value(), 10);
+                                        }
         CUDA_CHECK(cudaStreamDestroy(stream));
 
         return o_passed && state_passed;
@@ -923,9 +991,12 @@ bool test_varlen_mode(const GdnFwdVarlenShape& shape, const TestConfig& config) 
             0, 0.3f,
             {total_tokens, shape.num_v_heads},
             std::nullopt, bf16_opts);
+        
+        beta = torch::sigmoid(beta);
+
 
         torch::Tensor gate_raw = torch::normal(
-            0, 0.3f,
+            0, 0.1f,
             {total_tokens, shape.num_v_heads},
             std::nullopt, bf16_opts);
 
@@ -943,13 +1014,21 @@ bool test_varlen_mode(const GdnFwdVarlenShape& shape, const TestConfig& config) 
             chunk_local_cumsum_reference(gate_raw, shape.chunk_size, &cu_seqlens);
 
         auto [U_ref, W_ref] =
-            compute_u_w_reference(K, V, beta, shape.chunk_size, cu_seqlens);
+            compute_u_w_reference(K, V, beta, shape.chunk_size, cu_seqlens, gate_cumsum);
 
         float state_scale = scale_k * scale_v;
-        torch::Tensor S_init = torch::normal(
-            0, state_scale,
-            {total_chunks, shape.num_v_heads, shape.shape_v, shape.shape_k},
-            std::nullopt, bf16_opts);
+        torch::Tensor state_init;
+        if (config.test_initial_state) {
+            state_init = torch::normal(
+                0, state_scale,
+                {total_chunks, shape.num_v_heads, shape.shape_v, shape.shape_k},
+                std::nullopt, bf16_opts);
+        }
+        else {
+            state_init = torch::zeros(
+                {total_chunks, shape.num_v_heads, shape.shape_v, shape.shape_k},
+                bf16_opts);
+        }
         torch::Tensor final_state_ref = torch::zeros(
             {shape.batch_size, shape.num_v_heads, shape.shape_v, shape.shape_k},
             bf16_opts);
@@ -959,7 +1038,7 @@ bool test_varlen_mode(const GdnFwdVarlenShape& shape, const TestConfig& config) 
 
         torch::Tensor state_per_chunk_ref =
             state_passing_reference_varlen(
-                K, U_ref, W_ref, S_init, final_state_ref,
+                K, U_ref, W_ref, state_init, final_state_ref,
                 /*output_final_state=*/true,
                 shape.chunk_size,
                 cu_seqlens,
@@ -967,7 +1046,7 @@ bool test_varlen_mode(const GdnFwdVarlenShape& shape, const TestConfig& config) 
 
         torch::Tensor O_ref =
             compute_O_reference_varlen(Q, state_per_chunk_ref, K, U_ref,
-                                       shape.chunk_size, cu_seqlens);
+                                       shape.chunk_size, cu_seqlens, gate_cumsum);
 
         custom::Tensor q_custom = from_torch_tensor(Q);
         custom::Tensor k_custom = from_torch_tensor(K);
@@ -986,19 +1065,38 @@ bool test_varlen_mode(const GdnFwdVarlenShape& shape, const TestConfig& config) 
 
         std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens,
                                                                shape.chunk_size);
+        std::vector<int> cu_chunks = prepare_cu_chunks(cu_seqlens, shape.chunk_size);
+
+        custom::Tensor d_chunk_indices = custom::Tensor({chunk_indices.size()}, chunk_indices.data(), true, 0,  TensorDType::INT32, Major::K);
+        custom::Tensor d_cu_chunks = custom::Tensor({cu_chunks.size()}, cu_chunks.data(), true, 0, TensorDType::INT32, Major::K);
+
+        printf("d_chunk_indices.size(): %zu\n", d_chunk_indices.size(0));
+        printf("d_cu_chunks.size(): %zu\n", d_cu_chunks.size(0));
+
+        std::optional<custom::Tensor> chunk_indices_opt;
+        chunk_indices_opt.emplace(std::move(d_chunk_indices));
+        std::optional<custom::Tensor> cu_chunks_opt;
+        cu_chunks_opt.emplace(std::move(d_cu_chunks));
         if (config.verbose) {
             std::cout << "chunk_indices.size(): " << chunk_indices.size() << "\n";
         }
 
+        
         cudaStream_t stream;
         CUDA_CHECK(cudaStreamCreate(&stream));
-
         auto start = std::chrono::high_resolution_clock::now();
 
+        std::optional<custom::Tensor> initial_state_opt;
+        if (config.test_initial_state) {
+            initial_state_opt.emplace(std::move(from_torch_tensor(state_init)));
+        } else {
+            initial_state_opt = std::nullopt;
+        }
         auto result = GatedDeltaNet::chunked_forward(
             q_custom, k_custom, v_custom,
             beta_custom, gate_custom,
-            cu_seqlens_opt, chunk_indices,
+            initial_state_opt,
+            cu_seqlens_opt, chunk_indices_opt, cu_chunks_opt,
             stream);
 
         CUDA_CHECK(cudaStreamSynchronize(stream));
@@ -1018,6 +1116,7 @@ bool test_varlen_mode(const GdnFwdVarlenShape& shape, const TestConfig& config) 
             check_tensor_close<__nv_bfloat16>(final_state_ref,
                                               final_state_custom,
                                               config.atol, config.rtol);
+
 
         CUDA_CHECK(cudaStreamDestroy(stream));
 

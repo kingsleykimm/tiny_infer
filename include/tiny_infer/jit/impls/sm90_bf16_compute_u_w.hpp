@@ -105,6 +105,7 @@ inline void sm90_bf16_compute_u_w(
     const std::string& compiled_dims,   
     cudaStream_t stream,
     std::optional<custom::Tensor>& cu_seqlens,
+    std::optional<custom::Tensor>& chunk_indices,
     const uint32_t chunk_size = 64
 ) {
     bool is_var_len = cu_seqlens.has_value();
@@ -129,20 +130,13 @@ inline void sm90_bf16_compute_u_w(
         const uint32_t num_v_heads = static_cast<uint32_t>(v.size(1));
         const uint32_t k_head_dim = static_cast<uint32_t>(k.size(2));
         const uint32_t v_head_dim = static_cast<uint32_t>(v.size(2));
-
-        // Convert cu_seqlens tensor to std::vector for prepare_chunk_indices
-        std::vector<int> cu_seqlens_vec(batch_size + 1);
-        CUDA_CHECK(cudaMemcpy(cu_seqlens_vec.data(), cu_seqlens_tensor.get_data<int>(), 
-                             (batch_size + 1) * sizeof(int), cudaMemcpyDeviceToHost));
-        
         // Prepare chunk indices for varlen scheduling
-        std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens_vec, chunk_size);
-        HOST_ASSERT(chunk_indices.size() > 0, "chunk_indices is empty - no valid chunks to process");
-        HOST_ASSERT(chunk_indices.size() % 2 == 0, "chunk_indices must contain pairs of (batch_idx, chunk_idx)");
+        HOST_ASSERT(chunk_indices->size(0), "chunk_indices is empty - no valid chunks to process");
+        HOST_ASSERT(chunk_indices->size(0) % 2 == 0, "chunk_indices must contain pairs of (batch_idx, chunk_idx)");
 
         // Get kernel configuration from heuristics
         // chunk_indices stores pairs (batch_idx, chunk_idx), so actual num_chunks = size / 2
-        const uint32_t num_chunks = static_cast<uint32_t>(chunk_indices.size() / 2);
+        const uint32_t num_chunks = static_cast<uint32_t>(chunk_indices->size(0) / 2);
         GDNConfig gdn_config = get_uw_config<true>(k_head_dim, v_head_dim, 1, 0, num_chunks, num_v_heads, gate.has_value(), chunk_size);
 
         // Create TMA descriptors for all tensors
@@ -169,15 +163,9 @@ inline void sm90_bf16_compute_u_w(
             static_cast<int>(gdn_config.smem_size),
             1  // num_multicast
         };
-
-        // Copy chunk indices to device
-        int* d_chunk_indices = nullptr;
-        CUDA_CHECK(cudaMallocAsync(&d_chunk_indices, chunk_indices.size() * sizeof(int), stream));
-        CUDA_CHECK(cudaMemcpyAsync(d_chunk_indices, chunk_indices.data(),
-            chunk_indices.size() * sizeof(int), cudaMemcpyHostToDevice, stream));
-        
         // cu_seqlens is already on device as a tensor
         int* d_cu_seqlens = cu_seqlens_tensor.get_data<int>();
+        int * d_chunk_indices = chunk_indices->get_data<int>();
 
         // Build Args struct
         SM90_BF16_GDN_Compute_U_W_Runtime::Args args;
@@ -201,7 +189,7 @@ inline void sm90_bf16_compute_u_w(
         args.u_tensor_map = u_tensor_map;
         args.w_tensor_map = w_tensor_map;
         args.shape_T = total_seq_len;
-        args.chunk_indices_length = static_cast<int>(chunk_indices.size() / 2);  // chunk_indices stores pairs (batch_idx, chunk_idx)
+        args.chunk_indices_length = static_cast<int>(chunk_indices->size(0) / 2);  // chunk_indices stores pairs (batch_idx, chunk_idx)
         args.chunk_indices = d_chunk_indices;
         args.cu_seqlens = d_cu_seqlens;
         args.compiled_dims = compiled_dims;
@@ -218,9 +206,6 @@ inline void sm90_bf16_compute_u_w(
         const std::string code = LaunchRuntime<SM90_BF16_GDN_Compute_U_W_Runtime>::generate(args);
         std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_bf16_compute_u_w_varlen", code);
         LaunchRuntime<SM90_BF16_GDN_Compute_U_W_Runtime>::launch(runtime, args);
-
-        // Free device memory after kernel completes
-        CUDA_CHECK(cudaFreeAsync(d_chunk_indices, stream));
     }
     else {
         // Fixed length sequences: tensors are (batch_size, seq_len, num_heads, head_dim)

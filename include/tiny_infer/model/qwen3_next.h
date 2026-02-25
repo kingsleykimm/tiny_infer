@@ -184,8 +184,9 @@ struct Qwen3NextGatedDeltaNet : Block {
         custom::Tensor& input,
         const Qwen3NextDynamicCache& dynamic_cache,
         std::optional<custom::Tensor> & cu_seqlens, // has to be a device pointer
+        std::optional<custom::Tensor> & chunk_indices,
+        std::optional<custom::Tensor> & cu_chunks,
         std::optional<custom::Tensor> & num_accepted_tokens,
-        std::vector<int> &chunk_indices,
         StreamPool& streams);
 };
 

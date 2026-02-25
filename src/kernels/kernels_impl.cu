@@ -169,20 +169,31 @@ template void gdn_gating<float, float>(custom::Tensor &A_log, custom::Tensor &dt
 
 template <typename input_t>
 void chunk_local_cumsum(custom::Tensor &input, custom::Tensor &output, int batch_size, int seq_len, int num_heads,
-                        std::optional<custom::Tensor> &cu_seqlens, std::vector<int> &chunk_indices,
-                        cudaStream_t stream) {
+                        bool head_first, std::optional<custom::Tensor> &cu_seqlens,
+                        std::optional<custom::Tensor> &chunk_indices, cudaStream_t stream) {
 
-  tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch<input_t>(
-      input.get_data<input_t>(), output.get_data<float>(), batch_size, seq_len, num_heads, cu_seqlens->get_data<int>(),
-      chunk_indices.data(), chunk_indices.size() / 2, stream);
+  if (head_first) {
+    tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch_headfirst<input_t>(
+        input.get_data<input_t>(), output.get_data<float>(), batch_size, seq_len, num_heads,
+        cu_seqlens.has_value() ? cu_seqlens.value().get_data<int>() : nullptr,
+        chunk_indices.has_value() ? chunk_indices.value().get_data<int>() : nullptr,
+        chunk_indices.has_value() ? chunk_indices->size(0) / 2 : 0, stream);
+  } else {
+    tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch_seqfirst<input_t>(
+        input.get_data<input_t>(), output.get_data<float>(), batch_size, seq_len, num_heads,
+        cu_seqlens.has_value() ? cu_seqlens.value().get_data<int>() : nullptr,
+        chunk_indices.has_value() ? chunk_indices.value().get_data<int>() : nullptr,
+        chunk_indices.has_value() ? chunk_indices->size(0) / 2 : 0, stream);
+  }
 }
 
 template void chunk_local_cumsum<__nv_bfloat16>(custom::Tensor &input, custom::Tensor &output, int batch_size,
-                                                int seq_len, int num_heads, std::optional<custom::Tensor> &cu_seqlens,
-                                                std::vector<int> &chunk_indices, cudaStream_t stream);
+                                                int seq_len, int num_heads, bool head_first,
+                                                std::optional<custom::Tensor> &cu_seqlens,
+                                                std::optional<custom::Tensor> &chunk_indices, cudaStream_t stream);
 template void chunk_local_cumsum<float>(custom::Tensor &input, custom::Tensor &output, int batch_size, int seq_len,
-                                        int num_heads, std::optional<custom::Tensor> &cu_seqlens,
-                                        std::vector<int> &chunk_indices, cudaStream_t stream);
+                                        int num_heads, bool head_first, std::optional<custom::Tensor> &cu_seqlens,
+                                        std::optional<custom::Tensor> &chunk_indices, cudaStream_t stream);
 
 // ============================================================================
 // JIT-compiled operations
@@ -198,8 +209,9 @@ void fp8_gemm(std::pair<custom::Tensor &, custom::Tensor &> act, std::pair<custo
 // GDN compute U and W
 void bf16_gdn_compute_u_w(custom::Tensor &k, custom::Tensor &v, custom::Tensor &u, custom::Tensor &w,
                           custom::Tensor &beta, std::optional<custom::Tensor> &gate, const std::string &compiled_dims,
-                          cudaStream_t &stream, std::optional<custom::Tensor> &cu_seqlens) {
-  tiny_infer::jit::bf16_gdn_compute_u_w(k, v, u, w, beta, gate, compiled_dims, stream, cu_seqlens);
+                          cudaStream_t &stream, std::optional<custom::Tensor> &cu_seqlens,
+                          std::optional<custom::Tensor> &chunk_indices) {
+  tiny_infer::jit::bf16_gdn_compute_u_w(k, v, u, w, beta, gate, compiled_dims, stream, cu_seqlens, chunk_indices);
 }
 
 // GDN recurrent forward
@@ -224,9 +236,12 @@ void bf16_chunked_seq_state_update(custom::Tensor &k, custom::Tensor &u, custom:
 
 // GDN chunked compute O
 void bf16_gdn_chunked_compute_O(custom::Tensor &q, custom::Tensor &state, custom::Tensor &k, custom::Tensor &u,
-                                custom::Tensor &o, const std::string &compiled_dims, cudaStream_t stream,
-                                std::optional<custom::Tensor> &cu_seqlens, const uint32_t chunk_size) {
-  tiny_infer::jit::bf16_gdn_chunked_compute_O(q, state, k, u, o, compiled_dims, stream, cu_seqlens, chunk_size);
+                                custom::Tensor &o, std::optional<custom::Tensor> &gate,
+                                const std::string &compiled_dims, cudaStream_t stream,
+                                std::optional<custom::Tensor> &cu_seqlens, std::optional<custom::Tensor> &chunk_indices,
+                                std::optional<custom::Tensor> &cu_chunks, const uint32_t chunk_size) {
+  tiny_infer::jit::bf16_gdn_chunked_compute_O(q, state, k, u, o, gate, compiled_dims, stream, cu_seqlens, chunk_indices,
+                                              cu_chunks, chunk_size);
 }
 
 // Conv1d operations

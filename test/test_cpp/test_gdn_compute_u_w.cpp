@@ -421,11 +421,13 @@ bool test_padded_mode(const ChunkedTestShape& shape, const TestConfig& config) {
 
         // beta is (batch_size, num_v_heads, seq_len)
         std::optional<custom::Tensor> cu_seqlens_opt = std::nullopt;
+        std::optional<custom::Tensor> chunk_indices_opt = std::nullopt;
         sm90_bf16_compute_u_w(
             k_custom, v_custom, u_custom, w_custom, beta_custom_mn, gate_opt,
             "kvt",  // compiled_dims
             stream,
             cu_seqlens_opt,  // cu_seqlens empty for padded
+            chunk_indices_opt,
             static_cast<uint32_t>(shape.chunk_size)
         );
 
@@ -533,7 +535,7 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
             cu_seqlens[b + 1] = static_cast<int>(total_tokens);
         }
 
-        auto cu_seqlens_tensor = custom::Tensor({cu_seqlens.size()}, cu_seqlens.data(), true, TensorDType::INT32);
+        auto cu_seqlens_tensor = custom::Tensor({cu_seqlens.size()}, cu_seqlens.data(), true, 0, TensorDType::INT32);
         cu_seqlens_tensor.device = -1;
         cu_seqlens_tensor = cu_seqlens_tensor.to(0);
         std::optional<custom::Tensor> cu_seqlens_opt;
@@ -596,11 +598,17 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         // Run kernel
         auto start = std::chrono::high_resolution_clock::now();
 
+        std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens, static_cast<int>(shape.chunk_size));
+        custom::Tensor d_chunk_indices = custom::Tensor({chunk_indices.size()}, chunk_indices.data(), true, 0, TensorDType::INT32, Major::K);
+        std::optional<custom::Tensor> chunk_indices_opt;
+        chunk_indices_opt.emplace(std::move(d_chunk_indices));
+
         sm90_bf16_compute_u_w(
             k_custom, v_custom, u_custom, w_custom, beta_custom_mn, gate_opt,
             "kv",  // compiled_dims
             stream,
             cu_seqlens_opt,
+            chunk_indices_opt,
             static_cast<uint32_t>(shape.chunk_size)
         );
 
@@ -651,7 +659,7 @@ bool test_varlen_partial_function(const VarlenPartialTestShape& shape, const Tes
             cu_seqlens[b + 1] = static_cast<int>(total_tokens);
         }
 
-        auto cu_seqlens_tensor = custom::Tensor({cu_seqlens.size()}, cu_seqlens.data(), true, TensorDType::INT32);
+        auto cu_seqlens_tensor = custom::Tensor({cu_seqlens.size()}, cu_seqlens.data(), true, 0, TensorDType::INT32);
         cu_seqlens_tensor.device = -1;
         cu_seqlens_tensor = cu_seqlens_tensor.to(0);
         std::optional<custom::Tensor> cu_seqlens_opt;
@@ -705,11 +713,16 @@ bool test_varlen_partial_function(const VarlenPartialTestShape& shape, const Tes
             }
         }
         auto start = std::chrono::high_resolution_clock::now();
+        std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens, static_cast<int>(shape.chunk_size));
+        custom::Tensor d_chunk_indices = custom::Tensor({chunk_indices.size()}, chunk_indices.data(), true, 0, TensorDType::INT32, Major::K);
+        std::optional<custom::Tensor> chunk_indices_opt;
+        chunk_indices_opt.emplace(std::move(d_chunk_indices));
         sm90_bf16_compute_u_w(
             k_custom, v_custom, u_custom, w_custom, beta_custom_mn, gate_opt,
             "kv",
             stream,
             cu_seqlens_opt,
+            chunk_indices_opt,
             static_cast<uint32_t>(shape.chunk_size)
         );
         CUDA_CHECK(cudaStreamSynchronize(stream));

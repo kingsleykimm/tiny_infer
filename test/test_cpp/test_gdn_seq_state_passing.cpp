@@ -87,7 +87,7 @@ static const std::vector<StatePassingTestShape> test_shapes = {
 struct TestConfig {
     bool test_varlen = true;
     bool test_padded = true;
-    bool test_initial_state = true;
+    bool test_initial_state = false;
     bool output_final_state = true;  // Test final state output
     bool use_gate = false;           // Test gating functionality
     bool verbose = false;
@@ -104,6 +104,7 @@ void print_usage(const char* program_name) {
     std::cout << "  --verbose                    Print detailed output\n";
     std::cout << "  --atol <tol>                Absolute tolerance (default: 1.0)\n";
     std::cout << "  --rtol <tol>                Relative tolerance (default: 0.02)\n";
+    std::cout << "  --initial-state              Test initial state\n";
     std::cout << "  --help                      Show this help message\n";
 }
 
@@ -133,6 +134,8 @@ bool parse_args(int argc, char** argv, TestConfig& config) {
             config.use_gate = true;
         } else if (arg == "--verbose") {
             config.verbose = true;
+        } else if (arg == "--initial-state") {
+            config.test_initial_state = true;
         } else if (arg == "--atol" && i + 1 < argc) {
             config.atol = std::stof(argv[++i]);
         } else if (arg == "--rtol" && i + 1 < argc) {
@@ -378,7 +381,8 @@ bool test_padded_mode(const StatePassingTestShape& shape, const TestConfig& conf
         else {
             ref_state = torch::zeros({shape.batch_size, ti_ceil_div(shape.seq_len, shape.chunk_size), shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
         }
-        state_custom = custom::from_torch_tensor(ref_state);
+        auto ref_state_copy = ref_state.clone();
+        state_custom = custom::from_torch_tensor(ref_state_copy);
 
         // Create final_state tensors for both reference and kernel
         // Shape: (batch_size, num_v_heads, shape_v, shape_k)
@@ -435,7 +439,6 @@ bool test_padded_mode(const StatePassingTestShape& shape, const TestConfig& conf
         // Run kernel
         printf("Beginning kernel launch : from test file \n");
         auto start = std::chrono::high_resolution_clock::now();
-
         std::optional<custom::Tensor> cu_seqlens_opt = std::nullopt;  // empty for padded
         sm90_bf16_chunked_seq_state_update(
             k_custom, u_custom, w_custom, state_custom, final_state_custom,
@@ -610,17 +613,19 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         torch::Tensor K = torch::normal(0, scale_k, {total_tokens, shape.num_k_heads, shape.shape_k}, std::nullopt, bf16_opts);
         torch::Tensor U = torch::normal(0, scale_v, {total_tokens, shape.num_v_heads, shape.shape_v}, std::nullopt, bf16_opts);
         torch::Tensor W = torch::normal(0, scale_k, {total_tokens, shape.num_v_heads, shape.shape_k}, std::nullopt, bf16_opts);
-        torch::Tensor ref_state;
+        torch::Tensor ref_state, ref_state_copy;
         custom::Tensor state_custom; 
 
         if (config.test_initial_state){
             float state_scale = scale_k * scale_v;
             ref_state = torch::normal(0, state_scale, {total_chunks, shape.num_v_heads, shape.shape_v, shape.shape_k}, std::nullopt, bf16_opts);
-            state_custom = custom::from_torch_tensor(ref_state);
+            ref_state_copy = ref_state.clone();
+            state_custom = custom::from_torch_tensor(ref_state_copy);
         }
         else {
             ref_state = torch::zeros({total_chunks, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
-            state_custom = custom::from_torch_tensor(ref_state);
+            ref_state_copy = ref_state.clone();
+            state_custom = custom::from_torch_tensor(ref_state_copy);
         }
 
         // Create final_state tensors for both reference and kernel
@@ -681,6 +686,8 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
         std::optional<custom::Tensor> cu_seqlens_opt;
         cu_seqlens_opt.emplace(std::move(cu_seqlens_custom));
+
+        std::optional<custom::Tensor> state_opt;
 
         sm90_bf16_chunked_seq_state_update(
             k_custom, u_custom, w_custom, state_custom, final_state_custom,
@@ -792,16 +799,18 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
         torch::Tensor K = torch::normal(0, scale_k, {total_tokens, shape.num_k_heads, shape.shape_k}, std::nullopt, bf16_opts);
         torch::Tensor U = torch::normal(0, scale_v, {total_tokens, shape.num_v_heads, shape.shape_v}, std::nullopt, bf16_opts);
         torch::Tensor W = torch::normal(0, scale_k, {total_tokens, shape.num_v_heads, shape.shape_k}, std::nullopt, bf16_opts);
-        torch::Tensor ref_state;
+        torch::Tensor ref_state, ref_state_copy;
         custom::Tensor state_custom;
         if (config.test_initial_state){
             float state_scale = scale_k * scale_v;
             ref_state = torch::normal(0, state_scale, {total_chunks, shape.num_v_heads, shape.shape_v, shape.shape_k}, std::nullopt, bf16_opts);
-            state_custom = custom::from_torch_tensor(ref_state);
+            ref_state_copy = ref_state.clone();
+            state_custom = custom::from_torch_tensor(ref_state_copy);
         }
         else {
             ref_state = torch::zeros({total_chunks, shape.num_v_heads, shape.shape_v, shape.shape_k}, bf16_opts);
-            state_custom = custom::from_torch_tensor(ref_state);
+            ref_state_copy = ref_state.clone();
+            state_custom = custom::from_torch_tensor(ref_state_copy);
         }
 
         // Create final_state tensors for both reference and kernel

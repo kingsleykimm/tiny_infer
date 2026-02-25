@@ -1,5 +1,6 @@
 #pragma once
 #include "tiny_infer/jit/utils/sm90_arch.hpp"
+#include <driver_types.h>
 #include <tiny_infer/jit/compiler.hpp>
 #include <tiny_infer/jit/runtime.hpp>
 #include <tiny_infer/jit/utils/common.hpp>
@@ -33,7 +34,9 @@ public:
     int chunk_indices_length;
     float scale_factor;
     __nv_bfloat16 *O_ptr;
-
+    float *gate_ptr;
+    bool use_gating;
+    uint32_t gate_stride;
     std::string compiled_dims;
     LaunchConfig launch_config;
   };
@@ -57,7 +60,7 @@ static void __instantiate_kernel() {{
         {}, {}, {}, {},
         {}, {}, {}, {},
         {}, {}, {}, {}, {},
-        {}, {}
+        {}, {}, {}
     >);
 }}
             )",
@@ -80,7 +83,8 @@ static void __instantiate_kernel() {{
         args.num_stages,                                              // kNumStages
         args.num_tma_multicast,                                       // kNumTMAMulticast
         args.is_var_len,                                              // kIsVarLen
-        get_compiled_dim(args.compiled_dims, 't', args.seq_len));     // kSeqLen
+        get_compiled_dim(args.compiled_dims, 't', args.seq_len),      // kSeqLen
+        args.use_gating);                                             // kUseGating
     return code;
   }
 
@@ -95,6 +99,8 @@ static void __instantiate_kernel() {{
                              args.u_tensor_map,
                              args.o_tensor_map,
                              args.O_ptr,
+                             args.gate_ptr,
+                             args.gate_stride,
                              static_cast<int>(args.batch_size),
                              args.shape_T,
                              args.cu_seqlens,
@@ -106,8 +112,10 @@ static void __instantiate_kernel() {{
 };
 
 inline void sm90_bf16_gdn_chunked_compute_O(custom::Tensor &q, custom::Tensor &state, custom::Tensor &k,
-                                            custom::Tensor &u, custom::Tensor &o, const std::string &compiled_dims,
+                                            custom::Tensor &u, custom::Tensor &o, std::optional<custom::Tensor>& gate, const std::string &compiled_dims,
                                             cudaStream_t stream, std::optional<custom::Tensor>& cu_seqlens,
+                                            std::optional<custom::Tensor>& chunk_indices, 
+                                            std::optional<custom::Tensor>& cu_chunks,
                                             const uint32_t chunk_size = 64) {
   bool is_var_len = cu_seqlens.has_value();
 
@@ -122,6 +130,7 @@ inline void sm90_bf16_gdn_chunked_compute_O(custom::Tensor &q, custom::Tensor &s
     custom::Tensor& cu_seqlens_tensor = cu_seqlens.value();
     HOST_ASSERT(cu_seqlens_tensor.ndim == 1, "cu_seqlens must be a 1D tensor");
     
+    printf("cu_seqlens_tensor.size(0): %zu\n", cu_seqlens_tensor.size(0));
     const uint32_t batch_size = static_cast<uint32_t>(cu_seqlens_tensor.size(0) - 1);
     const uint32_t total_seq_len = static_cast<uint32_t>(k.size(0));
     const uint32_t num_k_heads = static_cast<uint32_t>(k.size(1));
@@ -129,20 +138,17 @@ inline void sm90_bf16_gdn_chunked_compute_O(custom::Tensor &q, custom::Tensor &s
     const uint32_t shape_k = static_cast<uint32_t>(k.size(2));
     const uint32_t shape_v = static_cast<uint32_t>(u.size(2));
 
-    // Convert cu_seqlens tensor to std::vector for prepare functions
-    std::vector<int> cu_seqlens_vec(batch_size + 1);
-    CUDA_CHECK(cudaMemcpy(cu_seqlens_vec.data(), cu_seqlens_tensor.get_data<int>(), 
-                         (batch_size + 1) * sizeof(int), cudaMemcpyDeviceToHost));
 
     // Prepare chunk indices for varlen scheduling
-    std::vector<int> cu_chunks = prepare_cu_chunks(cu_seqlens_vec, chunk_size);
-    std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens_vec, chunk_size);
-    const uint32_t total_chunks = cu_chunks.back();
+
+    int total_chunks;
+    CUDA_CHECK(cudaMemcpy(&total_chunks, cu_chunks->get_data<int>() + cu_chunks->size(0) - 1, sizeof(int), cudaMemcpyDeviceToHost));
+    
 
     // Get kernel configuration from heuristics
     GDNConfig config = get_compute_O_config<true>(
         shape_k, shape_v, num_v_heads, num_k_heads,
-        batch_size, 0, total_chunks, chunk_size);
+        batch_size, 0, total_chunks, gate.has_value(),chunk_size);
 
     const float scale_factor = 1.0f / std::sqrt(static_cast<float>(shape_k));
 
@@ -193,19 +199,6 @@ inline void sm90_bf16_gdn_chunked_compute_O(custom::Tensor &q, custom::Tensor &s
         config.num_tma_multicast
     };
 
-    // Copy chunk data to device
-    int *d_cu_chunks = nullptr;
-    int *d_chunk_indices = nullptr;
-    CUDA_CHECK(cudaMallocAsync(&d_cu_chunks, cu_chunks.size() * sizeof(int), stream));
-    CUDA_CHECK(cudaMallocAsync(&d_chunk_indices, chunk_indices.size() * sizeof(int), stream));
-    CUDA_CHECK(cudaMemcpyAsync(d_cu_chunks, cu_chunks.data(), cu_chunks.size() * sizeof(int),
-                               cudaMemcpyHostToDevice, stream));
-    CUDA_CHECK(cudaMemcpyAsync(d_chunk_indices, chunk_indices.data(), chunk_indices.size() * sizeof(int),
-                               cudaMemcpyHostToDevice, stream));
-    
-    // cu_seqlens is already on device as a tensor
-    int *d_cu_seqlens = cu_seqlens_tensor.get_data<int>();
-
     // Build Args struct
     SM90_BF16_GDN_Chunked_Compute_O_Runtime::Args args;
     args.batch_size = batch_size;
@@ -234,12 +227,15 @@ inline void sm90_bf16_gdn_chunked_compute_O(custom::Tensor &q, custom::Tensor &s
     args.state_tensor_map = state_tensor_map;
     args.o_tensor_map = o_tensor_map;
     args.shape_T = static_cast<int>(total_seq_len);
-    args.cu_seqlens = d_cu_seqlens;
-    args.cu_chunks = d_cu_chunks;
-    args.chunk_indices = d_chunk_indices;  // Not used in current scheduler
-    args.chunk_indices_length = chunk_indices.size() / 2;
+    args.cu_seqlens = cu_seqlens->get_data<int>();
+    args.cu_chunks = cu_chunks->get_data<int>();
+    args.chunk_indices = chunk_indices->get_data<int>();  // Not used in current scheduler
+    args.chunk_indices_length = chunk_indices->size(0) / 2;
     args.scale_factor = scale_factor;
     args.O_ptr = o.get_data<__nv_bfloat16>();
+    args.gate_ptr = gate.has_value() ? gate.value().get_data<float>() : nullptr;
+    args.gate_stride = gate.has_value() ? gate.value().size(0) : 0;
+    args.use_gating = gate.has_value();
     args.compiled_dims = compiled_dims;
     args.launch_config = launch_config;
 
@@ -247,10 +243,6 @@ inline void sm90_bf16_gdn_chunked_compute_O(custom::Tensor &q, custom::Tensor &s
     const std::string code = LaunchRuntime<SM90_BF16_GDN_Chunked_Compute_O_Runtime>::generate(args);
     std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_bf16_gdn_chunked_compute_O_varlen", code);
     LaunchRuntime<SM90_BF16_GDN_Chunked_Compute_O_Runtime>::launch(runtime, args);
-
-    // Free device memory after kernel completes
-    CUDA_CHECK(cudaFreeAsync(d_cu_chunks, stream));
-    CUDA_CHECK(cudaFreeAsync(d_chunk_indices, stream));
   } else {
     // Fixed length (padded) sequences: tensors are (batch_size, seq_len, num_heads, head_dim)
     HOST_ASSERT(k.ndim == 4, "Fixed length expects 4D tensors (batch, seq, heads, dim)");
@@ -270,7 +262,7 @@ inline void sm90_bf16_gdn_chunked_compute_O(custom::Tensor &q, custom::Tensor &s
     // Get kernel configuration from heuristics
     GDNConfig config = get_compute_O_config<false>(
         shape_k, shape_v, num_v_heads, num_k_heads,
-        batch_size, seq_len, num_chunks, chunk_size);
+        batch_size, seq_len, num_chunks, gate.has_value(), chunk_size);
 
     const float scale_factor = 1.0f / std::sqrt(static_cast<float>(shape_k));
 
@@ -354,6 +346,9 @@ inline void sm90_bf16_gdn_chunked_compute_O(custom::Tensor &q, custom::Tensor &s
     args.chunk_indices_length = 0;
     args.scale_factor = scale_factor;
     args.O_ptr = o.get_data<__nv_bfloat16>();
+    args.gate_ptr = gate.has_value() ? gate.value().get_data<float>() : nullptr;
+    args.gate_stride = gate.has_value() ? gate.value().size(1) : 0;
+    args.use_gating = gate.has_value();
     args.compiled_dims = compiled_dims;
     args.launch_config = launch_config;
 

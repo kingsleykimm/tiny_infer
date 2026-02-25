@@ -22,15 +22,15 @@ template <uint32_t kBatchSize, uint32_t kChunkShape, uint32_t kChunkBlock, uint3
           uint32_t SHAPE_K, uint32_t BLOCK_K, uint32_t SHAPE_V, uint32_t BLOCK_V, uint32_t kSwizzleKMode,
           uint32_t kSwizzleUMode, uint32_t kSwizzleQMode, uint32_t kSwizzleSMode, uint32_t kNumMathThreads,
           uint32_t kNumTMAThreads, uint32_t kNumBlocks, uint32_t kNumStages, uint32_t kNumTMAMulticast, bool kIsVarLen,
-          uint32_t kSeqLen>
+          uint32_t kSeqLen, bool kUseGating>
 __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
     sm90_bf16_gdn_chunked_compute_O(CUTE_GRID_CONSTANT const cute::TmaDescriptor state_tensor_map,
                                     CUTE_GRID_CONSTANT const cute::TmaDescriptor k_tensor_map,
                                     CUTE_GRID_CONSTANT const cute::TmaDescriptor q_tensor_map,
                                     CUTE_GRID_CONSTANT const cute::TmaDescriptor u_tensor_map,
                                     CUTE_GRID_CONSTANT const cute::TmaDescriptor o_tensor_map, __nv_bfloat16 *O_ptr,
-                                    int batch_size, int shape_T, int *cu_seqlens, int chunk_indices_length,
-                                    int *chunk_indices, int *cu_chunks, float scale_factor) {
+                                    float *gate_ptr, uint32_t gate_stride, int batch_size, int shape_T, int *cu_seqlens,
+                                    int chunk_indices_length, int *chunk_indices, int *cu_chunks, float scale_factor) {
   CUTE_STATIC_ASSERT(SHAPE_V <= 256 && SHAPE_K <= 256, "Head dim too large");
   CUTE_STATIC_ASSERT(SHAPE_K == SHAPE_V, "Different K dim and V dim not supported yet");
   CUTE_STATIC_ASSERT(BLOCK_K % 16 == 0, "Needs to be divisible by WGMMA::K atom size");
@@ -77,9 +77,10 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
   constexpr uint32_t SMEM_Q_SIZE_PER_STAGE = constexpr_ti_align(sizeof(__nv_bfloat16) * kChunkShape * BLOCK_K,
                                                                 1024); // W output buffer
   constexpr uint32_t SMEM_O_SIZE = constexpr_ti_align(sizeof(__nv_bfloat16) * BLOCK_V * kChunkShape, 1024);
+  constexpr uint32_t SMEM_GATE_SIZE = kUseGating ? kChunkShape * sizeof(float) : 0;
   constexpr uint32_t SMEM_BARRIER_OFFSET =
       (SMEM_STATE_SIZE_PER_STAGE + SMEM_U_SIZE_PER_STAGE + SMEM_Q_SIZE_PER_STAGE + SMEM_K_SIZE_PER_STAGE) * kNumStages +
-      SMEM_O_SIZE;
+      SMEM_O_SIZE + SMEM_GATE_SIZE;
 
   auto sState = PatternVisitor([&](const uint32_t &stage_idx) {
     return reinterpret_cast<__nv_bfloat16 *>(shared + stage_idx * SMEM_STATE_SIZE_PER_STAGE);
@@ -105,6 +106,14 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
       shared +
       (SMEM_STATE_SIZE_PER_STAGE + SMEM_K_SIZE_PER_STAGE + SMEM_U_SIZE_PER_STAGE + SMEM_Q_SIZE_PER_STAGE) * kNumStages);
 
+  float *s_gate;
+  if constexpr (kUseGating) {
+    s_gate = reinterpret_cast<float *>(shared +
+                                       kNumStages * (SMEM_STATE_SIZE_PER_STAGE + SMEM_K_SIZE_PER_STAGE +
+                                                     SMEM_U_SIZE_PER_STAGE + SMEM_Q_SIZE_PER_STAGE) +
+                                       SMEM_O_SIZE);
+  }
+
   auto tma_barriers = PatternVisitor([&](const uint32_t &stage_idx) {
     return reinterpret_cast<TMABarrier *>(shared + SMEM_BARRIER_OFFSET + stage_idx * sizeof(TMABarrier));
   });
@@ -125,7 +134,6 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
 
       tma_barriers[stage_idx]->init(1);
       math_barriers[stage_idx]->init(kNumTMAMulticast * kNumMathThreads / 32);
-      // TODO: initialize the barriers
     }
     cutlass::arch::fence_barrier_init();
   }
@@ -174,12 +182,13 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
           for (int k1_block_idx = 0; k1_block_idx < num_k1_blocks; ++k1_block_idx) {
             math_barriers[stage_idx]->wait(phase ^ 1);
             auto barrier = tma_barriers[stage_idx];
-            // if (k2_block_idx == 0) {
-            // on the first new Q_i load, we also load in the new state matrix
-
-            tma_copy<BLOCK_K, BLOCK_V, kSwizzleSMode, __nv_bfloat16, 4>(&state_tensor_map, barrier, sState[stage_idx],
-                                                                        k1_block_idx * BLOCK_K, v_block_idx * BLOCK_V,
-                                                                        1, v_head_idx, global_state_offset);
+            // we group the Q, S matrix loads together since they're only done on the first iteration
+            // however, we need to use a different stage idx for these shared memory loads, to avoid
+            if (k2_block_idx == 0) {
+              tma_copy<BLOCK_K, BLOCK_V, kSwizzleSMode, __nv_bfloat16, 4>(&state_tensor_map, barrier, sState[stage_idx],
+                                                                          k1_block_idx * BLOCK_K, v_block_idx * BLOCK_V,
+                                                                          1, v_head_idx, global_state_offset);
+            }
             if constexpr (kIsVarLen) {
               tma_copy<BLOCK_K, kChunkShape, kSwizzleQMode, __nv_bfloat16, 3>(
                   &q_tensor_map, barrier, sQ[stage_idx], k1_block_idx * BLOCK_K, k_head_idx, 1, global_row_offset);
@@ -188,16 +197,11 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
                                                                               k1_block_idx * BLOCK_K, k_head_idx, 1,
                                                                               chunk_idx * kChunkShape, batch_idx);
             }
-            // }
-
             if constexpr (kIsVarLen) {
               // copy K
               tma_copy<BLOCK_K, kChunkBlock, kSwizzleKMode, __nv_bfloat16, 3>(
                   &k_tensor_map, barrier, sK[stage_idx], k1_block_idx * BLOCK_K, k_head_idx, 1,
                   global_row_offset + k2_block_idx * kChunkBlock);
-              // copy Q
-
-              // copy U
               tma_copy<BLOCK_V, kChunkBlock, kSwizzleUMode, __nv_bfloat16, 3>(
                   &u_tensor_map, barrier, sU[stage_idx], v_block_idx * BLOCK_V, v_head_idx, 1,
                   global_row_offset + k2_block_idx * kChunkBlock);
@@ -209,10 +213,14 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
                   &u_tensor_map, barrier, sU[stage_idx], v_block_idx * BLOCK_V, v_head_idx, 1,
                   chunk_idx * kChunkShape + k2_block_idx * kChunkBlock, batch_idx);
             }
-            // (k2_block_idx == 0)
-            tma_barriers[stage_idx]->arrive_and_expect_tx(SMEM_STATE_SIZE_PER_STAGE + SMEM_K_SIZE_PER_STAGE +
-                                                          SMEM_Q_SIZE_PER_STAGE + SMEM_U_SIZE_PER_STAGE);
-            // : tma_barriers[stage_idx]->arrive_and_expect_tx(SMEM_U_SIZE_PER_STAGE + SMEM_K_SIZE_PER_STAGE);
+            if (k2_block_idx == 0) {
+              tma_barriers[stage_idx]->arrive_and_expect_tx(SMEM_STATE_SIZE_PER_STAGE + SMEM_K_SIZE_PER_STAGE +
+                                                            SMEM_Q_SIZE_PER_STAGE + SMEM_U_SIZE_PER_STAGE);
+            } else {
+              tma_barriers[stage_idx]->arrive_and_expect_tx(SMEM_U_SIZE_PER_STAGE + SMEM_K_SIZE_PER_STAGE +
+                                                            SMEM_Q_SIZE_PER_STAGE);
+            }
+
             advance_pipeline();
           }
         }
@@ -246,6 +254,26 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
       __nv_bfloat16 QKT_accum_bf16[QK_MMA::kNumAccum];
       float PU_accum[PU_MMA::kNumAccum] = {0};
       float QKT_accum[QK_MMA::kNumAccum] = {0};
+      if constexpr (kUseGating) {
+        bool can_load_gate;
+        uint32_t gate_offset;
+        if constexpr (kIsVarLen) {
+          can_load_gate = (seq_end_in_chunk < 0 || threadIdx.x <= seq_end_in_chunk);
+          gate_offset = v_head_idx * gate_stride + global_row_offset;
+        } else {
+          can_load_gate = (chunk_idx * kChunkShape + threadIdx.x) < shape_T;
+          gate_offset = batch_idx * (kNumVHeads * gate_stride) + v_head_idx * gate_stride + chunk_idx * kChunkShape;
+        }
+
+        if (threadIdx.x < kChunkShape) {
+          if (can_load_gate) {
+            s_gate[threadIdx.x] = __ldg(gate_ptr + gate_offset + threadIdx.x);
+          } else {
+            s_gate[threadIdx.x] = 0.0f;
+          }
+        }
+        cutlass::arch::NamedBarrier::sync(kNumMathThreads, 1);
+      }
 
 #pragma unroll 4
       for (int k2_block_idx = 0; k2_block_idx < num_k2_blocks; ++k2_block_idx) {
@@ -296,8 +324,7 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
             cute::warpgroup_fence_operand(QKT_accum[i]);
           }
 
-          if (k2_block_idx == 0) { // qs mma only needs the num_k1_blocks
-                                   // if (k2_block_idx == 1) {
+          if (k2_block_idx == 0) {
 
 #pragma unroll
             for (int i = 0; i < QS_MMA::kNumAccum; i++) {
@@ -334,13 +361,9 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
           // } else {
           //   cute::warpgroup_wait<0>();
           // }
-          cute::warpgroup_wait<0>();
 
+          cute::warpgroup_wait<0>();
           // Fence QS_accum after wait to ensure compiler sees the updated registers
-#pragma unroll
-          for (int i = 0; i < QS_MMA::kNumAccum; i++) {
-            cute::warpgroup_fence_operand(QS_accum[i]);
-          }
 
 // now we know that the QK^T accum is always done, so we perform the diagonal masking here
 // partial tile of shape (kChunkShape, kChunkBlock)
@@ -350,9 +373,14 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
             int global_col = col_idx + k2_block_idx * kChunkBlock;
             bool valid = row_idx >= global_col;
             if (seq_end_in_chunk >= 0) {
-              valid &= (row_idx < seq_end_in_chunk) && (global_col < seq_end_in_chunk);
+              valid &= (row_idx <= seq_end_in_chunk) && (global_col <= seq_end_in_chunk);
             }
-            QKT_accum_bf16[i] = valid ? __float2bfloat16_rn(QKT_accum[i] * scale_factor) : __nv_bfloat16(0.0f);
+            float gate_val = 1.0f;
+            if constexpr (kUseGating) {
+              gate_val = __expf(s_gate[row_idx] - s_gate[global_col]);
+            }
+            QKT_accum_bf16[i] =
+                valid ? __float2bfloat16_rn(QKT_accum[i] * scale_factor * gate_val) : __nv_bfloat16(0.0f);
           }
 
           auto smem_u_desc = create_wgmma_desc<Major::MN, BLOCK_V, kChunkBlock, kSwizzleUMode>(sU[stage_idx]);
@@ -390,9 +418,15 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
       //   printf("PU_accum: %f \n", PU_accum[0]);
       //   printf("PU_accum 1 : %f \n", PU_accum[1]);
       // }
+
+      float gate_val = 1.0f;
 #pragma unroll
       for (int i = 0; i < PU_MMA::kNumAccum; i++) {
-        QS_accum[i] = QS_accum[i] * scale_factor + PU_accum[i];
+        if constexpr (kUseGating) {
+          auto [row, col] = get_accum_row_col(threadIdx.x, i);
+          gate_val = __expf(s_gate[row]);
+        }
+        QS_accum[i] = gate_val * QS_accum[i] * scale_factor + PU_accum[i];
       }
 
       if (seq_end_in_chunk < 0 || !kIsVarLen) { // only for full chunks do we need to do this storing
@@ -411,7 +445,7 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
           for (int val_idx = 0; val_idx < QS_MMA::kNumAccum; val_idx++) {
 
             const auto [row_idx, col_idx] = get_accum_row_col(threadIdx.x, val_idx);
-            bool pred = row_idx < seq_end_in_chunk;
+            bool pred = row_idx <= seq_end_in_chunk;
             __nv_bfloat16 *O_offset = O_ptr + ((global_row_offset + row_idx) * kNumVHeads + v_head_idx) * SHAPE_V +
                                       v_block_idx * BLOCK_V + col_idx;
             cutlass::arch::global_store<__nv_bfloat16, sizeof(__nv_bfloat16)>(__float2bfloat16_rn(QS_accum[val_idx]),
@@ -437,6 +471,6 @@ __global__ void __launch_bounds__(kNumMathThreads + kNumTMAThreads, 1)
   }
 }
 
-}  // namespace sm90_gdn_compute_o_impl
-}  // namespace kernels
-}  // namespace tiny_infer
+} // namespace sm90_gdn_compute_o_impl
+} // namespace kernels
+} // namespace tiny_infer

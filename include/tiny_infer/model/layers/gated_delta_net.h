@@ -85,7 +85,9 @@ struct GatedDeltaNet : Block {
         custom::Tensor& value,
         custom::Tensor &beta,
         custom::Tensor &gate,
+        std::optional<custom::Tensor> & state,
         std::optional<custom::Tensor> & cu_seqlens, // has to be a device pointer
-        std::vector<int> &chunk_indices,
+        std::optional<custom::Tensor> & chunk_indices, // this must be a device pointer
+        std::optional<custom::Tensor> & cu_chunks,
         cudaStream_t stream) ;
 };

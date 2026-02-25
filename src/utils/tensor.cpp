@@ -365,18 +365,17 @@ custom::Tensor empty(const std::vector<size_t> & shape, TensorDType dtype, int d
 custom::Tensor zeros(const std::vector<size_t> & shape, TensorDType dtype, int device, cudaStream_t stream, bool blocking) {
     custom::Tensor zeros(shape, dtype);
     zeros.owns_memory = true;
+    zeros.device = device;
     size_t t_size = get_type_size(dtype);
     if (device < 0) {
         zeros.data = (std::byte *) calloc(zeros.nelem(), t_size);
     }
     else {
         CUDA_CHECK(cudaMallocAsync(&zeros.data, zeros.nbytes(), stream));
-        void * tmp_data = calloc(zeros.nelem(), t_size);
-        CUDA_CHECK(cudaMemcpyAsync(zeros.data, tmp_data, zeros.nelem() * t_size, cudaMemcpyHostToDevice, stream));
+        CUDA_CHECK(cudaMemsetAsync(zeros.data, 0, zeros.nbytes(), stream));
         if (blocking) {
             CUDA_CHECK(cudaStreamSynchronize(stream));
         }
-        free(tmp_data);
     }
     return std::move(zeros);
 }
@@ -835,6 +834,8 @@ custom::Tensor::Tensor(const std::vector<size_t> &shape, TensorDType dtype, int 
         CUDA_CHECK(cudaMallocAsync(&this->data, this->nbytes(), nullptr));
     }
 }
+
+// host side only allocation
 custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory,TensorDType dtype, Major major, ScaleFactor sf_type) {
     size_t ndim = shape.size();
     HOST_ASSERT(ndim <= 5, "tensor.cpp: Tensor supports at most 5 dimensions");
@@ -851,19 +852,10 @@ custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_
     this->owns_memory = owns_memory;
     this->major = major;
     if (owns_memory) {
-        if (device < 0) {
+        if (this->device < 0) {
             this->data = (std::byte *) malloc(this->nbytes());
             if (data != nullptr) {
                 memcpy(this->data, data, this->nbytes());
-            }
-        }
-        else {
-            CUDA_CHECK(cudaMallocAsync(&this->data, this->nbytes(), nullptr));
-            if (data != nullptr) {
-                cudaPointerAttributes attributes;
-                cudaPointerGetAttributes(&attributes, data);
-                HOST_ASSERT(attributes.type == cudaMemoryTypeDevice, "tensor.cpp: Expected device memory for GPU tensor data");
-                CUDA_CHECK(cudaMemcpy(this->data, data, this->nbytes(), cudaMemcpyDeviceToDevice));
             }
         }
     }
@@ -872,6 +864,7 @@ custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_
     }
 }
 
+// device side only allocation
 custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_memory, int device, TensorDType dtype, Major major, ScaleFactor sf_type) {
     size_t ndim = shape.size();
     HOST_ASSERT(ndim <= 5, "tensor.cpp: Tensor supports at most 5 dimensions");
@@ -895,9 +888,23 @@ custom::Tensor::Tensor(const std::vector<size_t> &shape, void * data, bool owns_
             }
         }
         else {
-            CUDA_CHECK(cudaMallocAsync(&this->data, this->nbytes(), nullptr));
+
             if (data != nullptr) {
-                CUDA_CHECK(cudaMemcpy(this->data, data, this->nbytes(), cudaMemcpyDeviceToDevice));
+                cudaPointerAttributes attributes;
+                cudaPointerGetAttributes(&attributes, data);
+                CUDA_CHECK(cudaMallocAsync(&this->data, this->nbytes(), nullptr));
+                if (attributes.type != cudaMemoryTypeDevice) {
+                    CUDA_CHECK(cudaMemcpy(this->data, data, this->nbytes(), cudaMemcpyHostToDevice));
+
+                }
+                else {
+                    if (attributes.device == device) {
+                        CUDA_CHECK(cudaMemcpy(this->data, data, this->nbytes(), cudaMemcpyDeviceToDevice));
+                    }
+                    else {
+                        HOST_ERROR("p2p device is unsupported with cuda runtime api for now");
+                    }
+                }
             }
         }
     }

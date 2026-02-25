@@ -81,6 +81,7 @@ static const std::vector<ComputeOTestShape> test_shapes = {
 struct TestConfig {
     bool test_varlen = true;
     bool test_padded = true;
+    bool use_gate = false;
     bool verbose = false;
     float atol = 0.01f;   // Absolute tolerance - allows for bf16 precision loss
     float rtol = 0.01f;   // 2% relative tolerance
@@ -91,6 +92,7 @@ void print_usage(const char* program_name) {
     std::cout << "Usage: " << program_name << " [options]\n\n";
     std::cout << "Options:\n";
     std::cout << "  --mode <varlen|padded|all>  Test mode (default: all)\n";
+    std::cout << "  --gate                      Enable gating tensor in tests\n";
     std::cout << "  --verbose                    Print detailed output\n";
     std::cout << "  --atol <tol>                Absolute tolerance (default: 0.05)\n";
     std::cout << "  --rtol <tol>                Relative tolerance (default: 0.02)\n";
@@ -121,6 +123,8 @@ bool parse_args(int argc, char** argv, TestConfig& config) {
             }
         } else if (arg == "--verbose") {
             config.verbose = true;
+        } else if (arg == "--gate") {
+            config.use_gate = true;
         } else if (arg == "--atol" && i + 1 < argc) {
             config.atol = std::stof(argv[++i]);
         } else if (arg == "--rtol" && i + 1 < argc) {
@@ -145,24 +149,31 @@ std::tuple<torch::Tensor, torch::Tensor> compute_O_chunk_reference(
     const torch::Tensor& S,
     const torch::Tensor& K,
     const torch::Tensor& U,
-    float scale_factor
+    float scale_factor,
+    const std::optional<torch::Tensor>& gate_chunk = std::nullopt
 ) {
     int64_t chunk_size = Q.size(0);
 
-
     // Step 1: Compute Q @ S^T -> (chunk_size, shape_v)
-    auto QS = torch::mm(Q, S.t());  // (chunk_size, shape_v)
+    auto QS = torch::mm(Q.to(torch::kFloat32), S.to(torch::kFloat32).t());  // (chunk_size, shape_v)
 
     // Step 2: Compute Q @ K^T -> (chunk_size, chunk_size)
-    auto QKT = torch::mm(Q, K.t());  // (chunk_size, chunk_size)
+    auto QKT = torch::mm(Q.to(torch::kFloat32), K.to(torch::kFloat32).t());  // (chunk_size, chunk_size)
 
     // Step 3: Apply lower triangular mask and scale
     // M[i,j] = 1 if i >= j, else 0 (lower triangular including diagonal)
-    auto mask = torch::tril(torch::ones({chunk_size, chunk_size}, Q.options()));
+    auto mask = torch::tril(torch::ones({chunk_size, chunk_size}, QKT.options()));
     auto P = QKT * scale_factor * mask;  // (chunk_size, chunk_size)
 
+    // Apply gating: P[i,j] *= (gate[i] - gate[j])
+    if (gate_chunk.has_value()) {
+        auto g = gate_chunk->to(torch::kFloat32);
+        auto gate_diff = g.unsqueeze(1) - g.unsqueeze(0);  // (chunk_size, chunk_size)
+        P = P * torch::exp(gate_diff);
+    }
+
     // Step 4: Compute P @ U -> (chunk_size, shape_v)
-    auto PU = torch::mm(P, U);  // (chunk_size, shape_v)
+    auto PU = torch::mm(P, U.to(torch::kFloat32));  // (chunk_size, shape_v)
 
     return std::make_tuple(QS, PU);
 }
@@ -178,7 +189,8 @@ torch::Tensor compute_O_reference_padded(
     const torch::Tensor& S,
     const torch::Tensor& K,
     const torch::Tensor& U,
-    int64_t chunk_size
+    int64_t chunk_size,
+    const std::optional<torch::Tensor>& gate = std::nullopt
 ) {
     int64_t batch_size = Q.size(0);
     int64_t seq_len = Q.size(1);
@@ -210,13 +222,22 @@ torch::Tensor compute_O_reference_padded(
                 auto U_chunk = U[b].slice(0, chunk_start, chunk_end).select(1, h);       // (actual_chunk_size, shape_v)
                 auto S_chunk = S[b][c][h];  // (shape_v, shape_k)
 
-                // Compute O for this chunk
-                auto [QS_chunk, PU_chunk] = compute_O_chunk_reference(Q_chunk, S_chunk, K_chunk, U_chunk, scale_factor);
-                if (b == 0 && h == 0 && c == 0) {
-                    test_utils::inspect_tensor(QS_chunk, 10);
-                    test_utils::inspect_tensor(PU_chunk, 10);
+                // Extract gate chunk for this (b, h, c)
+                std::optional<torch::Tensor> gate_chunk_opt = std::nullopt;
+                if (gate.has_value()) {
+                    gate_chunk_opt = gate.value()[b].slice(0, chunk_start, chunk_end).select(1, h).to(torch::kFloat32);
                 }
-                auto O_chunk = QS_chunk * scale_factor + PU_chunk;  // (chunk_size, shape_v)
+
+                // Compute O for this chunk
+                auto [QS_chunk, PU_chunk] = compute_O_chunk_reference(Q_chunk, S_chunk, K_chunk, U_chunk, scale_factor, gate_chunk_opt);
+
+                torch::Tensor O_chunk;
+                if (gate.has_value()) {
+                    auto g = gate_chunk_opt->to(torch::kFloat32);
+                    O_chunk = QS_chunk * scale_factor * torch::exp(g.unsqueeze(-1)) + PU_chunk;
+                } else {
+                    O_chunk = QS_chunk * scale_factor + PU_chunk;
+                }
                 // Store result (convert back to output dtype)
                 O[b].slice(0, chunk_start, chunk_end).select(1, h).copy_(O_chunk.to(options.dtype()));
             }
@@ -248,7 +269,8 @@ torch::Tensor compute_O_reference_varlen(
     const torch::Tensor& K,
     const torch::Tensor& U,
     int64_t chunk_size,
-    const std::vector<int>& cu_seqlens
+    const std::vector<int>& cu_seqlens,
+    const std::optional<torch::Tensor>& gate = std::nullopt
 ) {
     int64_t total_tokens = Q.size(0);
     int64_t num_k_heads = Q.size(1);
@@ -286,9 +308,22 @@ torch::Tensor compute_O_reference_varlen(
                 auto U_chunk = U.slice(0, chunk_start, chunk_end).select(1, h);       // (actual_chunk_size, shape_v)
                 auto S_chunk = S[chunk_offset + c][h];  // (shape_v, shape_k)
 
+                // Extract gate chunk for this (b, h, c)
+                std::optional<torch::Tensor> gate_chunk_opt = std::nullopt;
+                if (gate.has_value()) {
+                    gate_chunk_opt = gate.value().slice(0, chunk_start, chunk_end).select(1, h).to(torch::kFloat32);
+                }
+
                 // Compute O for this chunk
-                auto [QS_chunk, PU_chunk] = compute_O_chunk_reference(Q_chunk, S_chunk, K_chunk, U_chunk, scale_factor);
-                auto O_chunk = QS_chunk * scale_factor + PU_chunk;  // (chunk_size, shape_v)
+                auto [QS_chunk, PU_chunk] = compute_O_chunk_reference(Q_chunk, S_chunk, K_chunk, U_chunk, scale_factor, gate_chunk_opt);
+
+                torch::Tensor O_chunk;
+                if (gate.has_value()) {
+                    auto g = gate_chunk_opt->to(torch::kFloat32);
+                    O_chunk = QS_chunk * scale_factor * torch::exp(g.unsqueeze(-1)) + PU_chunk;
+                } else {
+                    O_chunk = QS_chunk * scale_factor + PU_chunk;
+                }
 
                 // Store result (convert back to output dtype)
                 O.slice(0, chunk_start, chunk_end).select(1, h).copy_(O_chunk.to(options.dtype()));
@@ -336,8 +371,16 @@ bool test_padded_mode(const ComputeOTestShape& shape, const TestConfig& config) 
             std::cout << "S shape: " << shape_to_string(S.sizes().vec()) << "\n";
         }
 
+        // Create gate tensor: (batch, seq_len, num_v_heads), float32
+        torch::Tensor gate_tensor = torch::normal(0, 0.3,
+            {shape.batch_size, shape.seq_len, shape.num_v_heads},
+            std::nullopt, torch::TensorOptions().dtype(torch::kFloat32).device(device));
+
+        std::optional<torch::Tensor> gate_ref_opt = config.use_gate ?
+            std::optional<torch::Tensor>(gate_tensor) : std::nullopt;
+
         // Compute reference
-        torch::Tensor O_ref = compute_O_reference_padded(Q, S, K, U, shape.chunk_size);
+        torch::Tensor O_ref = compute_O_reference_padded(Q, S, K, U, shape.chunk_size, gate_ref_opt);
 
         if (config.verbose) {
             std::cout << "Reference O shape: " << shape_to_string(O_ref.sizes().vec()) << "\n";
@@ -349,6 +392,14 @@ bool test_padded_mode(const ComputeOTestShape& shape, const TestConfig& config) 
         custom::Tensor u_custom = from_torch_tensor(U);
         custom::Tensor s_custom = from_torch_tensor(S);
 
+        // Prepare gate for kernel (transpose to mn-major)
+        custom::Tensor gate_custom = from_torch_tensor(gate_tensor);
+        std::optional<custom::Tensor> gate_kernel_opt = std::nullopt;
+        if (config.use_gate) {
+            custom::Tensor gate_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
+            gate_kernel_opt.emplace(std::move(gate_mn));
+        }
+
         // Allocate output tensor
         torch::Tensor O_kernel = torch::zeros({shape.batch_size, shape.seq_len, shape.num_v_heads, shape.shape_v}, bf16_opts);
         custom::Tensor o_custom = from_torch_tensor(O_kernel);
@@ -358,11 +409,16 @@ bool test_padded_mode(const ComputeOTestShape& shape, const TestConfig& config) 
         auto start = std::chrono::high_resolution_clock::now();
 
         std::optional<custom::Tensor> cu_seqlens_opt = std::nullopt;  // empty for padded
+        std::optional<custom::Tensor> chunk_indices_opt = std::nullopt;
+        std::optional<custom::Tensor> cu_chunks_opt = std::nullopt;
         tiny_infer::jit::bf16_gdn_chunked_compute_O(
             q_custom, s_custom, k_custom, u_custom, o_custom,
+            gate_kernel_opt,
             "t",  // compiled_dims
             stream,
             cu_seqlens_opt,
+            chunk_indices_opt,
+            cu_chunks_opt,
             static_cast<uint32_t>(shape.chunk_size)
         );
 
@@ -509,8 +565,16 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
             std::cout << "S shape: " << shape_to_string(S.sizes().vec()) << "\n";
         }
 
+        // Create gate tensor: (total_tokens, num_v_heads), float32
+        torch::Tensor gate_tensor = torch::normal(0, 0.3,
+            {total_tokens, shape.num_v_heads},
+            std::nullopt, torch::TensorOptions().dtype(torch::kFloat32).device(device));
+
+        std::optional<torch::Tensor> gate_ref_opt = config.use_gate ?
+            std::optional<torch::Tensor>(gate_tensor) : std::nullopt;
+
         // Compute reference
-        torch::Tensor O_ref = compute_O_reference_varlen(Q, S, K, U, shape.chunk_size, cu_seqlens);
+        torch::Tensor O_ref = compute_O_reference_varlen(Q, S, K, U, shape.chunk_size, cu_seqlens, gate_ref_opt);
 
         if (config.verbose) {
             std::cout << "Reference O shape: " << shape_to_string(O_ref.sizes().vec()) << "\n";
@@ -521,6 +585,14 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         custom::Tensor k_custom = from_torch_tensor(K);
         custom::Tensor u_custom = from_torch_tensor(U);
         custom::Tensor s_custom = from_torch_tensor(S);
+
+        // Prepare gate for kernel (transpose to mn-major)
+        custom::Tensor gate_custom = from_torch_tensor(gate_tensor);
+        std::optional<custom::Tensor> gate_kernel_opt = std::nullopt;
+        if (config.use_gate) {
+            custom::Tensor gate_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
+            gate_kernel_opt.emplace(std::move(gate_mn));
+        }
 
         // Allocate output tensor
         torch::Tensor O_kernel = torch::zeros({total_tokens, shape.num_v_heads, shape.shape_v}, bf16_opts);
@@ -535,11 +607,24 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
         std::optional<custom::Tensor> cu_seqlens_opt;
         cu_seqlens_opt.emplace(std::move(cu_seqlens_custom));
+
+        std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens, static_cast<int>(shape.chunk_size));
+        std::vector<int> cu_chunks_vec = prepare_cu_chunks(cu_seqlens, static_cast<int>(shape.chunk_size));
+        custom::Tensor d_chunk_indices = custom::Tensor({chunk_indices.size()}, chunk_indices.data(), true, 0, TensorDType::INT32, Major::K);
+        custom::Tensor d_cu_chunks = custom::Tensor({cu_chunks_vec.size()}, cu_chunks_vec.data(), true, 0, TensorDType::INT32, Major::K);
+        std::optional<custom::Tensor> chunk_indices_opt;
+        chunk_indices_opt.emplace(std::move(d_chunk_indices));
+        std::optional<custom::Tensor> cu_chunks_opt;
+        cu_chunks_opt.emplace(std::move(d_cu_chunks));
+
         tiny_infer::jit::bf16_gdn_chunked_compute_O(
             q_custom, s_custom, k_custom, u_custom, o_custom,
+            gate_kernel_opt,
             "t",  // compiled_dims for varlen
             stream,
             cu_seqlens_opt,
+            chunk_indices_opt,
+            cu_chunks_opt,
             static_cast<uint32_t>(shape.chunk_size)
         );
 
@@ -635,8 +720,16 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
             std::cout << "S shape: " << shape_to_string(S.sizes().vec()) << "\n";
         }
 
+        // Create gate tensor: (total_tokens, num_v_heads), float32
+        torch::Tensor gate_tensor = torch::normal(0, 0.3,
+            {total_tokens, shape.num_v_heads},
+            std::nullopt, torch::TensorOptions().dtype(torch::kFloat32).device(device));
+
+        std::optional<torch::Tensor> gate_ref_opt = config.use_gate ?
+            std::optional<torch::Tensor>(gate_tensor) : std::nullopt;
+
         // Compute reference
-        torch::Tensor O_ref = compute_O_reference_varlen(Q, S, K, U, shape.chunk_size, cu_seqlens);
+        torch::Tensor O_ref = compute_O_reference_varlen(Q, S, K, U, shape.chunk_size, cu_seqlens, gate_ref_opt);
 
         if (config.verbose) {
             std::cout << "Reference O shape: " << shape_to_string(O_ref.sizes().vec()) << "\n";
@@ -647,6 +740,14 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
         custom::Tensor k_custom = from_torch_tensor(K);
         custom::Tensor u_custom = from_torch_tensor(U);
         custom::Tensor s_custom = from_torch_tensor(S);
+
+        // Prepare gate for kernel (transpose to mn-major)
+        custom::Tensor gate_custom = from_torch_tensor(gate_tensor);
+        std::optional<custom::Tensor> gate_kernel_opt = std::nullopt;
+        if (config.use_gate) {
+            custom::Tensor gate_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
+            gate_kernel_opt.emplace(std::move(gate_mn));
+        }
 
         // Allocate output tensor
         torch::Tensor O_kernel = torch::zeros({total_tokens, shape.num_v_heads, shape.shape_v}, bf16_opts);
@@ -661,11 +762,24 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
         custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
         std::optional<custom::Tensor> cu_seqlens_opt;
         cu_seqlens_opt.emplace(std::move(cu_seqlens_custom));
+
+        std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens, static_cast<int>(shape.chunk_size));
+        std::vector<int> cu_chunks_vec = prepare_cu_chunks(cu_seqlens, static_cast<int>(shape.chunk_size));
+        custom::Tensor d_chunk_indices = custom::Tensor({chunk_indices.size()}, chunk_indices.data(), true, 0, TensorDType::INT32, Major::K);
+        custom::Tensor d_cu_chunks = custom::Tensor({cu_chunks_vec.size()}, cu_chunks_vec.data(), true, 0, TensorDType::INT32, Major::K);
+        std::optional<custom::Tensor> chunk_indices_opt;
+        chunk_indices_opt.emplace(std::move(d_chunk_indices));
+        std::optional<custom::Tensor> cu_chunks_opt;
+        cu_chunks_opt.emplace(std::move(d_cu_chunks));
+
         tiny_infer::jit::bf16_gdn_chunked_compute_O(
             q_custom, s_custom, k_custom, u_custom, o_custom,
+            gate_kernel_opt,
             "t",  // compiled_dims for varlen
             stream,
             cu_seqlens_opt,
+            chunk_indices_opt,
+            cu_chunks_opt,
             static_cast<uint32_t>(shape.chunk_size)
         );
 
@@ -730,6 +844,7 @@ int main(int argc, char** argv) {
     std::cout << "============================================\n";
     std::cout << "Test varlen mode: " << (config.test_varlen ? "yes" : "no") << "\n";
     std::cout << "Test padded mode: " << (config.test_padded ? "yes" : "no") << "\n";
+    std::cout << "Use gate tensor: " << (config.use_gate ? "yes" : "no") << "\n";
 
     int passed = 0, failed = 0;
 

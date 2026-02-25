@@ -135,7 +135,7 @@ template <typename input_t_, int kChunkSize_ = 64> struct ChunkLocalCumsumParams
 // grid: (num_chunks, batch_size * num_heads), block: (kChunkSize)
 // gate layout is non-head-first: (total_seq, num_heads) with stride num_heads between timesteps
 template <class kParams>
-__global__ void __launch_bounds__(kParams::kThreads) chunk_local_cumsum_kernel(kParams params) {
+__global__ void __launch_bounds__(kParams::kThreads) chunk_local_cumsum_kernel_headfirst(kParams params) {
 
   using input_t = typename kParams::input_t;
   constexpr int kChunkSize = kParams::kChunkSize;
@@ -183,6 +183,70 @@ __global__ void __launch_bounds__(kParams::kThreads) chunk_local_cumsum_kernel(k
   }
 }
 
+template <class kParams>
+__global__ void __launch_bounds__(kParams::kThreads) chunk_local_cumsum_kernel_seqfirst(kParams params) {
+
+  using input_t = typename kParams::input_t;
+  constexpr int kChunkSize = kParams::kChunkSize;
+
+  int chunk_idx = blockIdx.y;
+  int batch_head_idx = blockIdx.x;
+
+  int head_idx = batch_head_idx % params.num_heads;
+  int batch_idx = batch_head_idx / params.num_heads;
+  bool is_varlen = params.cu_seqlens_ptr != nullptr;
+
+  int bos, eos, local_chunk_idx;
+
+  if (is_varlen) {
+    int batch_index = __ldg(params.chunk_indices_ptr + chunk_idx * 2);
+    local_chunk_idx = __ldg(params.chunk_indices_ptr + chunk_idx * 2 + 1);
+    bos = __ldg(params.cu_seqlens_ptr + batch_index);
+    eos = __ldg(params.cu_seqlens_ptr + batch_index + 1);
+  } else {
+    bos = batch_idx * params.seq_len;
+    eos = bos + params.seq_len;
+    local_chunk_idx = chunk_idx;
+  }
+
+  // chunk_start_global: absolute token position (for bounds checking against eos)
+  // chunk_start_local: offset within this (batch, head) sequence (for seqfirst addressing)
+  int chunk_start_global = bos + local_chunk_idx * kChunkSize;
+  int chunk_start_local = local_chunk_idx * kChunkSize;
+  int tid = threadIdx.x;
+
+  // Load gate value with bounds check, converting to float for precision
+  // seqfirst layout: (batch * num_heads, seq_len) for fixed-length,
+  //                  (num_heads, total_tokens) for varlen
+
+  float val = 0.0f;
+  if (chunk_start_global + tid < eos) {
+    if (is_varlen) {
+      // varlen seqfirst: (num_heads, total_tokens), use global token position
+      val = to_float(__ldg(params.g_ptr + head_idx * params.seq_len + chunk_start_global + tid));
+    } else {
+      // fixed seqfirst: (batch * num_heads, seq_len), use local offset within this batch's sequence
+      val = to_float(__ldg(params.g_ptr + (batch_head_idx)*params.seq_len + chunk_start_local + tid));
+    }
+  }
+
+  // Inclusive prefix sum via CUB BlockScan
+  using BlockScan = cub::BlockScan<float, kChunkSize>;
+  __shared__ typename BlockScan::TempStorage temp_storage;
+
+  float cumsum;
+  BlockScan(temp_storage).InclusiveSum(val, cumsum);
+
+  // Store result as float — the state update kernel consumes gate as float
+  if (chunk_start_global + tid < eos) {
+    if (is_varlen) {
+      params.output_ptr[head_idx * params.seq_len + chunk_start_global + tid] = cumsum;
+    } else {
+      params.output_ptr[(batch_head_idx)*params.seq_len + chunk_start_local + tid] = cumsum;
+    }
+  }
+}
+
 // Host launch wrapper for chunk-local cumsum
 // g:              device pointer to input gate values (input_t, non-head-first layout)
 // output_ptr:     device pointer to output cumsum values (float)
@@ -190,9 +254,10 @@ __global__ void __launch_bounds__(kParams::kThreads) chunk_local_cumsum_kernel(k
 // d_chunk_indices: device pointer to flattened (batch_idx, chunk_idx) pairs (nullptr for fixed length)
 // num_chunks:     total number of chunks across all sequences (only used for varlen)
 template <typename input_t>
-inline void chunk_local_cumsum_kernel_launch(input_t *g, float *output_ptr, int batch_size, int seq_len, int num_heads,
-                                             int *d_cu_seqlens = nullptr, int *d_chunk_indices = nullptr,
-                                             int num_chunks = 0, cudaStream_t stream = nullptr) {
+inline void chunk_local_cumsum_kernel_launch_headfirst(input_t *g, float *output_ptr, int batch_size, int seq_len,
+                                                       int num_heads, int *d_cu_seqlens = nullptr,
+                                                       int *d_chunk_indices = nullptr, int num_chunks = 0,
+                                                       cudaStream_t stream = nullptr) {
 
   constexpr int kChunkSize = 64;
 
@@ -213,9 +278,37 @@ inline void chunk_local_cumsum_kernel_launch(input_t *g, float *output_ptr, int 
   params.seq_len = seq_len;
   params.num_heads = num_heads;
 
-  chunk_local_cumsum_kernel<<<grid, block, 0, stream>>>(params);
+  chunk_local_cumsum_kernel_headfirst<<<grid, block, 0, stream>>>(params);
 }
 
-}  // namespace gdn_helpers_impl
-}  // namespace kernels
-}  // namespace tiny_infer
+template <typename input_t>
+inline void chunk_local_cumsum_kernel_launch_seqfirst(input_t *g, float *output_ptr, int batch_size, int seq_len,
+                                                      int num_heads, int *d_cu_seqlens = nullptr,
+                                                      int *d_chunk_indices = nullptr, int num_chunks = 0,
+                                                      cudaStream_t stream = nullptr) {
+
+  constexpr int kChunkSize = 64;
+
+  dim3 grid;
+  if (d_cu_seqlens != nullptr) {
+    HOST_ASSERT(num_chunks > 0, "num_chunks must be provided for varlen");
+    grid = dim3(num_heads,
+                num_chunks); // since the gate tensor is shape (total_seq_len, num_heads), but with seq-major layout
+  } else {
+    grid = dim3(batch_size * num_heads, ti_ceil_div(seq_len, kChunkSize));
+  }
+  dim3 block(kChunkSize);
+
+  ChunkLocalCumsumParams<input_t, kChunkSize> params;
+  params.g_ptr = g;
+  params.output_ptr = output_ptr;
+  params.cu_seqlens_ptr = d_cu_seqlens;
+  params.chunk_indices_ptr = d_chunk_indices;
+  params.seq_len = seq_len;
+  params.num_heads = num_heads;
+
+  chunk_local_cumsum_kernel_seqfirst<<<grid, block, 0, stream>>>(params);
+}
+} // namespace gdn_helpers_impl
+} // namespace kernels
+} // namespace tiny_infer

@@ -5,6 +5,7 @@
 #include <tiny_infer/utils/device.hpp>
 #include <tiny_infer/kernels_api.h>
 #include <tiny_infer/model/layers/gated_delta_net.h>
+#include <tiny_infer/jit/utils/common.hpp>
 
 namespace fs = std::filesystem;
 
@@ -167,8 +168,9 @@ custom::Tensor Qwen3NextGatedDeltaNet::forward(
     custom::Tensor& input,
     const Qwen3NextDynamicCache& dynamic_cache,
     std::optional<custom::Tensor> & cu_seqlens, // has to be a device pointer
+    std::optional<custom::Tensor> & chunk_indices,
+    std::optional<custom::Tensor> & cu_chunks,
     std::optional<custom::Tensor> & num_accepted_tokens,
-    std::vector<int> &chunk_indices,
     StreamPool& streams) {
         int batch_size = input.shape[0];
     int seq_len = input.shape[1];
@@ -302,8 +304,12 @@ custom::Tensor Qwen3NextGatedDeltaNet::forward(
     auto [beta, g] = GatedDeltaNet::fused_gdn_gating(this->A_log.storage, this->dt_bias.storage, a, b, is_varlen, stream_0);
     custom::Tensor attention_output;
     custom::Tensor recurrent_state;
+
     if (dynamic_cache.inference_mode == InferenceMode::Prefill) {
-        auto [attention_output, recurrent_state] = GatedDeltaNet::chunked_forward(query, key, value, beta, g, cu_seqlens, chunk_indices, stream_0);
+        // initial state for prefill mode is zeroed out
+        std::optional<custom::Tensor> initial_state = std::nullopt;
+
+        auto [attention_output, recurrent_state] = GatedDeltaNet::chunked_forward(query, key, value, beta, g, initial_state,cu_seqlens,  chunk_indices, cu_chunks, stream_0);
         // attention_output = std::move(attention_output);
     }
     else {

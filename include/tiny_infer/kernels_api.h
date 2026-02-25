@@ -110,8 +110,8 @@ void gdn_gating(custom::Tensor &A_log, custom::Tensor &dt_bias, custom::Tensor &
 // GDN Cumsum
 // ============================================================================
 template <typename input_t>
-void chunk_local_cumsum(custom::Tensor &input, custom::Tensor &output, int batch_size, int seq_len, int num_heads,
-                        std::optional<custom::Tensor> &cu_seqlens, std::vector<int> &chunk_indices,
+void chunk_local_cumsum(custom::Tensor &input, custom::Tensor &output, int batch_size, int seq_len, int num_heads, bool head_first,
+                        std::optional<custom::Tensor> &cu_seqlens, std::optional<custom::Tensor> &chunk_indices,
                         cudaStream_t stream = nullptr);
 
 // ============================================================================
@@ -134,9 +134,11 @@ void bf16_gdn_compute_u_w(
     custom::Tensor& u,
     custom::Tensor& w,
     custom::Tensor& beta,
+    std::optional<custom::Tensor> &gate,
     const std::string& compiled_dims, 
     cudaStream_t& stream,
-    std::optional<custom::Tensor>& cu_seqlens);
+    std::optional<custom::Tensor>& cu_seqlens,
+    std::optional<custom::Tensor>& chunk_indices);
 
 // GDN recurrent forward
 void bf16_gdn_recurrent(
@@ -161,7 +163,7 @@ void bf16_chunked_seq_state_update(
     custom::Tensor& k,
     custom::Tensor& u,
     custom::Tensor& w, 
-    custom::Tensor& state,
+    custom::Tensor & state,
     custom::Tensor& final_state,
     std::optional<custom::Tensor>& gate,
     bool is_initial_state,
@@ -178,9 +180,12 @@ void bf16_gdn_chunked_compute_O(
     custom::Tensor& k,
     custom::Tensor& u,
     custom::Tensor& o,
+    std::optional<custom::Tensor>& gate,
     const std::string& compiled_dims,
     cudaStream_t stream,
     std::optional<custom::Tensor>& cu_seqlens,
+    std::optional<custom::Tensor>& chunk_indices,
+    std::optional<custom::Tensor>& cu_chunks,
     const uint32_t chunk_size = 64);
 
 // Zero-centered RMSNorm (JIT-compiled)
