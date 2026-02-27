@@ -5,9 +5,40 @@ set -e
 
 source .env
 
-# === Load required modules ===
+# === Build tokenizers-cpp separately with compatible GCC ===
+echo -e "${BLUE}=== Building tokenizers-cpp separately ===${NC}"
+TOKENIZERS_DIR="${PWD}/third_party/tokenizers-cpp"
+
+if [ ! -f "${TOKENIZERS_DIR}/build_tokenizers/libtokenizers_cpp.a" ]; then
+    echo -e "${GREEN}Building tokenizers-cpp with system GCC (for Rust compatibility)...${NC}"
+    
+    # Save current directory
+    ORIGINAL_DIR="${PWD}"
+    
+    # Use system GCC for Rust compatibility
+    source /etc/profile.d/lmod.sh 2>/dev/null || true
+    module purge
+    module load gcc/11.4.0 rust cmake
+    cd "${TOKENIZERS_DIR}"
+    
+    # Build tokenizers-cpp
+    if [ -f Makefile ]; then
+        make clean 2>/dev/null || true
+    fi
+    
+    cmake -B build_tokenizers -DCMAKE_BUILD_TYPE=Release
+    cmake --build build_tokenizers -j$(nproc)
+    
+    cd "${ORIGINAL_DIR}"
+    echo -e "${GREEN}✓ tokenizers-cpp built successfully${NC}"
+else
+    echo -e "${GREEN}✓ tokenizers-cpp already built${NC}"
+fi
+
+# === Now load modules for main build ===
 source /etc/profile.d/lmod.sh 2>/dev/null || true
-module load gcc/14.2.0
+module load gcc/14.2.0 
+module load ninja 
 
 # === Force CUDA 12.9 - override any module system variables ===
 export CUDA_HOME=/localtmp/cuda-12.9
@@ -52,8 +83,9 @@ else
 fi
 
 # Configure CMake with compile_commands.json generation
-echo -e "${GREEN}Configuring CMake...${NC}"
+echo -e "${GREEN}Configuring CMake with Ninja...${NC}"
 $CMAKE_PATH .. \
+    -G Ninja \
     $CCACHE_FLAGS \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_CUDA_ARCHITECTURES=90a \
@@ -75,9 +107,12 @@ $CMAKE_PATH .. \
     -DCUDA_DEBUG_SYNC=OFF \
     -DPRECISION=${PRECISION:-BF16}
 
-# Build
-echo -e "${GREEN}Building...${NC}"
-$CMAKE_PATH --build . -j$(nproc)
+# # Build
+# echo -e "${GREEN}Building with Ninja...${NC}"
+# # Limit to 75% of cores to avoid overloading the system
+# NJOBS=$(($(nproc) * 3 / 4))
+# [ $NJOBS -lt 1 ] && NJOBS=1
+# ninja -j${NJOBS}
 
 # # Copy compile_commands.json to root
 # if [ -f "compile_commands.json" ]; then

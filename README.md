@@ -3,11 +3,6 @@ small inference library for CC 9.0 NVGPUs, with a focus on minimal dependencies 
 
 Today's Agenda:
 - [ ] test all2all kernels
-- [ ] start writing l2norm kernel, (dim = -1)
-- [ ] finish testing gdn seq state passing with varlen gating option
-   - [ ] need to clarify where the gating operations go, it looks like the U is stored pregating
-   - [ ] once this is done, finish up both sections of the blog post
-- [ ] begin testing compute O
 ---
 
 ## 📝 Roadmap
@@ -20,6 +15,7 @@ Today's Agenda:
     - [ ] Implement more general reduction kernels, which use up to cluster reduction based on size (look at quack for reference)
         - [ ] Add L2 qk-norm in chunked_forward()
         - [ ] Add the post attention norm
+        - [ ] for any max reduction kernels, it is probably faster to use the redux.max.sync.u32 instruction instead of the butterly reduction pattern
 
 - [ ] Implement MoE
     - [ ] Worklog through VLLM implementation

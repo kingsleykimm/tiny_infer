@@ -15,6 +15,13 @@ build/
 build_cmake/
 *.o
 *.obj
+kernel.pch
+CMakeCache*
+CMakeFiles*
+
+# jit libraries
+include/cute*
+include/cutlass*
 
 # Nsys artifacts
 *.nsys-rep

@@ -31,7 +31,7 @@ void fused_silu_mul_quant(custom::Tensor &gemm_out, custom::Tensor &swiglu_out, 
   for (int i = 0; i < gemm_out.ndim - 1; i++) {
     num_rows *= gemm_out.size(i);
   }
-  size_t hidden_dim = gemm_out.size(-1);
+  size_t hidden_dim = gemm_out.size(-1) / 2;
   tiny_infer::kernels::cast_impl::fused_silu_mul_quant(gemm_out.get_data<__nv_bfloat16>(),
                                                        swiglu_out.get_data<__nv_fp8_e4m3>(), scale.get_data<float>(),
                                                        num_rows, hidden_dim, stream);

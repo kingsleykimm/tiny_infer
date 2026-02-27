@@ -118,6 +118,19 @@ static const std::vector<TestShape> cast_shapes = {
     {320, 1, 640, 1, "Ragged cast (320x640)"},
 };
 
+// Fused SiLU-Mul-Quant test shapes: M = num_rows, K = hidden_dim (half of input width)
+// Input is (M, 2*K) with gate in [:, :K] and up in [:, K:2K]
+// K must be divisible by 128 for block scaling
+static const std::vector<TestShape> swiglu_shapes = {
+    {128, 1, 256, 1, "Small swiglu (128x256)"},
+    {256, 1, 512, 1, "Medium swiglu (256x512)"},
+    {512, 1, 1024, 1, "Large swiglu (512x1024)"},
+    {128, 1, 4096, 1, "LLM-like swiglu (128x4096)"},
+    {256, 1, 4096, 1, "LLM-like swiglu (256x4096)"},
+    {192, 1, 384, 1, "Ragged swiglu (192x384)"},
+    {320, 1, 640, 1, "Ragged swiglu (320x640) -- note: K must be divisible by 128"},
+};
+
 // ============================================================================
 // Test configuration
 // ============================================================================
@@ -125,6 +138,7 @@ static const std::vector<TestShape> cast_shapes = {
 struct TestConfig {
   GemmType gemm_type = GemmType::Normal;
   bool is_cast_test = false;
+  bool is_swiglu_test = false;
   int64_t M = 0;
   int64_t N = 0;
   int64_t K = 0;
@@ -141,9 +155,9 @@ struct TestConfig {
 
 void print_usage(const char *program_name) {
   std::cout << "FP8 GEMM Testing Harness for sm90_fp8_gemm_1d2d kernel\n\n";
-  std::cout << "Usage: " << program_name << " --type <normal|batched|contiguous|masked|cast> [options]\n\n";
+  std::cout << "Usage: " << program_name << " --type <normal|batched|contiguous|masked|cast|swiglu> [options]\n\n";
   std::cout << "Options:\n";
-  std::cout << "  --type <type>     Test type: normal, batched, contiguous, masked, or cast (required)\n";
+  std::cout << "  --type <type>     Test type: normal, batched, contiguous, masked, cast, or swiglu (required)\n";
   std::cout << "  --m <M>           M dimension (default: run all default shapes)\n";
   std::cout << "  --n <N>           N dimension (must be multiple of 128)\n";
   std::cout << "  --k <K>           K dimension (must be multiple of 128)\n";
@@ -181,8 +195,10 @@ bool parse_args(int argc, char **argv, TestConfig &config) {
         config.gemm_type = GemmType::MGroupedMasked;
       } else if (type_str == "cast") {
         config.is_cast_test = true;
+      } else if (type_str == "swiglu") {
+        config.is_swiglu_test = true;
       } else {
-        std::cerr << "Error: Invalid type '" << type_str << "'. Use normal, batched, contiguous, masked, or cast.\n";
+        std::cerr << "Error: Invalid type '" << type_str << "'. Use normal, batched, contiguous, masked, cast, or swiglu.\n";
         return false;
       }
       type_specified = true;
@@ -217,13 +233,13 @@ bool parse_args(int argc, char **argv, TestConfig &config) {
   }
 
   if (!config.run_all_shapes) {
-    if (config.is_cast_test) {
+    if (config.is_cast_test || config.is_swiglu_test) {
       if (config.M <= 0 || config.K <= 0) {
-        std::cerr << "Error: M and K must be specified and positive for cast test\n";
+        std::cerr << "Error: M and K must be specified and positive for cast/swiglu test\n";
         return false;
       }
-      if ((config.M * config.K) % 128 != 0) {
-        std::cerr << "Error: M*K must be divisible by 128 for FP8 block scaling\n";
+      if (config.K % 128 != 0) {
+        std::cerr << "Error: K must be divisible by 128 for FP8 block scaling\n";
         return false;
       }
     } else {
@@ -439,136 +455,6 @@ bool test_fp8_normal(int64_t M, int64_t N, int64_t K, float atol, float rtol, bo
   }
 }
 
-// TODO: fp8 batched not implemented / supported yet, use normal path with flattened batch dimension instead
-// bool test_fp8_batched(int64_t M, int64_t N, int64_t K, int num_groups, float atol, float rtol, bool verbose) {
-//   std::cout << "\n=== Testing FP8 Batched GEMM: M=" << M << ", N=" << N << ", K=" << K
-//             << ", Batches=" << num_groups << " ===\n";
-
-//   try {
-//     torch::Device device = torch::kCUDA;
-//     torch::TensorOptions bf16_options = torch::TensorOptions().dtype(torch::kBFloat16).device(device);
-//     cudaStream_t stream;
-//     CUDA_CHECK(cudaStreamCreate(&stream));
-
-//     // Batched: A is (num_groups * M, K), B is (num_groups, N, K)
-//     // Each batch g computes: A[g*M:(g+1)*M, :] @ B[g, :, :]^T
-//     torch::Tensor A_bf16 = torch::randn({num_groups * M, K}, bf16_options);
-//     torch::Tensor B_bf16 = torch::randn({num_groups, N, K}, bf16_options);
-
-//     // Quantize A to FP8 with 1D block scaling
-//     Major sfa_major = Major::K;
-//     auto [A_fp8, sfa] = test_utils::quantize_fp8_1d_block(A_bf16, sfa_major, device);
-
-//     // Quantize B to FP8 with 2D block scaling (reshape to 2D first)
-//     torch::Tensor B_2d = B_bf16.reshape({num_groups * N, K});
-//     auto [B_fp8, sfb] = test_utils::quantize_fp8_2d_block(B_2d, device);
-
-//     // Reference: dequant(A_fp8) @ dequant(B_fp8)^T
-//     torch::Tensor reference = compute_dequant_reference(A_fp8, sfa, B_fp8, sfb, GemmType::Batched, M, num_groups);
-
-//     if (verbose) {
-//       std::cout << "A_bf16 shape: " << shape_to_string(A_bf16.sizes().vec()) << "\n";
-//       std::cout << "B_bf16 shape: " << shape_to_string(B_bf16.sizes().vec()) << "\n";
-//       std::cout << "A_fp8 shape: " << shape_to_string(A_fp8.sizes().vec()) << "\n";
-//       std::cout << "B_fp8 shape: " << shape_to_string(B_fp8.sizes().vec()) << "\n";
-//       std::cout << "sfa shape: " << shape_to_string(sfa.sizes().vec()) << "\n";
-//       std::cout << "sfb shape: " << shape_to_string(sfb.sizes().vec()) << "\n";
-//     }
-
-//     // Build custom tensors
-//     int64_t output_M = num_groups * M;
-
-//     custom::Tensor A_custom = from_torch_tensor(A_fp8);
-//     A_custom.dtype = TensorDType::FP8;
-//     A_custom.major = Major::K;
-
-//     custom::Tensor sfa_custom = from_torch_tensor(sfa);
-//     sfa_custom.dtype = TensorDType::FP32;
-//     sfa_custom.major = sfa_major;
-
-//     // B needs to be seen as (num_groups, N, K) for the kernel
-//     // Reshape B_fp8 back to 3D for proper stride info
-//     torch::Tensor B_fp8_3d = B_fp8.reshape({num_groups, N, K});
-//     custom::Tensor B_custom = from_torch_tensor(B_fp8_3d);
-//     B_custom.dtype = TensorDType::FP8;
-//     B_custom.major = Major::K;
-
-//     custom::Tensor sfb_custom = from_torch_tensor(sfb);
-//     sfb_custom.dtype = TensorDType::FP32;
-//     sfb_custom.major = Major::K;
-
-//     torch::Tensor D_torch = torch::empty({output_M, N}, bf16_options);
-//     custom::Tensor D_custom = from_torch_tensor(D_torch);
-//     D_custom.dtype = TensorDType::BF16;
-//     D_custom.major = Major::K;
-
-//     // For batched GEMM, we call the kernel directly since the fp8_gemm API
-//     // wrapper does not currently handle the Batched type.
-//     // The batched case is like contiguous but the scheduler uses
-//     // GemmType::Batched logic to stride over fixed-size batch blocks.
-//     std::string compiled_dims = "";
-
-//     GemmConfig gemm_config = search_configs(
-//         GemmType::Batched,
-//         M, N, K,
-//         num_groups,
-//         A_custom.major, B_custom.major, D_custom.major,
-//         A_custom.dtype, D_custom.dtype,
-//         device_prop->get_num_sms());
-
-//     // Transform sfa to MN-major for the kernel
-//     custom::Tensor sfa_mn_major = transform_sf_layout_mn(sfa_custom, stream);
-
-//     size_t non_contig_A_stride = A_custom.major == Major::K ? A_custom.stride(0) : A_custom.stride(1);
-//     size_t non_contig_B_stride = B_custom.major == Major::K ? B_custom.stride(0) : B_custom.stride(1);
-//     size_t non_contig_D_stride = D_custom.major == Major::K ? D_custom.stride(0) : D_custom.stride(1);
-
-//     CUtensorMap a_tensor_map = make_tma_a_desc(A_custom, A_custom.major, num_groups, gemm_config.block_m, gemm_config.block_k,
-//         non_contig_A_stride, gemm_config.smem_config.swizzle_a_mode, ti_align(gemm_config.block_k, 64));
-//     CUtensorMap b_tensor_map = make_tma_b_desc(B_custom, B_custom.major, num_groups, gemm_config.block_n, gemm_config.block_k,
-//         non_contig_B_stride, gemm_config.smem_config.swizzle_b_mode, ti_align(gemm_config.block_k, 64));
-//     CUtensorMap d_tensor_map = make_tma_d_desc(D_custom, D_custom.major, num_groups, gemm_config.block_m, gemm_config.block_n,
-//         non_contig_D_stride, gemm_config.smem_config.swizzle_cd_mode, ti_align(gemm_config.block_n, 64));
-//     CUtensorMap sfa_tensor_map = make_tma_sf_desc(sfa_mn_major, sfa_mn_major.major, num_groups, M, K, gemm_config.block_m, gemm_config.block_k);
-
-//     LaunchConfig launch_config = {
-//         dim3(gemm_config.num_math_threads + gemm_config.num_tma_threads, 1, 1),
-//         dim3(gemm_config.num_sms),
-//         stream,
-//         gemm_config.smem_config.smem_size,
-//         gemm_config.num_tma_multicast
-//     };
-
-//     const SM90_FP8_GEMM1D2D_Runtime::Args args = {
-//         static_cast<uint32_t>(num_groups),
-//         static_cast<uint32_t>(M), static_cast<uint32_t>(N), static_cast<uint32_t>(K),
-//         compiled_dims,
-//         sfb_custom.major,
-//         a_tensor_map, b_tensor_map, d_tensor_map, sfa_tensor_map,
-//         sfb_custom.get_data<float>(), nullptr,
-//         gemm_config, GemmType::Batched,
-//         launch_config,
-//     };
-
-//     const std::string& code = LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::generate(args);
-//     std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_fp8_batched_gemm_1d2d", code);
-
-//     auto start = std::chrono::high_resolution_clock::now();
-//     LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::launch(runtime, args);
-//     CUDA_CHECK(cudaStreamSynchronize(stream));
-//     auto end = std::chrono::high_resolution_clock::now();
-//     auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
-//     std::cout << "Kernel execution time: " << duration.count() << " us\n";
-
-//     bool passed = check_tensor_close<__nv_bfloat16>(reference, D_custom, atol, rtol);
-//     CUDA_CHECK(cudaStreamDestroy(stream));
-//     return passed;
-
-//   } catch (const std::exception &e) {
-//     std::cerr << "\033[0;31mError: " << e.what() << "\033[0m\n";
-//     return false;
-//   }
-// }
 
 bool test_fp8_grouped_contiguous(int64_t M, int64_t N, int64_t K, int num_groups, float atol, float rtol, bool verbose) {
   std::cout << "\n=== Testing FP8 Grouped Contiguous GEMM: M=" << M << ", N=" << N << ", K=" << K
@@ -1012,6 +898,89 @@ bool test_fp8_cast(int64_t M, int64_t K, float atol, float rtol, bool verbose) {
 }
 
 // ============================================================================
+// Fused SiLU-Mul-Quant test (BF16 gate+up -> FP8 block-scaled)
+// ============================================================================
+
+bool test_fused_silu_mul_quant(int64_t M, int64_t K, float atol, float rtol, bool verbose) {
+  std::cout << "\n=== Testing Fused SiLU-Mul-Quant: M=" << M << ", K=" << K << " ===\n";
+
+  try {
+    torch::Device device = torch::kCUDA;
+    torch::TensorOptions bf16_options = torch::TensorOptions().dtype(torch::kBFloat16).device(device);
+    cudaStream_t stream;
+    CUDA_CHECK(cudaStreamCreate(&stream));
+
+    float init_scale = 1.0f / sqrt(K);
+
+    // Input is (M, 2*K): first K cols = gate, second K cols = up
+    torch::Tensor gemm_out_bf16 = torch::randn({M, 2 * K}, bf16_options) * init_scale;
+
+    // Allocate FP8 output (M, K) and scale tensor (M, K/128)
+    int64_t num_scale_blocks = K / 128;
+    torch::Tensor swiglu_fp8 = torch::empty({M, K}, torch::TensorOptions().dtype(torch::kFloat8_e4m3fn).device(device));
+    torch::Tensor scale_tensor = torch::zeros({M, num_scale_blocks}, torch::TensorOptions().dtype(torch::kFloat32).device(device));
+
+    // Build custom tensors
+    custom::Tensor gemm_out_custom = from_torch_tensor(gemm_out_bf16);
+    gemm_out_custom.dtype = TensorDType::BF16;
+
+    custom::Tensor swiglu_out_custom = from_torch_tensor(swiglu_fp8);
+    swiglu_out_custom.dtype = TensorDType::FP8;
+
+    custom::Tensor scale_custom = from_torch_tensor(scale_tensor);
+    scale_custom.dtype = TensorDType::FP32;
+
+    // Run the fused kernel
+    auto start = std::chrono::high_resolution_clock::now();
+    tiny_infer::kernels::fused_silu_mul_quant(gemm_out_custom, swiglu_out_custom, scale_custom, stream);
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+    auto end = std::chrono::high_resolution_clock::now();
+    auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
+    std::cout << "Kernel execution time: " << duration.count() << " us\n";
+
+    // CPU reference: SiLU(gate) * up
+    auto gate = gemm_out_bf16.index({torch::indexing::Slice(), torch::indexing::Slice(0, K)}).to(torch::kFloat32);
+    auto up = gemm_out_bf16.index({torch::indexing::Slice(), torch::indexing::Slice(K, 2 * K)}).to(torch::kFloat32);
+    auto ref_result = (torch::silu(gate) * up).to(torch::kBFloat16);
+
+    // Dequantize GPU result: fp8 * scale (expand block scales)
+    auto gpu_fp8_f32 = swiglu_fp8.to(torch::kFloat32);
+    auto gpu_scale_expanded = scale_tensor.repeat_interleave(128, -1);
+    auto gpu_dequant = (gpu_fp8_f32 * gpu_scale_expanded).to(torch::kBFloat16);
+
+    if (verbose) {
+      std::cout << "Input shape: " << shape_to_string(gemm_out_bf16.sizes().vec()) << "\n";
+      std::cout << "Output FP8 shape: " << shape_to_string(swiglu_fp8.sizes().vec()) << "\n";
+      std::cout << "Scale shape: " << shape_to_string(scale_tensor.sizes().vec()) << "\n";
+    }
+
+    // Compare dequantized GPU result against BF16 reference
+    double diff = calc_diff(ref_result, gpu_dequant);
+    bool passed = diff < 0.01;
+
+    check_tensor_close(ref_result, gpu_dequant, atol, rtol);
+
+    if (passed) {
+      std::cout << "\033[0;32mFused SiLU-Mul-Quant test PASSED (diff=" << diff << ")\033[0m\n";
+    } else {
+      std::cout << "\033[0;31mFused SiLU-Mul-Quant test FAILED (diff=" << diff << ")\033[0m\n";
+      if (verbose) {
+        auto abs_diff = torch::abs(ref_result.to(torch::kFloat32) - gpu_dequant.to(torch::kFloat32));
+        std::cout << "  Max abs diff: " << abs_diff.max().item().toFloat()
+                  << ", Mean abs diff: " << abs_diff.mean().item().toFloat() << "\n";
+      }
+    }
+
+    CUDA_CHECK(cudaStreamDestroy(stream));
+    return passed;
+
+  } catch (const std::exception &e) {
+    std::cerr << "\033[0;31mError: " << e.what() << "\033[0m\n";
+    return false;
+  }
+}
+
+// ============================================================================
 // Main
 // ============================================================================
 
@@ -1029,7 +998,7 @@ int main(int argc, char **argv) {
 
   std::cout << "============================================\n";
   std::cout << "FP8 Testing Harness\n";
-  std::cout << "Test Type: " << (config.is_cast_test ? "Cast" : gemm_type_to_string(config.gemm_type)) << "\n";
+  std::cout << "Test Type: " << (config.is_cast_test ? "Cast" : config.is_swiglu_test ? "SiLU-Mul-Quant" : gemm_type_to_string(config.gemm_type)) << "\n";
   std::cout << "============================================\n";
 
   int passed = 0, failed = 0;
@@ -1044,6 +1013,16 @@ int main(int argc, char **argv) {
       }
     } else {
       bool result = test_fp8_cast(config.M, config.K, config.atol, config.rtol, config.verbose);
+      if (result) passed++; else failed++;
+    }
+  } else if (config.is_swiglu_test) {
+    if (config.run_all_shapes) {
+      for (const auto &shape : swiglu_shapes) {
+        bool result = test_fused_silu_mul_quant(shape.M, shape.K, config.atol, config.rtol, config.verbose);
+        if (result) passed++; else failed++;
+      }
+    } else {
+      bool result = test_fused_silu_mul_quant(config.M, config.K, config.atol, config.rtol, config.verbose);
       if (result) passed++; else failed++;
     }
   } else {

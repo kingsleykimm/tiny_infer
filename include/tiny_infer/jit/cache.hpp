@@ -17,6 +17,11 @@ class KernelRuntimeCache {
             if (found != cache.end()) {
                 return found->second;
             }
+
+            if (KernelRuntime::contains_files(key)) {
+                cache[key] = std::make_shared<KernelRuntime>(key);
+                return cache[key];
+            }
             return nullptr;
         }
 

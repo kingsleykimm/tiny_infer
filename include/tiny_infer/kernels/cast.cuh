@@ -49,7 +49,7 @@ __global__ inline void cast_bf16_to_e4m3_blkscaled_128_kernel(__nv_bfloat16 *inp
   __nv_fp8_e4m3 *out_ptr = out + blockIdx.x * hidden_dim + global_col + lane_id * 4;
   __nv_bfloat16 bf16_vals[4];
   float f_vals[4];
-  float row_max = 0.0f;
+  uint32_t row_max = 0;
 
   if (global_col + lane_id * 4 < hidden_dim) {
     uint2 val = ld_global_uint2_dispatch(reinterpret_cast<uint2 *>(inp_ptr + lane_id * 4));
@@ -58,15 +58,25 @@ __global__ inline void cast_bf16_to_e4m3_blkscaled_128_kernel(__nv_bfloat16 *inp
 #pragma unroll
     for (int i = 0; i < 4; i++) {
       f_vals[i] = __bfloat162float(bf16_vals[i]);
-      row_max = fmax(row_max, fabsf(f_vals[i]));
+      float abs_val = fabsf(f_vals[i]);
+      uint32_t abs_val_int = *(uint32_t *)&abs_val;
+      row_max = max(row_max, abs_val_int);
     }
   }
-  for (int offset = 1; offset < 32; offset <<= 1) {
-    row_max = fmax(row_max, __shfl_xor_sync(uint32_t(-1), row_max, offset));
-  }
+  unsigned int mask = __ballot_sync(uint32_t(-1), true);
+
+  asm volatile("{redux.sync.max.u32 %0, %1, %2; \n}" : "=r"(row_max) : "r"(row_max), "r"(mask));
+
+  float row_max_f = *(float *)&row_max;
+  // for (int offset = 1; offset < 32; offset <<= 1) {
+
+  //   float shfl_val = __shfl_xor_sync(uint32_t(-1), row_max, offset);
+  //   unsigned int shfl_val_int = *(unsigned int *)&shfl_val;
+  //   row_max = fmax(row_max, __shfl_xor_sync(uint32_t(-1), row_max, offset));
+  // }
 
   // Avoid division by zero: if row_max is 0, set S to 1.0f
-  float S = row_max > 0.0f ? row_max / 448.0f : 1.0f;
+  float S = row_max_f > 0.0f ? row_max_f / 448.0f : 1.0f;
 
   if (global_col + lane_id * 4 < hidden_dim) {
 #pragma unroll
@@ -95,11 +105,12 @@ __global__ inline void fused_silu_mul_quant_kernel(__nv_bfloat16 *gemm_out, __nv
   size_t gate_global_col = col_start + warp_col_offset;
   size_t up_global_col = col_start + warp_col_offset + hidden_dim;
 
-  __nv_bfloat16 *inp_ptr = gemm_out + blockIdx.x * hidden_dim;
+  __nv_bfloat16 *inp_ptr = gemm_out + blockIdx.x * 2 * hidden_dim;
   __nv_fp8_e4m3 *out_ptr = swiglu_out + blockIdx.x * hidden_dim + gate_global_col + lane_id * 4;
   __nv_bfloat16 gate_vals[4];
   __nv_bfloat16 up_vals[4];
 
+  uint32_t row_max = 0;
   float f_vals[8] = {0};
 
   if (gate_global_col + lane_id * 4 < hidden_dim) {
@@ -109,9 +120,16 @@ __global__ inline void fused_silu_mul_quant_kernel(__nv_bfloat16 *gemm_out, __nv
     VEC_LOAD_CVT<uint2, __nv_bfloat16>::convert(gate, &gate_vals[0]);
     VEC_LOAD_CVT<uint2, __nv_bfloat16>::convert(up, &up_vals[0]);
 
+#pragma unroll
     for (int i = 0; i < 4; i++) {
       f_vals[i] = __bfloat162float(gate_vals[i]);
-      f_vals[i] = __bfloat162float(up_vals[i]);
+      f_vals[i + 4] = __bfloat162float(up_vals[i]);
+    }
+  } else {
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+      f_vals[i] = 0.0f;
+      f_vals[i + 4] = 0.0f;
     }
   }
 
@@ -122,29 +140,32 @@ __global__ inline void fused_silu_mul_quant_kernel(__nv_bfloat16 *gemm_out, __nv
     f_vals[i] = mul; // rewrite into registers, since we don't need the gate values anymore
   }
 
-  float row_max = 0.0f;
-  if (gate_global_col + lane_id * 4 < hidden_dim) {
+  bool pred = gate_global_col + lane_id * 4 < hidden_dim;
 #pragma unroll
-    for (int i = 0; i < 4; i++) {
-      row_max = fmax(row_max, fabsf(f_vals[i]));
-    }
+  for (int i = 0; i < 4; i++) {
+    float abs_val = fabsf(f_vals[i]);
+    uint32_t abs_val_int = *(uint32_t *)&abs_val;
+    row_max = max(row_max, abs_val_int);
+  }
 
-    for (int offset = 1; offset < 32; offset <<= 1) {
-      row_max = fmax(row_max, __shfl_xor_sync(uint32_t(-1), row_max, offset));
-    }
+  uint32_t mask = __ballot_sync(uint32_t(-1), pred);
+  asm volatile("{redux.sync.max.u32 %0, %1, %2; \n}" : "=r"(row_max) : "r"(row_max), "r"(mask));
 
-    float S = row_max > 0.0f ? row_max / 448.0f : 1.0f;
+  float row_max_f = *(float *)&row_max;
 
+  float S = row_max_f > 0.0f ? row_max_f / 448.0f : 1.0f;
+
+  if (pred) {
 #pragma unroll
     for (int i = 0; i < 4; i++) {
       float clamped = fmaxf(-448.0f, fminf(448.0f, f_vals[i] / S));
       out_ptr[i] = __nv_fp8_e4m3(clamped);
     }
+  }
 
-    if (lane_id == 0 && gate_global_col < hidden_dim) {
-      size_t scale_idx = blockIdx.x * num_scales_per_row + blockIdx.y * (blockDim.x >> 5) + warp_id;
-      scale[scale_idx] = S;
-    }
+  if (lane_id == 0 && gate_global_col < hidden_dim) {
+    size_t scale_idx = blockIdx.x * num_scales_per_row + blockIdx.y * (blockDim.x >> 5) + warp_id;
+    scale[scale_idx] = S;
   }
 }
 
