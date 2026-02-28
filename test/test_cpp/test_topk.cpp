@@ -27,7 +27,6 @@
 #include <tiny_infer/kernels_api.h>
 
 using test_utils::check_tensor_close;
-using test_utils::from_torch_tensor;
 using test_utils::shape_to_string;
 
 // ============================================================================
@@ -38,7 +37,7 @@ struct TopKTestConfig {
     uint32_t hidden_dim;
     uint32_t k;
     uint32_t batch_size;  // 0 for non-batched, >0 for batched
-    TensorDType dtype;
+    torch::ScalarType dtype;
     bool renormalize;
     const char* description;
 };
@@ -47,64 +46,64 @@ struct TopKTestConfig {
 static const std::vector<TopKTestConfig> test_configs = {
     // ========== FP32 Basic Tests ==========
     // Small hidden dims (fit in single CTA)
-    // {128, 1, 0, TensorDType::FP32, false, "FP32: k=1, hidden=128 (argmax)"},
-    // {128, 4, 0, TensorDType::FP32, false, "FP32: k=4, hidden=128"},
-    // {128, 8, 0, TensorDType::FP32, false, "FP32: k=8, hidden=128"},
-    // {128, 16, 0, TensorDType::FP32, false, "FP32: k=16, hidden=128"},
-    // {128, 32, 0, TensorDType::FP32, false, "FP32: k=32, hidden=128"},
-    // {256, 8, 0, TensorDType::FP32, false, "FP32: k=8, hidden=256"},
-    // {256, 16, 0, TensorDType::FP32, false, "FP32: k=16, hidden=256"},
+    // {128, 1, 0, c10::ScalarType::Float, false, "FP32: k=1, hidden=128 (argmax)"},
+    // {128, 4, 0, c10::ScalarType::Float, false, "FP32: k=4, hidden=128"},
+    // {128, 8, 0, c10::ScalarType::Float, false, "FP32: k=8, hidden=128"},
+    // {128, 16, 0, c10::ScalarType::Float, false, "FP32: k=16, hidden=128"},
+    // {128, 32, 0, c10::ScalarType::Float, false, "FP32: k=32, hidden=128"},
+    // {256, 8, 0, c10::ScalarType::Float, false, "FP32: k=8, hidden=256"},
+    // {256, 16, 0, c10::ScalarType::Float, false, "FP32: k=16, hidden=256"},
 
     // // Medium hidden dims (multiple CTAs needed)
-    // {512, 16, 0, TensorDType::FP32, false, "FP32: k=16, hidden=512"},
-    // {1024, 16, 0, TensorDType::FP32, false, "FP32: k=16, hidden=1024"},
-    // {1024, 32, 0, TensorDType::FP32, false, "FP32: k=32, hidden=1024"},
-    // {2048, 16, 0, TensorDType::FP32, false, "FP32: k=16, hidden=2048"},
-    // {2048, 64, 0, TensorDType::FP32, false, "FP32: k=64, hidden=2048"},
+    // {512, 16, 0, c10::ScalarType::Float, false, "FP32: k=16, hidden=512"},
+    // {1024, 16, 0, c10::ScalarType::Float, false, "FP32: k=16, hidden=1024"},
+    // {1024, 32, 0, c10::ScalarType::Float, false, "FP32: k=32, hidden=1024"},
+    // {2048, 16, 0, c10::ScalarType::Float, false, "FP32: k=16, hidden=2048"},
+    // {2048, 64, 0, c10::ScalarType::Float, false, "FP32: k=64, hidden=2048"},
 
     // // Large hidden dims (definitely exceed single CTA capacity)
-    // {4096, 32, 0, TensorDType::FP32, false, "FP32: k=32, hidden=4096"},
-    // {8192, 32, 0, TensorDType::FP32, false, "FP32: k=32, hidden=8192"},
-    {16384, 64, 0, TensorDType::FP32, false, "FP32: k=64, hidden=16384"},
-    {32768, 64, 0, TensorDType::FP32, false, "FP32: k=64, hidden=32768"},
-    {65536, 128, 0, TensorDType::FP32, false, "FP32: k=128, hidden=65536 (very large)"},
-    {131072, 128, 0, TensorDType::FP32, false, "FP32: k=128, hidden=131072 (very large)"},
+    // {4096, 32, 0, c10::ScalarType::Float, false, "FP32: k=32, hidden=4096"},
+    // {8192, 32, 0, c10::ScalarType::Float, false, "FP32: k=32, hidden=8192"},
+    {16384, 64, 0, torch::kFloat32, false, "FP32: k=64, hidden=16384"},
+    {32768, 64, 0, torch::kFloat32, false, "FP32: k=64, hidden=32768"},
+    {65536, 128, 0, torch::kFloat32, false, "FP32: k=128, hidden=65536 (very large)"},
+    {131072, 128, 0, torch::kFloat32, false, "FP32: k=128, hidden=131072 (very large)"},
 
     // Large k values (close to hidden_dim)
-    {256, 200, 0, TensorDType::FP32, false, "FP32: k=200, hidden=256 (k close to hidden_dim)"},
-    {512, 200, 0, TensorDType::FP32, false, "FP32: k=400, hidden=512 (k close to hidden_dim)"},
+    {256, 200, 0, torch::kFloat32, false, "FP32: k=200, hidden=256 (k close to hidden_dim)"},
+    {512, 200, 0, torch::kFloat32, false, "FP32: k=400, hidden=512 (k close to hidden_dim)"},
 
     // ========== BF16 Tests ==========
-    {128, 1, 0, TensorDType::BF16, false, "BF16: k=1, hidden=128"},
-    {128, 4, 0, TensorDType::BF16, false, "BF16: k=4, hidden=128"},
-    {128, 10, 0, TensorDType::BF16, false, "BF16: k=10, hidden=128"},
-    {256, 16, 0, TensorDType::BF16, false, "BF16: k=16, hidden=256"},
-    {1024, 32, 0, TensorDType::BF16, false, "BF16: k=32, hidden=1024"},
-    {4096, 32, 0, TensorDType::BF16, false, "BF16: k=32, hidden=4096"},
-    {16384, 64, 0, TensorDType::BF16, false, "BF16: k=64, hidden=16384"},
-    {65536, 128, 0, TensorDType::BF16, false, "BF16: k=128, hidden=65536 (very large)"},
+    {128, 1, 0, torch::kBFloat16, false, "BF16: k=1, hidden=128"},
+    {128, 4, 0, torch::kBFloat16, false, "BF16: k=4, hidden=128"},
+    {128, 10, 0, torch::kBFloat16, false, "BF16: k=10, hidden=128"},
+    {256, 16, 0, torch::kBFloat16, false, "BF16: k=16, hidden=256"},
+    {1024, 32, 0, torch::kBFloat16, false, "BF16: k=32, hidden=1024"},
+    {4096, 32, 0, torch::kBFloat16, false, "BF16: k=32, hidden=4096"},
+    {16384, 64, 0, torch::kBFloat16, false, "BF16: k=64, hidden=16384"},
+    {65536, 128, 0, torch::kBFloat16, false, "BF16: k=128, hidden=65536 (very large)"},
 
     // ========== Softmax Renormalization Tests (for MoE gating) ==========
-    {64, 2, 0, TensorDType::FP32, true, "FP32 Renorm: k=2, hidden=64"},
-    {64, 4, 0, TensorDType::FP32, true, "FP32 Renorm: k=4, hidden=64"},
-    {64, 8, 0, TensorDType::FP32, true, "FP32 Renorm: k=8, hidden=64"},
-    {128, 8, 0, TensorDType::FP32, true, "FP32 Renorm: k=8, hidden=128"},
-    {256, 16, 0, TensorDType::FP32, true, "FP32 Renorm: k=16, hidden=256"},
-    {1024, 32, 0, TensorDType::FP32, true, "FP32 Renorm: k=32, hidden=1024"},
-    {8192, 64, 0, TensorDType::FP32, true, "FP32 Renorm: k=64, hidden=8192"},
+    {64, 2, 0, torch::kFloat32, true, "FP32 Renorm: k=2, hidden=64"},
+    {64, 4, 0, torch::kFloat32, true, "FP32 Renorm: k=4, hidden=64"},
+    {64, 8, 0, torch::kFloat32, true, "FP32 Renorm: k=8, hidden=64"},
+    {128, 8, 0, torch::kFloat32, true, "FP32 Renorm: k=8, hidden=128"},
+    {256, 16, 0, torch::kFloat32, true, "FP32 Renorm: k=16, hidden=256"},
+    {1024, 32, 0, torch::kFloat32, true, "FP32 Renorm: k=32, hidden=1024"},
+    {8192, 64, 0, torch::kFloat32, true, "FP32 Renorm: k=64, hidden=8192"},
 
     // ========== Batched Tests ==========
-    {128, 8, 2, TensorDType::FP32, false, "FP32 Batched: batch=2, k=8, hidden=128"},
-    {128, 8, 4, TensorDType::FP32, false, "FP32 Batched: batch=4, k=8, hidden=128"},
-    {128, 16, 8, TensorDType::FP32, false, "FP32 Batched: batch=8, k=16, hidden=128"},
-    {512, 16, 4, TensorDType::FP32, false, "FP32 Batched: batch=4, k=16, hidden=512"},
-    {1024, 32, 4, TensorDType::FP32, false, "FP32 Batched: batch=4, k=32, hidden=1024"},
-    {4096, 32, 2, TensorDType::FP32, false, "FP32 Batched: batch=2, k=32, hidden=4096"},
-    {16384, 64, 2, TensorDType::FP32, false, "FP32 Batched: batch=2, k=64, hidden=16384"},
+    {128, 8, 2, torch::kFloat32, false, "FP32 Batched: batch=2, k=8, hidden=128"},
+    {128, 8, 4, torch::kFloat32, false, "FP32 Batched: batch=4, k=8, hidden=128"},
+    {128, 16, 8, torch::kFloat32, false, "FP32 Batched: batch=8, k=16, hidden=128"},
+    {512, 16, 4, torch::kFloat32, false, "FP32 Batched: batch=4, k=16, hidden=512"},
+    {1024, 32, 4, torch::kFloat32, false, "FP32 Batched: batch=4, k=32, hidden=1024"},
+    {4096, 32, 2, torch::kFloat32, false, "FP32 Batched: batch=2, k=32, hidden=4096"},
+    {16384, 64, 2, torch::kFloat32, false, "FP32 Batched: batch=2, k=64, hidden=16384"},
 
-    {128, 8, 4, TensorDType::BF16, false, "BF16 Batched: batch=4, k=8, hidden=128"},
-    {1024, 16, 4, TensorDType::BF16, false, "BF16 Batched: batch=4, k=16, hidden=1024"},
-    {8192, 32, 2, TensorDType::BF16, false, "BF16 Batched: batch=2, k=32, hidden=8192"},
+    {128, 8, 4, torch::kBFloat16, false, "BF16 Batched: batch=4, k=8, hidden=128"},
+    {1024, 16, 4, torch::kBFloat16, false, "BF16 Batched: batch=4, k=16, hidden=1024"},
+    {8192, 32, 2, torch::kBFloat16, false, "BF16 Batched: batch=2, k=32, hidden=8192"},
 };
 
 // ============================================================================
@@ -114,8 +113,8 @@ static const std::vector<TopKTestConfig> test_configs = {
 template<typename TorchScalar, typename TensorScalar>
 bool run_topk_test(const TopKTestConfig& config) {
     // Determine torch dtype
-    torch::ScalarType torch_dtype = (config.dtype == TensorDType::FP32) ? torch::kFloat32 : torch::kBFloat16;
-    const auto options = torch::TensorOptions().dtype(torch_dtype).device(torch::kCUDA);
+    const torch::ScalarType torch_dtype = config.dtype;
+    const auto options = torch::TensorOptions().dtype(config.dtype).device(torch::kCUDA);
 
     bool is_batched = (config.batch_size > 0);
 
@@ -145,8 +144,7 @@ bool run_topk_test(const TopKTestConfig& config) {
         }
 
         // Build custom tensors
-        custom::Tensor logits_custom = from_torch_tensor(logits);
-        logits_custom.dtype = config.dtype;
+        at::Tensor logits_custom = (logits);
 
         std::vector<size_t> output_dims;
         if (is_batched) {
@@ -155,8 +153,8 @@ bool run_topk_test(const TopKTestConfig& config) {
             output_dims = {config.k};
         }
 
-        custom::Tensor output_indices = custom::empty(output_dims, TensorDType::INT32, 0);
-        custom::Tensor output_values = custom::empty(output_dims, config.dtype, 0);
+        at::Tensor output_indices = custom::empty(output_dims, from_torch_type(torch::kInt32), 0);
+        at::Tensor output_values = custom::empty(output_dims, from_torch_type(config.dtype), 0);
 
         // Run kernel
         tiny_infer::kernels::topk_logits(logits_custom, output_indices, output_values,
@@ -179,13 +177,13 @@ bool run_topk_test(const TopKTestConfig& config) {
 
                 // Extract this batch's output
                 torch::Tensor batch_actual_values = torch::from_blob(
-                    output_values.get_data<TensorScalar>() + b * config.k,
+                    output_values.data_ptr<TensorScalar>() + b * config.k,
                     {static_cast<int64_t>(config.k)},
                     torch::TensorOptions().device(torch::kCUDA).dtype(torch_dtype)
                 ).clone();
 
                 // For BF16, convert to FP32 for comparison
-                if (config.dtype == TensorDType::BF16) {
+                if (config.dtype == torch::kBFloat16) {
                     batch_expected_values = batch_expected_values.to(torch::kFloat32);
                     batch_actual_values = batch_actual_values.to(torch::kFloat32);
                 }
@@ -196,8 +194,8 @@ bool run_topk_test(const TopKTestConfig& config) {
                 batch_expected_values = std::get<0>(expected_out);
 
                
-                float atol = (config.dtype == TensorDType::FP32) ? 1e-4f : 1e-2f;
-                float rtol = (config.dtype == TensorDType::FP32) ? 1e-4f : 1e-2f;
+                float atol = (config.dtype == torch::kFloat32) ? 1e-4f : 1e-2f;
+                float rtol = (config.dtype == torch::kFloat32) ? 1e-4f : 1e-2f;
 
                 bool batch_pass = check_tensor_close(batch_expected_values, batch_actual_values, atol, rtol);
                 if (!batch_pass) {
@@ -207,13 +205,13 @@ bool run_topk_test(const TopKTestConfig& config) {
             }
         } else {
             // Non-batched verification
-            if (config.dtype == TensorDType::BF16) {
+            if (config.dtype == torch::kBFloat16) {
                 // Convert both to FP32 for comparison
                 expected_values = expected_values.to(torch::kFloat32);
                 test_utils::inspect_tensor(output_indices, 15);
                 test_utils::inspect_tensor(output_values, 15);
                 torch::Tensor actual_values_torch = torch::from_blob(
-                    output_values.get_data<__nv_bfloat16>(),
+                    output_values.data_ptr<__nv_bfloat16>(),
                     {static_cast<int64_t>(config.k)},
                     torch::TensorOptions().device(torch::kCUDA).dtype(torch::kBFloat16)
                 ).clone().to(torch::kFloat32);
@@ -229,7 +227,7 @@ bool run_topk_test(const TopKTestConfig& config) {
             } else {
                 // FP32 comparison
                 torch::Tensor actual_values_torch = torch::from_blob(
-                    output_values.get_data<TensorScalar>(),
+                    output_values.data_ptr<TensorScalar>(),
                     {static_cast<int64_t>(config.k)},
                     torch::TensorOptions().device(torch::kCUDA).dtype(torch_dtype)
                 ).clone();
@@ -245,7 +243,7 @@ bool run_topk_test(const TopKTestConfig& config) {
             // Additional check for renormalization: values should sum to ~1.0
             if (config.renormalize && pass) {
                 torch::Tensor actual_values_torch = torch::from_blob(
-                    output_values.get_data<TensorScalar>(),
+                    output_values.data_ptr<TensorScalar>(),
                     {static_cast<int64_t>(config.k)},
                     torch::TensorOptions().device(torch::kCUDA).dtype(torch_dtype)
                 ).clone();
@@ -284,9 +282,9 @@ int main() {
         printf("Testing: %s\n", config.description);
 
         bool result = false;
-        if (config.dtype == TensorDType::FP32) {
+        if (config.dtype == torch::kFloat32) {
             result = run_topk_test<float, float>(config);
-        } else if (config.dtype == TensorDType::BF16) {
+        } else if (config.dtype == torch::kBFloat16) {
             result = run_topk_test<c10::BFloat16, __nv_bfloat16>(config);
         }
 

@@ -22,10 +22,10 @@ struct MLP : Block {
         down_proj.print();
         gate_proj.print();
     }
-    custom::Tensor forward(custom::Tensor & input, std::optional<custom::Tensor>& residual, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, cudaStream_t stream);
+    at::Tensor forward(at::Tensor & input, std::optional<at::Tensor>& residual, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, cudaStream_t stream);
     explicit MLP()  = default;
-    explicit MLP(custom::Tensor up_weight, std::optional<custom::Tensor> up_bias, custom::Tensor down_weight,
-        std::optional<custom::Tensor> down_bias, custom::Tensor gate_weight, std::optional<custom::Tensor> gate_bias)  :
+    explicit MLP(at::Tensor up_weight, std::optional<at::Tensor> up_bias, at::Tensor down_weight,
+        std::optional<at::Tensor> down_bias, at::Tensor gate_weight, std::optional<at::Tensor> gate_bias)  :
         up_proj(up_weight, std::move(up_bias)), down_proj(down_weight, std::move(down_bias)), gate_proj(gate_weight, std::move(gate_bias)) {
             this->device = this->up_proj.device;
             this->dtype = this->up_proj.dtype;

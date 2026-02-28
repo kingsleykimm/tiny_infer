@@ -29,7 +29,6 @@
 // RMSNorm: kernels::zc_rmsnorm(inp, out, dim, stream, ...) with optional out for in-place vs out-of-place
 
 using test_utils::check_tensor_close;
-using test_utils::from_torch_tensor;
 using test_utils::shape_to_string;
 
 // ============================================================================
@@ -38,7 +37,7 @@ using test_utils::shape_to_string;
 
 struct RMSNormTestConfig {
     std::vector<int64_t> shape;
-    TensorDType dtype;
+    torch::ScalarType dtype;
     bool is_postnorm;
     bool is_residual;
     bool is_affine;
@@ -77,7 +76,7 @@ static std::vector<RMSNormTestConfig> generate_test_configs() {
                         
                         configs.push_back({
                             shape,
-                            TensorDType::FP32,
+                            torch::kFloat32,
                             is_postnorm,
                             is_residual,
                             is_affine,
@@ -106,7 +105,7 @@ static std::vector<RMSNormTestConfig> generate_test_configs() {
                         
                         configs.push_back({
                             shape,
-                            TensorDType::BF16,
+                            torch::kBFloat16,
                             is_postnorm,
                             is_residual,
                             is_affine,
@@ -130,7 +129,7 @@ static const std::vector<RMSNormTestConfig> test_configs = generate_test_configs
 
 struct L2NormTestConfig {
     std::vector<int64_t> shape;
-    TensorDType dtype;
+    torch::ScalarType dtype;
     bool has_output;  // true = out-of-place, false = in-place
     const char* description;
 };
@@ -148,7 +147,7 @@ static std::vector<L2NormTestConfig> generate_l2norm_test_configs() {
             
             configs.push_back({
                 shape,
-                TensorDType::FP32,
+                torch::kFloat32,
                 has_output,
                 strdup(desc.c_str())
             });
@@ -164,7 +163,7 @@ static std::vector<L2NormTestConfig> generate_l2norm_test_configs() {
             
             configs.push_back({
                 shape,
-                TensorDType::BF16,
+                torch::kBFloat16,
                 has_output,
                 strdup(desc.c_str())
             });
@@ -183,8 +182,8 @@ static const std::vector<L2NormTestConfig> l2norm_test_configs = generate_l2norm
 template<typename TorchScalar, typename TensorScalar>
 bool run_rmsnorm_test(const RMSNormTestConfig& config) {
     // Determine torch dtype
-    torch::ScalarType torch_dtype = (config.dtype == TensorDType::FP32) ? torch::kFloat32 : torch::kBFloat16;
-    const auto options = torch::TensorOptions().dtype(torch_dtype).device(torch::kCUDA);
+    torch::ScalarType torch_dtype = config.dtype;
+    const auto options = torch::TensorOptions().dtype(config.dtype).device(torch::kCUDA);
     
     try {
         // Create input tensor
@@ -203,17 +202,17 @@ bool run_rmsnorm_test(const RMSNormTestConfig& config) {
         }
         
         // Create affine weights if needed
-        std::optional<custom::Tensor> affines = std::nullopt;
+        std::optional<at::Tensor> affines = std::nullopt;
         if (config.is_affine) {
             // Weights should be FP32 for BF16 computation
-            auto weight_dtype = (config.dtype == TensorDType::BF16) ? torch::kFloat32 : torch_dtype;
+            auto weight_dtype = (config.dtype == torch::kBFloat16) ? torch::kFloat32 : torch_dtype;
             torch::Tensor weights = torch::normal(0, 1, {config.shape.back()}, std::nullopt, 
                                                   torch::TensorOptions().dtype(weight_dtype).device(torch::kCUDA));
             
             // Compute reference using libtorch
             expected = torch::rms_norm(input, normalized_shape, weights, 1e-6);
             
-            custom::Tensor weight_tensor = from_torch_tensor(weights);
+            at::Tensor weight_tensor = (weights);
             affines.emplace(std::move(weight_tensor));
         } else {
             // Compute reference using libtorch without affine
@@ -221,15 +220,15 @@ bool run_rmsnorm_test(const RMSNormTestConfig& config) {
         }
         
         // Build custom tensors for kernel
-        custom::Tensor input_tensor = from_torch_tensor(pre_input);
-        std::optional<custom::Tensor> residual_tensor = std::nullopt;
+        at::Tensor input_tensor = (pre_input);
+        std::optional<at::Tensor> residual_tensor = std::nullopt;
         if (config.is_residual) {
-            residual_tensor.emplace(from_torch_tensor(residual));
+            residual_tensor.emplace((residual));
         }
         
-        std::optional<custom::Tensor> output_tensor = std::nullopt;
+        std::optional<at::Tensor> output_tensor = std::nullopt;
         if (config.has_output) {
-            custom::Tensor out = custom::empty_like(input_tensor);
+            at::Tensor out = custom::empty_like(input_tensor);
             output_tensor.emplace(std::move(out));
         }
         
@@ -239,12 +238,12 @@ bool run_rmsnorm_test(const RMSNormTestConfig& config) {
         CUDA_CHECK(cudaDeviceSynchronize());
         
         // Verify results
-        float atol = (config.dtype == TensorDType::FP32) ? 1e-4f : 1e-2f;
-        float rtol = (config.dtype == TensorDType::FP32) ? 1e-4f : 1e-2f;
+        float atol = (config.dtype == torch::kFloat32) ? 1e-4f : 1e-2f;
+        float rtol = (config.dtype == torch::kFloat32) ? 1e-4f : 1e-2f;
         
         bool pass = false;
-        custom::Tensor& result_tensor = config.has_output ? output_tensor.value() : input_tensor;
-        if (config.dtype == TensorDType::FP32) {
+        at::Tensor& result_tensor = config.has_output ? output_tensor.value() : input_tensor;
+        if (config.dtype == torch::kFloat32) {
             pass = check_tensor_close<float>(expected, result_tensor, atol, rtol);
         } else {
             pass = check_tensor_close<__nv_bfloat16>(expected, result_tensor, atol, rtol);
@@ -261,8 +260,8 @@ bool run_rmsnorm_test(const RMSNormTestConfig& config) {
 template<typename TorchScalar, typename TensorScalar>
 bool run_l2norm_test(const L2NormTestConfig& config) {
     // Determine torch dtype
-    torch::ScalarType torch_dtype = (config.dtype == TensorDType::FP32) ? torch::kFloat32 : torch::kBFloat16;
-    const auto options = torch::TensorOptions().dtype(torch_dtype).device(torch::kCUDA);
+    torch::ScalarType torch_dtype = config.dtype;
+    const auto options = torch::TensorOptions().dtype(config.dtype).device(torch::kCUDA);
     
     try {
         // Create input tensor
@@ -275,12 +274,12 @@ bool run_l2norm_test(const L2NormTestConfig& config) {
         torch::Tensor expected = input / (square_sum + 1e-6f);
         
         // Build custom tensors for kernel
-        custom::Tensor input_tensor = from_torch_tensor(input_copy);
-        std::optional<custom::Tensor> output_tensor = std::nullopt;
+        at::Tensor input_tensor = (input_copy);
+        std::optional<at::Tensor> output_tensor = std::nullopt;
         
         if (config.has_output) {
             // Out-of-place: create output tensor
-            custom::Tensor out = custom::empty_like(input_tensor);
+            at::Tensor out = custom::empty_like(input_tensor);
             output_tensor.emplace(std::move(out));
         }
         
@@ -290,13 +289,13 @@ bool run_l2norm_test(const L2NormTestConfig& config) {
         CUDA_CHECK(cudaDeviceSynchronize());
         
         // Verify results
-        float atol = (config.dtype == TensorDType::FP32) ? 1e-4f : 1e-2f;
-        float rtol = (config.dtype == TensorDType::FP32) ? 1e-4f : 1e-2f;
+        float atol = (config.dtype == torch::kFloat32) ? 1e-4f : 1e-2f;
+        float rtol = (config.dtype == torch::kFloat32) ? 1e-4f : 1e-2f;
         
         bool pass = false;
-        custom::Tensor& result_tensor = config.has_output ? output_tensor.value() : input_tensor;
+        at::Tensor& result_tensor = config.has_output ? output_tensor.value() : input_tensor;
         
-        if (config.dtype == TensorDType::FP32) {
+        if (config.dtype == torch::kFloat32) {
             pass = check_tensor_close<float>(expected, result_tensor, atol, rtol);
         } else {
             pass = check_tensor_close<__nv_bfloat16>(expected, result_tensor, atol, rtol);
@@ -331,9 +330,9 @@ int main() {
         printf("Testing: %s\n", config.description);
         
         bool result = false;
-        if (config.dtype == TensorDType::FP32) {
+        if (config.dtype == torch::kFloat32) {
             result = run_rmsnorm_test<float, float>(config);
-        } else if (config.dtype == TensorDType::BF16) {
+        } else if (config.dtype == torch::kBFloat16) {
             result = run_rmsnorm_test<c10::BFloat16, __nv_bfloat16>(config);
         }
         
@@ -355,9 +354,9 @@ int main() {
         printf("Testing: %s\n", config.description);
         
         bool result = false;
-        if (config.dtype == TensorDType::FP32) {
+        if (config.dtype == torch::kFloat32) {
             result = run_l2norm_test<float, float>(config);
-        } else if (config.dtype == TensorDType::BF16) {
+        } else if (config.dtype == torch::kBFloat16) {
             result = run_l2norm_test<c10::BFloat16, __nv_bfloat16>(config);
         }
         

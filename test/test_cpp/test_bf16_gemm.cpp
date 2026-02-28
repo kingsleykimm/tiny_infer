@@ -37,7 +37,6 @@
 #include <tiny_infer/utils/utils.h>
 
 using test_utils::check_tensor_close;
-using test_utils::from_torch_tensor;
 using test_utils::inspect_tensor;
 using test_utils::shape_to_string;
 
@@ -230,15 +229,15 @@ const char *gemm_type_to_string(GemmType type) {
 // ============================================================================
 
 bool test_bf16_normal(int64_t M, int64_t N, int64_t K, float atol, float rtol, bool verbose,
-                      TensorDType output_dtype = TensorDType::BF16) {
-  const char *dtype_str = (output_dtype == TensorDType::FP32) ? "FP32" : "BF16";
+                      c10::ScalarType output_dtype = c10::ScalarType::BFloat16) {
+  const char *dtype_str = (output_dtype == c10::ScalarType::Float) ? "FP32" : "BF16";
   std::cout << "\n=== Testing BF16 Normal GEMM (output=" << dtype_str << "): M=" << M << ", N=" << N << ", K=" << K
             << " ===\n";
 
   try {
     torch::Device device = torch::kCUDA;
     torch::TensorOptions bf16_options = torch::TensorOptions().dtype(torch::kBFloat16).device(device);
-    bool fp32_output = (output_dtype == TensorDType::FP32);
+    bool fp32_output = (output_dtype == c10::ScalarType::Float);
     torch::TensorOptions d_options =
         fp32_output ? torch::TensorOptions().dtype(torch::kFloat32).device(device) : bf16_options;
     cudaStream_t stream;
@@ -257,20 +256,14 @@ bool test_bf16_normal(int64_t M, int64_t N, int64_t K, float atol, float rtol, b
       std::cout << "B_bf16 shape: " << shape_to_string(B_bf16.sizes().vec()) << "\n";
     }
 
-    custom::Tensor A_custom = from_torch_tensor(A_bf16);
-    A_custom.dtype = TensorDType::BF16;
-    A_custom.major = Major::K;
+    at::Tensor A_custom = (A_bf16);
 
-    custom::Tensor B_custom = from_torch_tensor(B_bf16);
-    B_custom.dtype = TensorDType::BF16;
-    B_custom.major = Major::K;
+    at::Tensor B_custom = (B_bf16);
 
     torch::Tensor D_torch = torch::empty({M, N}, d_options);
-    custom::Tensor D_custom = from_torch_tensor(D_torch);
-    D_custom.dtype = output_dtype;
-    D_custom.major = Major::K;
+    at::Tensor D_custom = (D_torch);
 
-    std::optional<custom::Tensor> C_opt = std::nullopt;
+    std::optional<at::Tensor> C_opt = std::nullopt;
     GemmType type = GemmType::Normal;
     std::string compiled_dims = "";
 
@@ -294,15 +287,15 @@ bool test_bf16_normal(int64_t M, int64_t N, int64_t K, float atol, float rtol, b
 }
 
 bool test_bf16_batched(int64_t M, int64_t N, int64_t K, int num_groups, float atol, float rtol, bool verbose,
-                       TensorDType output_dtype = TensorDType::BF16) {
-  const char *dtype_str = (output_dtype == TensorDType::FP32) ? "FP32" : "BF16";
+                       c10::ScalarType output_dtype = c10::ScalarType::BFloat16) {
+  const char *dtype_str = (output_dtype == c10::ScalarType::Float) ? "FP32" : "BF16";
   std::cout << "\n=== Testing BF16 Batched GEMM (output=" << dtype_str << "): M=" << M << ", N=" << N << ", K=" << K
             << ", Batches=" << num_groups << " ===\n";
 
   try {
     torch::Device device = torch::kCUDA;
     torch::TensorOptions bf16_options = torch::TensorOptions().dtype(torch::kBFloat16).device(device);
-    bool fp32_output = (output_dtype == TensorDType::FP32);
+    bool fp32_output = (output_dtype == c10::ScalarType::Float);
     torch::TensorOptions d_options =
         fp32_output ? torch::TensorOptions().dtype(torch::kFloat32).device(device) : bf16_options;
     cudaStream_t stream;
@@ -321,20 +314,14 @@ bool test_bf16_batched(int64_t M, int64_t N, int64_t K, int num_groups, float at
       std::cout << "B_bf16 shape: " << shape_to_string(B_bf16.sizes().vec()) << "\n";
     }
 
-    custom::Tensor A_custom = from_torch_tensor(A_bf16);
-    A_custom.dtype = TensorDType::BF16;
-    A_custom.major = Major::K;
+    at::Tensor A_custom = (A_bf16);
 
-    custom::Tensor B_custom = from_torch_tensor(B_bf16);
-    B_custom.dtype = TensorDType::BF16;
-    B_custom.major = Major::K;
+    at::Tensor B_custom = (B_bf16);
 
     torch::Tensor D_torch = torch::empty({num_groups, M, N}, d_options);
-    custom::Tensor D_custom = from_torch_tensor(D_torch);
-    D_custom.dtype = output_dtype;
-    D_custom.major = Major::K;
+    at::Tensor D_custom = (D_torch);
 
-    std::optional<custom::Tensor> C_opt = std::nullopt;
+    std::optional<at::Tensor> C_opt = std::nullopt;
     GemmType type = GemmType::Batched;
     std::string compiled_dims = "";
 
@@ -358,15 +345,15 @@ bool test_bf16_batched(int64_t M, int64_t N, int64_t K, int num_groups, float at
 }
 
 bool test_bf16_grouped_contiguous(int64_t M, int64_t N, int64_t K, int num_groups, float atol, float rtol, bool verbose,
-                                  TensorDType output_dtype = TensorDType::BF16) {
-  const char *dtype_str = (output_dtype == TensorDType::FP32) ? "FP32" : "BF16";
+                                  c10::ScalarType output_dtype = c10::ScalarType::BFloat16) {
+  const char *dtype_str = (output_dtype == c10::ScalarType::Float) ? "FP32" : "BF16";
   std::cout << "\n=== Testing BF16 Grouped Contiguous GEMM (output=" << dtype_str << "): M=" << M << ", N=" << N
             << ", K=" << K << ", Groups=" << num_groups << " ===\n";
 
   try {
     torch::Device device = torch::kCUDA;
     torch::TensorOptions bf16_options = torch::TensorOptions().dtype(torch::kBFloat16).device(device);
-    bool fp32_output = (output_dtype == TensorDType::FP32);
+    bool fp32_output = (output_dtype == c10::ScalarType::Float);
     torch::TensorOptions d_options =
         fp32_output ? torch::TensorOptions().dtype(torch::kFloat32).device(device) : bf16_options;
     cudaStream_t stream;
@@ -407,22 +394,16 @@ bool test_bf16_grouped_contiguous(int64_t M, int64_t N, int64_t K, int num_group
       std::cout << "Total M: " << total_M << "\n";
     }
 
-    custom::Tensor A_custom = from_torch_tensor(A_bf16);
-    A_custom.dtype = TensorDType::BF16;
-    A_custom.major = Major::K;
+    at::Tensor A_custom = (A_bf16);
 
-    custom::Tensor B_custom = from_torch_tensor(B_bf16);
-    B_custom.dtype = TensorDType::BF16;
-    B_custom.major = Major::K;
+    at::Tensor B_custom = (B_bf16);
 
     torch::Tensor D_torch = torch::empty({total_M, N}, d_options);
-    custom::Tensor D_custom = from_torch_tensor(D_torch);
-    D_custom.dtype = output_dtype;
-    D_custom.major = Major::K;
+    at::Tensor D_custom = (D_torch);
 
     int *grouped_layout = grouped_layout_tensor.data_ptr<int>();
 
-    std::optional<custom::Tensor> C_opt = std::nullopt;
+    std::optional<at::Tensor> C_opt = std::nullopt;
     GemmType type = GemmType::MGroupedContiguous;
     std::string compiled_dims = "";
 
@@ -461,15 +442,15 @@ bool test_bf16_grouped_contiguous(int64_t M, int64_t N, int64_t K, int num_group
 }
 
 bool test_bf16_grouped_masked(int64_t M, int64_t N, int64_t K, int num_groups, float atol, float rtol, bool verbose,
-                              TensorDType output_dtype = TensorDType::BF16) {
-  const char *dtype_str = (output_dtype == TensorDType::FP32) ? "FP32" : "BF16";
+                              c10::ScalarType output_dtype = c10::ScalarType::BFloat16) {
+  const char *dtype_str = (output_dtype == c10::ScalarType::Float) ? "FP32" : "BF16";
   std::cout << "\n=== Testing BF16 Grouped Masked GEMM (output=" << dtype_str << "): M=" << M << ", N=" << N
             << ", K=" << K << ", Groups=" << num_groups << " ===\n";
 
   try {
     torch::Device device = torch::kCUDA;
     torch::TensorOptions bf16_options = torch::TensorOptions().dtype(torch::kBFloat16).device(device);
-    bool fp32_output = (output_dtype == TensorDType::FP32);
+    bool fp32_output = (output_dtype == c10::ScalarType::Float);
     torch::TensorOptions d_options =
         fp32_output ? torch::TensorOptions().dtype(torch::kFloat32).device(device) : bf16_options;
     cudaStream_t stream;
@@ -496,20 +477,14 @@ bool test_bf16_grouped_masked(int64_t M, int64_t N, int64_t K, int num_groups, f
       std::cout << "grouped_layout shape: " << shape_to_string(grouped_layout_tensor.sizes().vec()) << "\n";
     }
 
-    custom::Tensor A_custom = from_torch_tensor(A_bf16);
-    A_custom.dtype = TensorDType::BF16;
-    A_custom.major = Major::K;
+    at::Tensor A_custom = (A_bf16);
 
-    custom::Tensor B_custom = from_torch_tensor(B_bf16);
-    B_custom.dtype = TensorDType::BF16;
-    B_custom.major = Major::K;
+    at::Tensor B_custom = (B_bf16);
 
     torch::Tensor D_torch = torch::empty({num_groups, max_M, N}, d_options);
-    custom::Tensor D_custom = from_torch_tensor(D_torch);
-    D_custom.dtype = output_dtype;
-    D_custom.major = Major::K;
+    at::Tensor D_custom = (D_torch);
 
-    std::optional<custom::Tensor> C_opt = std::nullopt;
+    std::optional<at::Tensor> C_opt = std::nullopt;
     GemmType type = GemmType::MGroupedMasked;
     std::string compiled_dims = "";
 
@@ -541,9 +516,7 @@ bool test_bf16_grouped_masked(int64_t M, int64_t N, int64_t K, int num_groups, f
       std::cout << "Final out shape: " << shape_to_string(out.sizes().vec()) << "\n";
     }
 
-    custom::Tensor out_custom = from_torch_tensor(out);
-    out_custom.dtype = output_dtype;
-    out_custom.major = Major::K;
+    at::Tensor out_custom = (out);
 
     bool passed = fp32_output ? check_tensor_close<float>(ref, out_custom, atol, rtol)
                               : check_tensor_close<__nv_bfloat16>(ref, out_custom, atol, rtol);
@@ -581,7 +554,7 @@ int main(int argc, char **argv) {
   int passed = 0, failed = 0;
   Compiler::init_static_vars(get_env<std::string>("LIBRARY_ROOT_PATH", ""), get_env<std::string>("CUDA_HOME_PATH"));
 
-  auto run_test = [&](const TestShape &shape, TensorDType output_dtype) {
+  auto run_test = [&](const TestShape &shape, c10::ScalarType output_dtype) {
     bool result = false;
 
     switch (config.gemm_type) {
@@ -628,16 +601,16 @@ int main(int argc, char **argv) {
     }
 
     for (const auto &shape : *shapes) {
-      run_test(shape, TensorDType::BF16);
+      run_test(shape, c10::ScalarType::BFloat16);
       if (config.test_fp32_output) {
-        run_test(shape, TensorDType::FP32);
+        run_test(shape, c10::ScalarType::Float);
       }
     }
   } else {
     TestShape shape = {config.M, config.N, config.K, config.num_groups, "Custom shape"};
-    run_test(shape, TensorDType::BF16);
+    run_test(shape, c10::ScalarType::BFloat16);
     if (config.test_fp32_output) {
-      run_test(shape, TensorDType::FP32);
+      run_test(shape, c10::ScalarType::Float);
     }
   }
 

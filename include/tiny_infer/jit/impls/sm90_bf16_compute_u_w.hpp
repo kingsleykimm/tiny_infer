@@ -96,33 +96,33 @@ static void __instantiate_kernel() {{
 };
 
 inline void sm90_bf16_compute_u_w(
-    custom::Tensor& k, // (batch_size, seq_len, num_k_heads, k_head_dim) or (total_seq_len, num_k_heads, k_head_dim)
-    custom::Tensor& v,
-    custom::Tensor& u,
-    custom::Tensor& w, 
-    custom::Tensor& beta, // NOTE: (batch_size, num_v_heads), or (len(cu_seqlens) -1, num_v_heads) - we don't use a seqlen tensor here
-    std::optional<custom::Tensor>& gate,
+    at::Tensor& k, // (batch_size, seq_len, num_k_heads, k_head_dim) or (total_seq_len, num_k_heads, k_head_dim)
+    at::Tensor& v,
+    at::Tensor& u,
+    at::Tensor& w, 
+    at::Tensor& beta, // NOTE: (batch_size, num_v_heads), or (len(cu_seqlens) -1, num_v_heads) - we don't use a seqlen tensor here
+    std::optional<at::Tensor>& gate,
     const std::string& compiled_dims,   
     cudaStream_t stream,
-    std::optional<custom::Tensor>& cu_seqlens,
-    std::optional<custom::Tensor>& chunk_indices,
+    std::optional<at::Tensor>& cu_seqlens,
+    std::optional<at::Tensor>& chunk_indices,
     const uint32_t chunk_size = 64
 ) {
     bool is_var_len = cu_seqlens.has_value();
 
-    HOST_ASSERT(beta.major == Major::MN, "Beta must be in MN major");
-    HOST_ASSERT(!gate.has_value() || gate.value().major == Major::MN, "Gate must be in MN major");
+    HOST_ASSERT(major_of(beta) == Major::MN, "Beta must be in MN major");
+    HOST_ASSERT(!gate.has_value() || major_of(gate.value()) == Major::MN, "Gate must be in MN major");
     // HOST_ASSERT(beta.size(-1) >= 8, "Number of beta heads must be at least 8 for TMA load requirements, gmem_stride must be at least 8 * 2 = 16");
 
     
     if (is_var_len) {
         // Variable length sequences: tensors are (total_seq_len, num_heads, head_dim)
-        HOST_ASSERT(k.ndim == 3 && v.ndim == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
+        HOST_ASSERT(k.dim() == 3 && v.dim() == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
 
         // beta shape should be (total_num_tokens, num_v_heads), strides are MN-major
-        HOST_ASSERT(beta.ndim == 2, "Beta must be 2D and match v dimensions");
-        custom::Tensor& cu_seqlens_tensor = cu_seqlens.value();
-        HOST_ASSERT(cu_seqlens_tensor.ndim == 1, "cu_seqlens must be a 1D tensor");
+        HOST_ASSERT(beta.dim() == 2, "Beta must be 2D and match v dimensions");
+        at::Tensor& cu_seqlens_tensor = cu_seqlens.value();
+        HOST_ASSERT(cu_seqlens_tensor.dim() == 1, "cu_seqlens must be a 1D tensor");
         
         const uint32_t batch_size = static_cast<uint32_t>(cu_seqlens_tensor.size(0) - 1);
         const uint32_t total_seq_len = static_cast<uint32_t>(k.size(0));
@@ -164,8 +164,8 @@ inline void sm90_bf16_compute_u_w(
             1  // num_multicast
         };
         // cu_seqlens is already on device as a tensor
-        int* d_cu_seqlens = cu_seqlens_tensor.get_data<int>();
-        int * d_chunk_indices = chunk_indices->get_data<int>();
+        int* d_cu_seqlens = cu_seqlens_tensor.data_ptr<int>();
+        int * d_chunk_indices = chunk_indices->data_ptr<int>();
 
         // Build Args struct
         SM90_BF16_GDN_Compute_U_W_Runtime::Args args;
@@ -194,10 +194,10 @@ inline void sm90_bf16_compute_u_w(
         args.cu_seqlens = d_cu_seqlens;
         args.compiled_dims = compiled_dims;
         args.launch_config = launch_config;
-        args.U_ptr = u.get_data<__nv_bfloat16>();
-        args.W_ptr = w.get_data<__nv_bfloat16>();
-        args.beta_ptr = beta.get_data<__nv_bfloat16>();
-        args.gate_ptr = gate.has_value() ? gate.value().get_data<float>() : nullptr;
+        args.U_ptr = u.data_ptr<__nv_bfloat16>();
+        args.W_ptr = w.data_ptr<__nv_bfloat16>();
+        args.beta_ptr = beta.data_ptr<__nv_bfloat16>();
+        args.gate_ptr = gate.has_value() ? gate.value().data_ptr<float>() : nullptr;
         args.use_gating = gate.has_value();
         args.beta_stride = beta.size(0);
         args.gate_stride = gate.has_value() ? gate->size(0) : 0;
@@ -209,8 +209,8 @@ inline void sm90_bf16_compute_u_w(
     }
     else {
         // Fixed length sequences: tensors are (batch_size, seq_len, num_heads, head_dim)
-        HOST_ASSERT(k.ndim == 4 && v.ndim == 4, "Fixed length expects 4D tensors (batch, seq, heads, dim)");
-        HOST_ASSERT(beta.ndim == 3 && beta.size(0) == v.size(0), "Beta must be 3D");
+        HOST_ASSERT(k.dim() == 4 && v.dim() == 4, "Fixed length expects 4D tensors (batch, seq, heads, dim)");
+        HOST_ASSERT(beta.dim() == 3 && beta.size(0) == v.size(0), "Beta must be 3D");
 
         const uint32_t batch_size = static_cast<uint32_t>(k.size(0));
         const uint32_t seq_len = static_cast<uint32_t>(k.size(1));
@@ -280,8 +280,8 @@ inline void sm90_bf16_compute_u_w(
         args.U_ptr = nullptr;
         args.W_ptr = nullptr;
         args.use_gating = gate.has_value();
-        args.beta_ptr = beta.get_data<__nv_bfloat16>();
-        args.gate_ptr = gate.has_value() ? gate.value().get_data<float>() : nullptr;
+        args.beta_ptr = beta.data_ptr<__nv_bfloat16>();
+        args.gate_ptr = gate.has_value() ? gate.value().data_ptr<float>() : nullptr;
         args.beta_stride = beta.size(1); // 2nd dimension is the seq_len (padded for alignment)
         args.gate_stride = gate.has_value() ? gate->size(1) : 0;
         // Generate, build, and launch kernel

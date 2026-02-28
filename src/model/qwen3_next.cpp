@@ -153,8 +153,8 @@ std::unique_ptr<Qwen3NextModel> Qwen3NextModel::load_model(const std::string& mo
 }
 
 struct Qwen3NextGDNParams {
-    custom::Tensor input;
-    custom::Tensor cu_seqlens;
+    at::Tensor input;
+    at::Tensor cu_seqlens;
     const Qwen3NextDynamicCache dynamic_cache;
     GenerationConfig generation_config;
     int num_actual_tokens;
@@ -164,16 +164,16 @@ struct Qwen3NextGDNParams {
 };
 
 
-custom::Tensor Qwen3NextGatedDeltaNet::forward(
-    custom::Tensor& input,
+at::Tensor Qwen3NextGatedDeltaNet::forward(
+    at::Tensor& input,
     const Qwen3NextDynamicCache& dynamic_cache,
-    std::optional<custom::Tensor> & cu_seqlens, // has to be a device pointer
-    std::optional<custom::Tensor> & chunk_indices,
-    std::optional<custom::Tensor> & cu_chunks,
-    std::optional<custom::Tensor> & num_accepted_tokens,
+    std::optional<at::Tensor> & cu_seqlens, // has to be a device pointer
+    std::optional<at::Tensor> & chunk_indices,
+    std::optional<at::Tensor> & cu_chunks,
+    std::optional<at::Tensor> & num_accepted_tokens,
     StreamPool& streams) {
-        int batch_size = input.shape[0];
-    int seq_len = input.shape[1];
+        int batch_size = input.size(0);
+    int seq_len = input.size(1);
     cudaStream_t stream_0;
     streams.fetchStream(stream_0);
 
@@ -181,9 +181,9 @@ custom::Tensor Qwen3NextGatedDeltaNet::forward(
     
     auto& cache_layer =  dynamic_cache.linear_attention_layers[this->layer_idx];
     // check is decode or not
-    const bool& is_varlen = input.ndim == 2;
+    const bool& is_varlen = input.dim() == 2;
     
-    HOST_ASSERT(is_varlen && cu_seqlens->shape[0] > 0, "cu_seqlens must be a 1D tensor for varlen inputs");
+    HOST_ASSERT(is_varlen && cu_seqlens->size(0) > 0, "cu_seqlens must be a 1D tensor for varlen inputs");
 
     // perform linear passes first
     cudaStream_t qkvz_linear_stream;
@@ -193,8 +193,8 @@ custom::Tensor Qwen3NextGatedDeltaNet::forward(
     streams.fetchStream(ba_linear_stream);
     auto workspace = cublas_holder->cublas_workspace;
     auto workspace_size = cublas_holder->workspace_size;
-    custom::Tensor qkvz = this->qkvz_proj.forward(input, *cublas_holder->handle_ptr, (std::byte *) workspace, workspace_size, qkvz_linear_stream);
-    custom::Tensor ba = this->ba_proj.forward(input, *cublas_holder->handle_ptr, (std::byte *) workspace, workspace_size, ba_linear_stream);
+    at::Tensor qkvz = this->qkvz_proj.forward(input, *cublas_holder->handle_ptr, (std::byte *) workspace, workspace_size, qkvz_linear_stream);
+    at::Tensor ba = this->ba_proj.forward(input, *cublas_holder->handle_ptr, (std::byte *) workspace, workspace_size, ba_linear_stream);
 
 
     /* qkvz is of shape (..., num_k_heads * k_head_dim * 2 + num_v_heaads * v_head_dim)
@@ -210,11 +210,6 @@ custom::Tensor Qwen3NextGatedDeltaNet::forward(
         b : (..., self.num_k_heads, self.group_size),
         a : (..., self.num_k_heads, self.group_size))
     */
-    std::vector<size_t> new_qkvz_shape = qkvz.sizes();
-    new_qkvz_shape.pop_back();
-    new_qkvz_shape.push_back(this->num_k_heads);
-    new_qkvz_shape.push_back(2 * this->k_head_dim + 2 * this->v_head_dim * this->group_size);
-
     std::vector<size_t> split_qkvz_shape = {
         this->k_head_dim,
         this->k_head_dim,
@@ -227,65 +222,59 @@ custom::Tensor Qwen3NextGatedDeltaNet::forward(
         this->group_size,
     };
 
-    std::vector<size_t> new_ba_shape = ba.sizes();
-    new_ba_shape.pop_back();
-    new_ba_shape.push_back(this->num_k_heads);
-    new_ba_shape.push_back(2 * this->group_size);
+    std::vector<at::Tensor> qkvz_splits = custom::split(qkvz, split_qkvz_shape, is_varlen ? 2 : 3, stream_0);
+    std::vector<at::Tensor> ba_splits = custom::split(ba, split_ba_shape, is_varlen ? 2 : 3, stream_0);
 
+    at::Tensor &query = qkvz_splits[0];
+    at::Tensor& key = qkvz_splits[1];
+    at::Tensor& value = qkvz_splits[2];
+    at::Tensor& z_gate = qkvz_splits[3];
 
-    std::vector<custom::Tensor> qkvz_splits = custom::split(qkvz, split_qkvz_shape, is_varlen ? 2 : 3, stream_0);
-    std::vector<custom::Tensor> ba_splits = custom::split(ba, split_ba_shape, is_varlen ? 2 : 3, stream_0);
-
-    custom::Tensor &query = qkvz_splits[0];
-    custom::Tensor& key = qkvz_splits[1];
-    custom::Tensor& value = qkvz_splits[2];
-    custom::Tensor& z_gate = qkvz_splits[3];
-
-    custom::Tensor &b  = ba_splits[0];
-    custom::Tensor &a = ba_splits[1];
+    at::Tensor &b  = ba_splits[0];
+    at::Tensor &a = ba_splits[1];
 
     if (is_varlen) {
         // value is of shape (total_tokens, num_k_heads, head_dim * group_size)
-        value.reshape({value.size(0), this->num_v_heads * this->v_head_dim});
-        query.reshape({query.size(0), this->num_k_heads * this->k_head_dim});
-        key.reshape({key.size(0), this->num_k_heads * this->k_head_dim});
-        z_gate.reshape({z_gate.size(0), this->num_v_heads, this->v_head_dim});
-        b.reshape({b.size(0), this->num_v_heads});
-        a.reshape({a.size(0), this->num_v_heads});
+        value = value.reshape({value.size(0), this->num_v_heads * this->v_head_dim});
+        query = query.reshape({query.size(0), this->num_k_heads * this->k_head_dim});
+        key = key.reshape({key.size(0), this->num_k_heads * this->k_head_dim});
+        z_gate = z_gate.reshape({z_gate.size(0), this->num_v_heads, this->v_head_dim});
+        b = b.reshape({b.size(0), this->num_v_heads});
+        a = a.reshape({a.size(0), this->num_v_heads});
     }
     else {
         // value is of shape (batch_size, seq_len, num_k_heads, head_dim * group_size)
-        value.reshape({value.size(0), value.size(1), this->num_v_heads * this->v_head_dim});
-        query.reshape({query.size(0), query.size(1), this->num_k_heads * this->k_head_dim});
-        key.reshape({key.size(0), key.size(1), this->num_k_heads * this->k_head_dim});
-        z_gate.reshape({z_gate.size(0), z_gate.size(1), this->num_v_heads * this->v_head_dim});
+        value = value.reshape({value.size(0), value.size(1), this->num_v_heads * this->v_head_dim});
+        query = query.reshape({query.size(0), query.size(1), this->num_k_heads * this->k_head_dim});
+        key = key.reshape({key.size(0), key.size(1), this->num_k_heads * this->k_head_dim});
+        z_gate = z_gate.reshape({z_gate.size(0), z_gate.size(1), this->num_v_heads * this->v_head_dim});
         // b and a are of shape (batch_size, seq_len, num_k_heads, group_size), reshape to num_v_heads
-        b.reshape({b.size(0), b.size(1), this->num_v_heads});
-        a.reshape({a.size(0), a.size(1), this->num_v_heads});
+        b = b.reshape({b.size(0), b.size(1), this->num_v_heads});
+        a = a.reshape({a.size(0), a.size(1), this->num_v_heads});
     }
 
-    custom::Tensor mixed_qkv = custom::concat({&query, &key, &value}, -1, stream_0);
+    at::Tensor mixed_qkv = custom::concat(std::vector<at::Tensor*>{&query, &key, &value}, -1, stream_0);
     // conv layer here
     bool has_conv = cache_layer->conv_state.has_value() && seq_len == 1;
-    std::optional<custom::Tensor> new_conv_state = std::make_optional(custom::empty_like(cache_layer->conv_state.value()));
+    std::optional<at::Tensor> new_conv_state = std::make_optional(custom::empty_like(cache_layer->conv_state.value()));
 
     if (dynamic_cache.inference_mode == InferenceMode::Prefill) {
         if (is_varlen) {
-            std::optional<custom::Tensor> bias = std::nullopt;
-            std::optional<custom::Tensor> seq_idx_tensor = std::nullopt;
+            std::optional<at::Tensor> bias = std::nullopt;
+            std::optional<at::Tensor> seq_idx_tensor = std::nullopt;
             mixed_qkv = tiny_infer::kernels::causal_conv1d_varlen_fwd(mixed_qkv, conv1d.storage, bias, cu_seqlens.value(), cache_layer->conv_state, 
                 new_conv_state, this->conv1d_kernel_width, true, stream_0);
         }
         else {
-            std::optional<custom::Tensor> bias = std::nullopt;
-            std::optional<custom::Tensor> seq_idx_tensor = std::nullopt;
+            std::optional<at::Tensor> bias = std::nullopt;
+            std::optional<at::Tensor> seq_idx_tensor = std::nullopt;
             mixed_qkv = tiny_infer::kernels::causal_conv1d_channellast_fwd(mixed_qkv, conv1d.storage, bias, cache_layer->conv_state, 
                 new_conv_state, seq_idx_tensor, this->conv1d_kernel_width, true, stream_0);
         }
     }
     else if (dynamic_cache.inference_mode == InferenceMode::Decode || dynamic_cache.inference_mode == InferenceMode::SpecVerify) {
-        std::optional<custom::Tensor> nullopt = std::nullopt;
-        custom::Tensor mixed_qkv_output = custom::empty_like(mixed_qkv);
+        std::optional<at::Tensor> nullopt = std::nullopt;
+        at::Tensor mixed_qkv_output = custom::empty_like(mixed_qkv);
         // varlen NOT supported for this)
         tiny_infer::kernels::causal_conv1d_update(mixed_qkv, cache_layer->conv_state.value(), conv1d.storage, mixed_qkv_output, nullopt, nullopt, 
             nullopt, nullopt, nullopt, this->conv1d_kernel_width, true, stream_0);
@@ -296,18 +285,18 @@ custom::Tensor Qwen3NextGatedDeltaNet::forward(
         this->num_k_heads * this->k_head_dim,
         this->num_v_heads * this->v_head_dim,
     };
-    std::vector<custom::Tensor> mixed_qkv_splits = custom::split(mixed_qkv, split_mixed_qkv_shape, -1, stream_0);
-    // custom::Tensor& query = mixed_qkv_splits[0];
-    // custom::Tensor& key = mixed_qkv_splits[1];
-    // custom::Tensor& value = mixed_qkv_splits[2];
+    std::vector<at::Tensor> mixed_qkv_splits = custom::split(mixed_qkv, split_mixed_qkv_shape, -1, stream_0);
+    // at::Tensor& query = mixed_qkv_splits[0];
+    // at::Tensor& key = mixed_qkv_splits[1];
+    // at::Tensor& value = mixed_qkv_splits[2];
 
     auto [beta, g] = GatedDeltaNet::fused_gdn_gating(this->A_log.storage, this->dt_bias.storage, a, b, is_varlen, stream_0);
-    custom::Tensor attention_output;
-    custom::Tensor recurrent_state;
+    at::Tensor attention_output;
+    at::Tensor recurrent_state;
 
     if (dynamic_cache.inference_mode == InferenceMode::Prefill) {
         // initial state for prefill mode is zeroed out
-        std::optional<custom::Tensor> initial_state = std::nullopt;
+        std::optional<at::Tensor> initial_state = std::nullopt;
 
         auto [attention_output, recurrent_state] = GatedDeltaNet::chunked_forward(query, key, value, beta, g, initial_state,cu_seqlens,  chunk_indices, cu_chunks, stream_0);
         // attention_output = std::move(attention_output);
@@ -322,4 +311,3 @@ custom::Tensor Qwen3NextGatedDeltaNet::forward(
     
         return attention_output;
     }
-

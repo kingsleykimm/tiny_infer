@@ -38,9 +38,9 @@ class All2All {
             uint32_t expert_padding,
             uint32_t hidden_dim,
             std::optional<uint32_t> hidden_dim_scale,
-            TensorDType in_dtype,
-            TensorDType out_dtype,
-            std::optional<TensorDType> scale_dtype,
+            c10::ScalarType in_dtype,
+            c10::ScalarType out_dtype,
+            std::optional<c10::ScalarType> scale_dtype,
             uint32_t num_experts_per_token,
             std::optional<uint32_t> max_private_tokens_opt,
             std::optional<ParallelGroup> dp_group,
@@ -110,7 +110,7 @@ class All2All {
                 
                 token_dim_dispatch += ti_align(hidden_dim_scale.value() * get_type_size(scale_dtype.value()), 16);
 
-                HOST_ASSERT(scale_dtype.value() == TensorDType::FP32, "Only float scales supported");
+                HOST_ASSERT(scale_dtype.value() == c10::ScalarType::Float, "Only float scales supported");
             }
 
             // combine token dim is just the hidden dim, since the outputs of MoE kernels are unquantized
@@ -207,14 +207,14 @@ class All2All {
 
 
         void dispatch(
-            custom::Tensor& out_expert_num_tokens, // output counts per expert
-            custom::Tensor& out_expert_x, // inputs into the grouped gemm kenrel, with optional scale factors (to be quantized)
-            std::optional<custom::Tensor>& out_expert_x_scale,
-            custom::Tensor& dp_x, // input tokens to be dispatched
-            std::optional<custom::Tensor>& dp_x_scale, // input scale factors to be dispatched, we allow optionality in where the quantize kernel is inserted
-            custom::Tensor& indices,
-            custom::Tensor &weights,
-            std::optional<custom::Tensor>& bound_m,
+            at::Tensor& out_expert_num_tokens, // output counts per expert
+            at::Tensor& out_expert_x, // inputs into the grouped gemm kenrel, with optional scale factors (to be quantized)
+            std::optional<at::Tensor>& out_expert_x_scale,
+            at::Tensor& dp_x, // input tokens to be dispatched
+            std::optional<at::Tensor>& dp_x_scale, // input scale factors to be dispatched, we allow optionality in where the quantize kernel is inserted
+            at::Tensor& indices,
+            at::Tensor &weights,
+            std::optional<at::Tensor>& bound_m,
             bool do_send = true,
             bool do_recv = true,
             cudaStream_t stream = nullptr
@@ -223,32 +223,33 @@ class All2All {
             HOST_ASSERT (do_send || do_recv, "do_send and do_recv must be true");    
 
             HOST_ASSERT(out_expert_num_tokens.size(0) == num_local_experts, "Shape check failed");
-            HOST_ASSERT(out_expert_num_tokens.dtype == TensorDType::INT32, "Dtype check failed");
-            uint32_t *out_expert_num_tokens_ptr = out_expert_num_tokens.get_data<uint32_t>();
+            HOST_ASSERT(dtype_of(out_expert_num_tokens) == c10::ScalarType::Int, "Dtype check failed");
+            uint32_t *out_expert_num_tokens_ptr = out_expert_num_tokens.data_ptr<uint32_t>();
 
             uint32_t num_expert_tokens = out_expert_x.size(0);
-            HOST_ASSERT(out_expert_x.ndim == 2, "Expected 2D tensor");
+            HOST_ASSERT(out_expert_x.dim() == 2, "Expected 2D tensor");
             HOST_ASSERT(out_expert_x.stride(1) == 1, "Expected stride of 1");
-            HOST_ASSERT(out_expert_x.dtype == this->in_dtype, "Dtype check failed");
-            uint8_t * out_x_ptr = out_expert_x.get_data<uint8_t>();
+            HOST_ASSERT(dtype_of(out_expert_x) == this->in_dtype, "Dtype check failed");
+            uint8_t * out_x_ptr = out_expert_x.data_ptr<uint8_t>();
             uint32_t out_x_stride = get_type_size(this->in_dtype) * out_expert_x.stride(0); // in bytes
             
             float * out_x_scale_ptr = nullptr;
             uint32_t out_x_scale_stride_elem = 0;
             uint32_t out_x_scale_stride_token = 0;
             if (out_expert_x_scale.has_value()) {
-                HOST_ASSERT(out_expert_x_scale->ndim == 2, "Expert x scale ndimensions = 2");
-                HOST_ASSERT(out_expert_x_scale->dtype == this->scale_dtype, "Scale dtypes do not match");
-                out_x_scale_ptr = out_expert_x_scale->get_data<float>();
+                HOST_ASSERT(out_expert_x_scale->dim() == 2, "Expert x scale ndimensions = 2");
+                HOST_ASSERT(this->scale_dtype.has_value(), "scale_dtype must be set when out_expert_x_scale is provided");
+                HOST_ASSERT(dtype_of(*out_expert_x_scale) == this->scale_dtype.value(), "Scale dtypes do not match");
+                out_x_scale_ptr = out_expert_x_scale->data_ptr<float>();
                 out_x_scale_stride_elem = out_expert_x_scale->stride(1);
                 out_x_scale_stride_token = out_expert_x_scale->stride(0);
             }
 
-            HOST_ASSERT(dp_x.ndim == 2, "input tokens ndim == 2");
+            HOST_ASSERT(dp_x.dim() == 2, "input tokens ndim == 2");
             HOST_ASSERT(dp_x.stride(1) == 1, "contiguous check");
-            HOST_ASSERT(dp_x.dtype == this->in_dtype, "input dtype check");
+            HOST_ASSERT(dtype_of(dp_x) == this->in_dtype, "input dtype check");
 
-            uint8_t * x_ptr = dp_x.get_data<uint8_t>();
+            uint8_t * x_ptr = dp_x.data_ptr<uint8_t>();
             uint32_t x_stride = dp_x.stride(0);
 
             float * x_scale_ptr = nullptr;
@@ -256,31 +257,32 @@ class All2All {
             uint32_t x_scale_stride_elem = 0;
 
             if (dp_x_scale.has_value()) {
-                HOST_ASSERT(dp_x_scale->ndim == 2, "token x scales check");
-                HOST_ASSERT(dp_x_scale->dtype == this->scale_dtype, "Dtype check");
-                x_scale_ptr = dp_x_scale->get_data<float>();
+                HOST_ASSERT(dp_x_scale->dim() == 2, "token x scales check");
+                HOST_ASSERT(this->scale_dtype.has_value(), "scale_dtype must be set when dp_x_scale is provided");
+                HOST_ASSERT(dtype_of(*dp_x_scale) == this->scale_dtype.value(), "Dtype check");
+                x_scale_ptr = dp_x_scale->data_ptr<float>();
                 x_scale_stride_token = dp_x_scale->stride(0);
                 x_scale_stride_elem = dp_x_scale->stride(1);
             }
 
             
             // weight and indices checks
-            HOST_ASSERT(indices.ndim == 2 && indices.size(0) == dp_x.size(0) && indices.size(1) == this->num_experts_per_token, "indices shape check");
-            HOST_ASSERT(indices.dtype == TensorDType::INT32, "dtype check");
+            HOST_ASSERT(indices.dim() == 2 && indices.size(0) == dp_x.size(0) && indices.size(1) == this->num_experts_per_token, "indices shape check");
+            HOST_ASSERT(dtype_of(indices) == c10::ScalarType::Int, "dtype check");
 
-            uint32_t * indices_ptr = indices.get_data<uint32_t>();
+            uint32_t * indices_ptr = indices.data_ptr<uint32_t>();
             uint32_t indices_stride = indices.stride(0);
 
-            HOST_ASSERT(weights.ndim == 2 && weights.size(0) == dp_x.size(0) && weights.size(1) == this->num_experts_per_token, "Weight ndimension check");
-            HOST_ASSERT(weights.dtype == TensorDType::FP32, "dtype check");
+            HOST_ASSERT(weights.dim() == 2 && weights.size(0) == dp_x.size(0) && weights.size(1) == this->num_experts_per_token, "Weight ndimension check");
+            HOST_ASSERT(dtype_of(weights) == c10::ScalarType::Float, "dtype check");
 
-            float * weights_ptr = weights.get_data<float>();
+            float * weights_ptr = weights.data_ptr<float>();
             uint32_t weights_stride = weights.stride(0);
 
             uint32_t * bound_m_ptr = nullptr;
             if (bound_m.has_value()) {
-                HOST_ASSERT(bound_m->nelem() == 1, "only one m bound");
-                bound_m_ptr = bound_m->get_data<uint32_t>();
+                HOST_ASSERT(bound_m->numel() == 1, "only one m bound");
+                bound_m_ptr = bound_m->data_ptr<uint32_t>();
             }
             
             if (do_send) {
@@ -316,11 +318,11 @@ class All2All {
         }
 
         void combine(
-            custom::Tensor& out_tokens, // (activations for this device)
-            custom::Tensor& indices,
-            custom::Tensor& weights,
-            custom::Tensor & expert_y,
-            std::optional<custom::Tensor>& bound_m,
+            at::Tensor& out_tokens, // (activations for this device)
+            at::Tensor& indices,
+            at::Tensor& weights,
+            at::Tensor & expert_y,
+            std::optional<at::Tensor>& bound_m,
             bool do_send = true,
             bool do_recv = true,
             bool accumulate = false,
@@ -331,33 +333,33 @@ class All2All {
 
             uint32_t num_tokens = indices.size(0);
             uint32_t num_recv_tokens = expert_y.size(0);
-            HOST_ASSERT(out_tokens.ndim == 2, "input tokens ndim == 2");
+            HOST_ASSERT(out_tokens.dim() == 2, "input tokens ndim == 2");
             HOST_ASSERT(out_tokens.stride(1) == 1, "contiguous check");
-            HOST_ASSERT(out_tokens.dtype == this->in_dtype, "input dtype check");
+            HOST_ASSERT(dtype_of(out_tokens) == this->in_dtype, "input dtype check");
 
-            uint8_t * out_tokens_ptr = out_tokens.get_data<uint8_t>();
+            uint8_t * out_tokens_ptr = out_tokens.data_ptr<uint8_t>();
             uint32_t out_tokens_stride = out_tokens.stride(0);
 
-            HOST_ASSERT(indices.ndim == 2 && indices.size(0) == num_tokens && indices.size(1) == this->num_experts_per_token, "indices shape check");
-            HOST_ASSERT(indices.dtype == TensorDType::INT32, "dtype check");
+            HOST_ASSERT(indices.dim() == 2 && indices.size(0) == num_tokens && indices.size(1) == this->num_experts_per_token, "indices shape check");
+            HOST_ASSERT(dtype_of(indices) == c10::ScalarType::Int, "dtype check");
 
-            uint32_t * indices_ptr = indices.get_data<uint32_t>();
+            uint32_t * indices_ptr = indices.data_ptr<uint32_t>();
             uint32_t indices_stride = indices.stride(0);
 
-            HOST_ASSERT(weights.ndim == 2 && weights.size(0) == num_tokens && weights.size(1) == this->num_experts_per_token, "Weight ndimension check");
-            HOST_ASSERT(weights.dtype == TensorDType::FP32, "dtype check");
+            HOST_ASSERT(weights.dim() == 2 && weights.size(0) == num_tokens && weights.size(1) == this->num_experts_per_token, "Weight ndimension check");
+            HOST_ASSERT(dtype_of(weights) == c10::ScalarType::Float, "dtype check");
 
-            float * weights_ptr = weights.get_data<float>();
+            float * weights_ptr = weights.data_ptr<float>();
             uint32_t weights_stride = weights.stride(0);
 
-            HOST_ASSERT(expert_y.ndim == 2, "outputs should be 2 dimensional (even for batched)");
-            uint8_t * expert_y_ptr = expert_y.get_data<uint8_t>();
-            uint32_t expert_y_stride = expert_y.stride(0) * get_type_size(expert_y.dtype);
+            HOST_ASSERT(expert_y.dim() == 2, "outputs should be 2 dimensional (even for batched)");
+            uint8_t * expert_y_ptr = expert_y.data_ptr<uint8_t>();
+            uint32_t expert_y_stride = expert_y.stride(0) * get_type_size(dtype_of(expert_y));
 
             uint32_t * bound_m_ptr = nullptr;
             if (bound_m.has_value()) {
-                HOST_ASSERT(bound_m->nelem() == 1, "only one m bound");
-                bound_m_ptr = bound_m->get_data<uint32_t>();
+                HOST_ASSERT(bound_m->numel() == 1, "only one m bound");
+                bound_m_ptr = bound_m->data_ptr<uint32_t>();
             }
 
             if (do_send) {
@@ -372,7 +374,7 @@ class All2All {
                 this->context.combine_recv(
                     num_tokens,// 
                     num_recv_tokens,
-                    expert_y.dtype,
+                    dtype_of(expert_y),
                     out_tokens_ptr,
                     out_tokens_stride,
                     indices_ptr,
@@ -389,14 +391,14 @@ class All2All {
         // Static wrapper methods for kernel_api entry points
         // static void a2a_dispatch(
         //     All2All& all2all,
-        //     custom::Tensor& out_expert_num_tokens,
-        //     custom::Tensor& out_expert_x,
-        //     std::optional<custom::Tensor>& out_expert_x_scale,
-        //     custom::Tensor& dp_x,
-        //     std::optional<custom::Tensor>& dp_x_scale,
-        //     custom::Tensor& indices,
-        //     custom::Tensor& weights,
-        //     std::optional<custom::Tensor>& bound_m,
+        //     at::Tensor& out_expert_num_tokens,
+        //     at::Tensor& out_expert_x,
+        //     std::optional<at::Tensor>& out_expert_x_scale,
+        //     at::Tensor& dp_x,
+        //     std::optional<at::Tensor>& dp_x_scale,
+        //     at::Tensor& indices,
+        //     at::Tensor& weights,
+        //     std::optional<at::Tensor>& bound_m,
         //     bool do_send = true,
         //     bool do_recv = true,
         //     cudaStream_t stream = nullptr
@@ -408,11 +410,11 @@ class All2All {
 
         // static void a2a_combine(
         //     All2All& all2all,
-        //     custom::Tensor& out_tokens,
-        //     custom::Tensor& indices,
-        //     custom::Tensor& weights,
-        //     custom::Tensor& expert_y,
-        //     std::optional<custom::Tensor>& bound_m,
+        //     at::Tensor& out_tokens,
+        //     at::Tensor& indices,
+        //     at::Tensor& weights,
+        //     at::Tensor& expert_y,
+        //     std::optional<at::Tensor>& bound_m,
         //     bool do_send = true,
         //     bool do_recv = true,
         //     bool accumulate = false,
@@ -426,9 +428,9 @@ class All2All {
         uint32_t num_experts;
         uint32_t hidden_dim;
         std::optional<uint32_t> hidden_dim_scale;
-        TensorDType in_dtype;
-        TensorDType out_dtype;
-        std::optional<TensorDType> scale_dtype;
+        c10::ScalarType in_dtype;
+        c10::ScalarType out_dtype;
+        std::optional<c10::ScalarType> scale_dtype;
         uint32_t num_experts_per_token;
         std::optional<uint32_t> max_private_tokens;
         int device;
@@ -445,5 +447,4 @@ class All2All {
         std::vector<NVLRankMappings> nvl_rank_mappings; // this is used to persist the mappings we receive from other devices after importing
         All2AllContext context;
 };
-
 

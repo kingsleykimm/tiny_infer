@@ -2,50 +2,43 @@
 // utilities for cuda / cpu dtypes
 
 #include "cuda_common.h"
-#include <string>
+#include <c10/core/ScalarType.h>
+#include <cassert>
+#include <cstdio>
 #include <library_types.h>
-enum class TensorDType : int {
-    FP32,
-    FP16,
-    BF16,
-    INT64,
-    INT32,
-    INT16,
-    INT8,
-    BOOL,
-    FP8,
-};
+#include <string>
+#include <type_traits>
 
-inline size_t get_type_size(TensorDType type) {
+inline size_t get_type_size(c10::ScalarType type) {
     switch (type) {
-        case TensorDType::INT64:
+        case c10::ScalarType::Long:
             return 8;
-        case TensorDType::FP32:
-        case TensorDType::INT32:
+        case c10::ScalarType::Float:
+        case c10::ScalarType::Int:
             return 4;
-        case TensorDType::FP16:
-        case TensorDType::BF16:
-        case TensorDType::INT16:
+        case c10::ScalarType::Half:
+        case c10::ScalarType::BFloat16:
+        case c10::ScalarType::Short:
             return 2;
-        case TensorDType::INT8:
-        case TensorDType::FP8:
-        case TensorDType::BOOL:
+        case c10::ScalarType::Char:
+        case c10::ScalarType::Float8_e4m3fn:
+        case c10::ScalarType::Bool:
             return 1;
     }
     return 0;
 }
 
-inline std::string type_to_string(TensorDType type) {
+inline std::string type_to_string(c10::ScalarType type) {
     switch (type) {
-        case TensorDType::INT64: return "INT64";
-        case TensorDType::FP32: return "FP32";
-        case TensorDType::INT32: return "INT32";
-        case TensorDType::FP16: return "FP16";
-        case TensorDType::BF16: return "BF16";
-        case TensorDType::INT16: return "INT16";
-        case TensorDType::INT8: return "INT8";
-        case TensorDType::BOOL: return "BOOL";
-        case TensorDType::FP8: return "FP8";
+        case c10::ScalarType::Long: return "INT64";
+        case c10::ScalarType::Float: return "FP32";
+        case c10::ScalarType::Int: return "INT32";
+        case c10::ScalarType::Half: return "FP16";
+        case c10::ScalarType::BFloat16: return "BF16";
+        case c10::ScalarType::Short: return "INT16";
+        case c10::ScalarType::Char: return "INT8";
+        case c10::ScalarType::Bool: return "BOOL";
+        case c10::ScalarType::Float8_e4m3fn: return "FP8";
     }
     return "";
 }
@@ -83,12 +76,12 @@ constexpr DTypeFInfo finfo_table[] = {
 
 
 // Helper to get finfo for a dtype
-inline const DTypeFInfo& get_finfo_from_TDType(TensorDType dtype) {
+inline const DTypeFInfo& get_finfo_from_TDType(c10::ScalarType dtype) {
     switch (dtype) {
-        case TensorDType::FP32:
+        case c10::ScalarType::Float:
             return finfo_table[0];
-        case TensorDType::BF16:
-            return finfo_table[1];
+        case c10::ScalarType::BFloat16:
+            return finfo_table[2];
         default:
             // For unsupported types, fallback to FP32
             return finfo_table[0];
@@ -100,7 +93,7 @@ inline const DTypeFInfo& get_finfo_from_typename() {
         return finfo_table[0];
     }
     else if (std::is_same<T, __nv_bfloat16>::value) {
-        return finfo_table[1];
+        return finfo_table[2];
     }
     else if (std::is_same<T, __nv_fp8_e4m3>::value) {
         return finfo_table[7];
@@ -112,29 +105,29 @@ inline const DTypeFInfo& get_finfo_from_typename() {
     }
 }
 template<typename T>
-inline bool tensordtype_match(TensorDType dtype) {
-    if (dtype == TensorDType::FP32) {
+inline bool tensordtype_match(c10::ScalarType dtype) {
+    if (dtype == c10::ScalarType::Float) {
         return std::is_same<T, float>::value;
     }
-    else if (dtype == TensorDType::BF16) {
+    else if (dtype == c10::ScalarType::BFloat16) {
         return std::is_same<T, __nv_bfloat16>::value;
     }
-    else if (dtype == TensorDType::FP16) {
+    else if (dtype == c10::ScalarType::Half) {
         return std::is_same<T, __half>::value;
     }
-    else if (dtype == TensorDType::BOOL) {
+    else if (dtype == c10::ScalarType::Bool) {
         return std::is_same<T, bool>::value;
     }
-    else if (dtype == TensorDType::INT32) {
+    else if (dtype == c10::ScalarType::Int) {
         return std::is_same<T, int32_t>::value;
     }
-    else if (dtype == TensorDType::INT16) {
+    else if (dtype == c10::ScalarType::Short) {
         return std::is_same<T, int16_t>::value;
     }
-    else if (dtype == TensorDType::INT8) {
+    else if (dtype == c10::ScalarType::Char) {
         return std::is_same<T, int8_t>::value;
     }
-    else if (dtype == TensorDType::FP8) {
+    else if (dtype == c10::ScalarType::Float8_e4m3fn) {
         return std::is_same<T, __nv_fp8_e4m3>::value;
     }
     else {
@@ -142,25 +135,25 @@ inline bool tensordtype_match(TensorDType dtype) {
     }
 }
 
-inline void * dtype_cast_ptr(TensorDType dtype, void * data) {
+inline void * dtype_cast_ptr(c10::ScalarType dtype, void * data) {
     switch (dtype) {
-        case TensorDType::FP32:
+        case c10::ScalarType::Float:
             return reinterpret_cast<float *>(data);
-        case TensorDType::BF16:
+        case c10::ScalarType::BFloat16:
             return reinterpret_cast<__nv_bfloat16 *>(data);
-        case TensorDType::FP16:
+        case c10::ScalarType::Half:
             return reinterpret_cast<__half *>(data);
-        case TensorDType::INT64:
+        case c10::ScalarType::Long:
             return reinterpret_cast<int64_t *>(data);
-        case TensorDType::INT32:
+        case c10::ScalarType::Int:
             return reinterpret_cast<int32_t *>(data);
-        case TensorDType::INT16:
+        case c10::ScalarType::Short:
             return reinterpret_cast<int16_t *>(data);
-        case TensorDType::INT8:
+        case c10::ScalarType::Char:
             return reinterpret_cast<int8_t *>(data);
-        case TensorDType::BOOL:
+        case c10::ScalarType::Bool:
             return reinterpret_cast<bool *>(data);
-        case TensorDType::FP8:
+        case c10::ScalarType::Float8_e4m3fn:
             return reinterpret_cast<__nv_fp8_e4m3 *>(data);
         default:
             return reinterpret_cast<float *>(data);
@@ -168,16 +161,16 @@ inline void * dtype_cast_ptr(TensorDType dtype, void * data) {
 }
 
 inline cudaDataType_t tensorDType_to_cudaDType(
-    TensorDType type
+    c10::ScalarType type
 ) {
     switch (type) {
-        case TensorDType::FP32:
+        case c10::ScalarType::Float:
             return CUDA_R_32F;
-        case TensorDType::FP16:
+        case c10::ScalarType::Half:
             return CUDA_R_16F;
-        case TensorDType::BF16:
+        case c10::ScalarType::BFloat16:
             return CUDA_R_16BF;
-        case TensorDType::INT32:
+        case c10::ScalarType::Int:
             return CUDA_R_32I;
         default:
             // You may want to handle error cases more gracefully
@@ -235,23 +228,12 @@ inline __device__ T from_compute(compute_t_t<T> val) {
     }
 }
 
-template <TensorDType dtype> struct tDType_t { };
-template<> struct tDType_t<TensorDType::FP32> {using type = float; };
-template<> struct tDType_t<TensorDType::BF16> {using type = __nv_bfloat16; };
-template<> struct tDType_t<TensorDType::FP16> {using type = __half; };
+template <c10::ScalarType dtype> struct tDType_t { };
+template<> struct tDType_t<c10::ScalarType::Float> {using type = float; };
+template<> struct tDType_t<c10::ScalarType::BFloat16> {using type = __nv_bfloat16; };
+template<> struct tDType_t<c10::ScalarType::Half> {using type = __half; };
 
-
-
-template<TensorDType T>
+template<c10::ScalarType T>
 inline typename tDType_t<T>::type from_tensordtype() {
-    if (T == TensorDType::FP32) {
-        return float();
-    }
-    else if (T == TensorDType::BF16) {
-        return __nv_bfloat16();
-    }
-    else if (T == TensorDType::FP16) {
-        return __half();
-    }
-
+    return typename tDType_t<T>::type{};
 }

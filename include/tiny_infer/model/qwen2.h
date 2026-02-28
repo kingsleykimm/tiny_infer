@@ -51,20 +51,20 @@ class Qwen2ModelConfig {
 class Qwen2Model : public Model {
     public: 
         std::string model_type = "Qwen2";
-        TensorDType dtype;
+        c10::ScalarType dtype = torch::kFloat32;
         Qwen2ModelConfig config;
         std::vector<custom::Weight> weights;
         int device;
-        custom::Tensor forward(custom::Tensor& batch, std::optional<KVCache> cache,
+        at::Tensor forward(at::Tensor& batch, std::optional<KVCache> cache,
             cublasLtContext *handle, std::byte *workspace, size_t workspace_size,
             StreamPool& streams);
-        custom::Tensor generate(custom::Tensor& batch, cublasLtContext *handle, 
+        at::Tensor generate(at::Tensor& batch, cublasLtContext *handle, 
             std::byte *workspace, size_t workspace_size, StreamPool& streams, int max_tokens = -1, bool use_cache= true);
         bool organized = false;
         bool interleaved = false;
         void organize_model();
         void weights_print() {
-            printf("Model info for: %s, type: %s \n", model_type.c_str(), type_to_string(dtype).c_str());
+            printf("Model info for: %s, type: %s \n", model_type.c_str(), c10::toString(dtype));
             printf("Model config: %s", config.to_str().c_str());
             for (auto& weight : weights) {
                 weight.print();
@@ -73,7 +73,7 @@ class Qwen2Model : public Model {
         void print() {
             HOST_ASSERT(organized, "model.h: Model must be organized before printing");
             // must be done after organize_model();
-            printf("Model info for: %s, type: %s \n", model_type.c_str(), type_to_string(dtype).c_str());
+            printf("Model info for: %s, type: %s \n", model_type.c_str(), c10::toString(dtype));
             printf("Model config: %s", config.to_str().c_str());
             embed_tokens.print();
             model_norm.print();

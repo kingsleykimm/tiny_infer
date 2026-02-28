@@ -46,7 +46,6 @@
 #include <tiny_infer/model/layers/gated_delta_net.h>
 
 using test_utils::check_tensor_close;
-using test_utils::from_torch_tensor;
 using test_utils::shape_to_string;
 
 // ----------------------------------------------------------------------------- 
@@ -873,19 +872,19 @@ bool test_padded_mode(const GdnFwdTestShape& shape, const TestConfig& config) {
             compute_O_reference_padded(Q, state_per_chunk_ref, K, U_ref,
                                        chunk_size, gate_cumsum_reshaped);
 
-        custom::Tensor q_custom = from_torch_tensor(Q);
-        custom::Tensor k_custom = from_torch_tensor(K);
-        custom::Tensor v_custom = from_torch_tensor(V);
-        custom::Tensor beta_custom = from_torch_tensor(beta);
+        at::Tensor q_custom = (Q);
+        at::Tensor k_custom = (K);
+        at::Tensor v_custom = (V);
+        at::Tensor beta_custom = (beta);
 
         torch::Tensor gate_raw_f32 = gate_raw.to(torch::kFloat32).reshape({B, T, num_v_heads});
-        custom::Tensor gate_custom = from_torch_tensor(gate_raw_f32);
+        at::Tensor gate_custom = (gate_raw_f32);
 
         cudaStream_t stream;
         CUDA_CHECK(cudaStreamCreate(&stream));
         
 
-        std::optional<custom::Tensor> cu_seqlens_opt = std::nullopt;
+        std::optional<at::Tensor> cu_seqlens_opt = std::nullopt;
         std::vector<int> chunk_indices;
 
 
@@ -893,9 +892,9 @@ bool test_padded_mode(const GdnFwdTestShape& shape, const TestConfig& config) {
         auto start = std::chrono::high_resolution_clock::now();
 
         
-        std::optional<custom::Tensor> initial_state_opt;
+        std::optional<at::Tensor> initial_state_opt;
         if (config.test_initial_state) {
-            initial_state_opt.emplace(std::move(from_torch_tensor(state_init)));
+            initial_state_opt.emplace(std::move((state_init)));
         } else {
             initial_state_opt = std::nullopt;
         }
@@ -913,8 +912,8 @@ bool test_padded_mode(const GdnFwdTestShape& shape, const TestConfig& config) {
         std::cout << "chunked_forward (padded) time: "
                   << duration.count() << " us\n";
 
-        custom::Tensor& O_custom = result.first;
-        custom::Tensor& final_state_custom = result.second;
+        at::Tensor& O_custom = result.first;
+        at::Tensor& final_state_custom = result.second;
 
         bool o_passed =
             check_tensor_close<__nv_bfloat16>(O_ref, O_custom,
@@ -1048,34 +1047,36 @@ bool test_varlen_mode(const GdnFwdVarlenShape& shape, const TestConfig& config) 
             compute_O_reference_varlen(Q, state_per_chunk_ref, K, U_ref,
                                        shape.chunk_size, cu_seqlens, gate_cumsum);
 
-        custom::Tensor q_custom = from_torch_tensor(Q);
-        custom::Tensor k_custom = from_torch_tensor(K);
-        custom::Tensor v_custom = from_torch_tensor(V);
-        custom::Tensor beta_custom = from_torch_tensor(beta);
+        at::Tensor q_custom = (Q);
+        at::Tensor k_custom = (K);
+        at::Tensor v_custom = (V);
+        at::Tensor beta_custom = (beta);
 
         torch::Tensor gate_raw_f32 = gate_raw.to(torch::kFloat32);
-        custom::Tensor gate_custom = from_torch_tensor(gate_raw_f32);
+        at::Tensor gate_custom = (gate_raw_f32);
 
         torch::Tensor cu_seqlens_torch = torch::tensor(
             cu_seqlens,
             torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
-        custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
-        std::optional<custom::Tensor> cu_seqlens_opt;
+        at::Tensor cu_seqlens_custom = (cu_seqlens_torch);
+        std::optional<at::Tensor> cu_seqlens_opt;
         cu_seqlens_opt.emplace(std::move(cu_seqlens_custom));
 
         std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens,
                                                                shape.chunk_size);
         std::vector<int> cu_chunks = prepare_cu_chunks(cu_seqlens, shape.chunk_size);
 
-        custom::Tensor d_chunk_indices = custom::Tensor({chunk_indices.size()}, chunk_indices.data(), true, 0,  TensorDType::INT32, Major::K);
-        custom::Tensor d_cu_chunks = custom::Tensor({cu_chunks.size()}, cu_chunks.data(), true, 0, TensorDType::INT32, Major::K);
+        at::Tensor d_chunk_indices =
+            torch::tensor(chunk_indices, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
+        at::Tensor d_cu_chunks =
+            torch::tensor(cu_chunks, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
 
         printf("d_chunk_indices.size(): %zu\n", d_chunk_indices.size(0));
         printf("d_cu_chunks.size(): %zu\n", d_cu_chunks.size(0));
 
-        std::optional<custom::Tensor> chunk_indices_opt;
+        std::optional<at::Tensor> chunk_indices_opt;
         chunk_indices_opt.emplace(std::move(d_chunk_indices));
-        std::optional<custom::Tensor> cu_chunks_opt;
+        std::optional<at::Tensor> cu_chunks_opt;
         cu_chunks_opt.emplace(std::move(d_cu_chunks));
         if (config.verbose) {
             std::cout << "chunk_indices.size(): " << chunk_indices.size() << "\n";
@@ -1086,9 +1087,9 @@ bool test_varlen_mode(const GdnFwdVarlenShape& shape, const TestConfig& config) 
         CUDA_CHECK(cudaStreamCreate(&stream));
         auto start = std::chrono::high_resolution_clock::now();
 
-        std::optional<custom::Tensor> initial_state_opt;
+        std::optional<at::Tensor> initial_state_opt;
         if (config.test_initial_state) {
-            initial_state_opt.emplace(std::move(from_torch_tensor(state_init)));
+            initial_state_opt.emplace(std::move((state_init)));
         } else {
             initial_state_opt = std::nullopt;
         }
@@ -1106,8 +1107,8 @@ bool test_varlen_mode(const GdnFwdVarlenShape& shape, const TestConfig& config) 
         std::cout << "chunked_forward (varlen) time: "
                   << duration.count() << " us\n";
 
-        custom::Tensor& O_custom = result.first;
-        custom::Tensor& final_state_custom = result.second;
+        at::Tensor& O_custom = result.first;
+        at::Tensor& final_state_custom = result.second;
 
         bool o_passed =
             check_tensor_close<__nv_bfloat16>(O_ref, O_custom,
@@ -1204,4 +1205,3 @@ int main(int argc, char** argv) {
     std::cout << "\033[0;32mAll tests PASSED\033[0m\n";
     return 0;
 }
-

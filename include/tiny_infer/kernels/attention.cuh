@@ -159,27 +159,29 @@ inline void attention_impl(T *Q, T *K, T *V, T *O, float *lse, std::string type,
   }
 }
 
-inline void attention(custom::Tensor &Q, custom::Tensor &K, custom::Tensor &V, custom::Tensor &O, custom::Tensor &lse,
+inline void attention(at::Tensor &Q, at::Tensor &K, at::Tensor &V, at::Tensor &O, at::Tensor &lse,
                std::string type, cudaStream_t stream, bool use_wmma) {
-  HOST_ASSERT(Q.device >= 0 && K.device >= 0 && V.device >= 0 && O.device >= 0,
+  HOST_ASSERT(to_int_device(Q) >= 0 && to_int_device(K) >= 0 && to_int_device(V) >= 0 && to_int_device(O) >= 0,
               "attention.cu: attention expects tensors resident on device");
-  HOST_ASSERT(Q.ndim == K.ndim && K.ndim == V.ndim && V.ndim == O.ndim,
+  HOST_ASSERT(Q.dim() == K.dim() && K.dim() == V.dim() && V.dim() == O.dim(),
               "attention.cu: attention expects matching tensor ranks");
-  HOST_ASSERT(Q.ndim == 4, "attention.cu: attention expects 4D tensors");
-  HOST_ASSERT(Q.shape == K.shape && K.shape == V.shape && V.shape == O.shape,
-              "attention.cu: attention expects Q/K/V/O to share the same shape");
-  size_t B = Q.shape[0];
-  size_t H = Q.shape[1];
-  size_t N = Q.shape[2];
-  size_t D = Q.shape[3];
+  HOST_ASSERT(Q.dim() == 4, "attention.cu: attention expects 4D tensors");
+  for (int i = 0; i < 4; ++i) {
+    HOST_ASSERT(Q.size(i) == K.size(i) && K.size(i) == V.size(i) && V.size(i) == O.size(i),
+                "attention.cu: attention expects Q/K/V/O to share the same shape");
+  }
+  size_t B = Q.size(0);
+  size_t H = Q.size(1);
+  size_t N = Q.size(2);
+  size_t D = Q.size(3);
 
-  TensorDType dtype = Q.dtype;
-  if (dtype == TensorDType::FP32) {
-    attention_impl<float>(Q.get_data<float>(), K.get_data<float>(), V.get_data<float>(), O.get_data<float>(),
-                          lse.get_data<float>(), type, B, H, N, D, stream, use_wmma);
-  } else if (dtype == TensorDType::BF16) {
-    attention_impl<__nv_bfloat16>(Q.get_data<__nv_bfloat16>(), K.get_data<__nv_bfloat16>(), V.get_data<__nv_bfloat16>(),
-                                  O.get_data<__nv_bfloat16>(), lse.get_data<float>(), type, B, H, N, D, stream, use_wmma);
+  c10::ScalarType dtype = dtype_of(Q);
+  if (dtype == c10::ScalarType::Float) {
+    attention_impl<float>(Q.data_ptr<float>(), K.data_ptr<float>(), V.data_ptr<float>(), O.data_ptr<float>(),
+                          lse.data_ptr<float>(), type, B, H, N, D, stream, use_wmma);
+  } else if (dtype == c10::ScalarType::BFloat16) {
+    attention_impl<__nv_bfloat16>(Q.data_ptr<__nv_bfloat16>(), K.data_ptr<__nv_bfloat16>(), V.data_ptr<__nv_bfloat16>(),
+                                  O.data_ptr<__nv_bfloat16>(), lse.data_ptr<float>(), type, B, H, N, D, stream, use_wmma);
   } else {
     HOST_ERROR("attention.cu: attention only supports FP32 or BF16 tensors");
   }
@@ -188,4 +190,3 @@ inline void attention(custom::Tensor &Q, custom::Tensor &K, custom::Tensor &V, c
 }  // namespace attention_impl
 }  // namespace kernels
 }  // namespace tiny_infer
-

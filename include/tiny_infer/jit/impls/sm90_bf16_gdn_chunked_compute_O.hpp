@@ -111,24 +111,24 @@ static void __instantiate_kernel() {{
   }
 };
 
-inline void sm90_bf16_gdn_chunked_compute_O(custom::Tensor &q, custom::Tensor &state, custom::Tensor &k,
-                                            custom::Tensor &u, custom::Tensor &o, std::optional<custom::Tensor>& gate, const std::string &compiled_dims,
-                                            cudaStream_t stream, std::optional<custom::Tensor>& cu_seqlens,
-                                            std::optional<custom::Tensor>& chunk_indices, 
-                                            std::optional<custom::Tensor>& cu_chunks,
+inline void sm90_bf16_gdn_chunked_compute_O(at::Tensor &q, at::Tensor &state, at::Tensor &k,
+                                            at::Tensor &u, at::Tensor &o, std::optional<at::Tensor>& gate, const std::string &compiled_dims,
+                                            cudaStream_t stream, std::optional<at::Tensor>& cu_seqlens,
+                                            std::optional<at::Tensor>& chunk_indices, 
+                                            std::optional<at::Tensor>& cu_chunks,
                                             const uint32_t chunk_size = 64) {
   bool is_var_len = cu_seqlens.has_value();
 
   if (is_var_len) {
     // Variable length sequences: tensors are (total_seq_len, num_heads, head_dim)
-    HOST_ASSERT(k.ndim == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
-    HOST_ASSERT(q.ndim == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
-    HOST_ASSERT(u.ndim == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
-    HOST_ASSERT(o.ndim == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
-    HOST_ASSERT(state.ndim == 4, "Variable length state expects 4D tensor (total_chunks, heads, v_dim, k_dim)");
+    HOST_ASSERT(k.dim() == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
+    HOST_ASSERT(q.dim() == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
+    HOST_ASSERT(u.dim() == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
+    HOST_ASSERT(o.dim() == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
+    HOST_ASSERT(state.dim() == 4, "Variable length state expects 4D tensor (total_chunks, heads, v_dim, k_dim)");
 
-    custom::Tensor& cu_seqlens_tensor = cu_seqlens.value();
-    HOST_ASSERT(cu_seqlens_tensor.ndim == 1, "cu_seqlens must be a 1D tensor");
+    at::Tensor& cu_seqlens_tensor = cu_seqlens.value();
+    HOST_ASSERT(cu_seqlens_tensor.dim() == 1, "cu_seqlens must be a 1D tensor");
     
     printf("cu_seqlens_tensor.size(0): %zu\n", cu_seqlens_tensor.size(0));
     const uint32_t batch_size = static_cast<uint32_t>(cu_seqlens_tensor.size(0) - 1);
@@ -142,7 +142,7 @@ inline void sm90_bf16_gdn_chunked_compute_O(custom::Tensor &q, custom::Tensor &s
     // Prepare chunk indices for varlen scheduling
 
     int total_chunks;
-    CUDA_CHECK(cudaMemcpy(&total_chunks, cu_chunks->get_data<int>() + cu_chunks->size(0) - 1, sizeof(int), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(&total_chunks, cu_chunks->data_ptr<int>() + cu_chunks->size(0) - 1, sizeof(int), cudaMemcpyDeviceToHost));
     
 
     // Get kernel configuration from heuristics
@@ -227,13 +227,13 @@ inline void sm90_bf16_gdn_chunked_compute_O(custom::Tensor &q, custom::Tensor &s
     args.state_tensor_map = state_tensor_map;
     args.o_tensor_map = o_tensor_map;
     args.shape_T = static_cast<int>(total_seq_len);
-    args.cu_seqlens = cu_seqlens->get_data<int>();
-    args.cu_chunks = cu_chunks->get_data<int>();
-    args.chunk_indices = chunk_indices->get_data<int>();  // Not used in current scheduler
+    args.cu_seqlens = cu_seqlens->data_ptr<int>();
+    args.cu_chunks = cu_chunks->data_ptr<int>();
+    args.chunk_indices = chunk_indices->data_ptr<int>();  // Not used in current scheduler
     args.chunk_indices_length = chunk_indices->size(0) / 2;
     args.scale_factor = scale_factor;
-    args.O_ptr = o.get_data<__nv_bfloat16>();
-    args.gate_ptr = gate.has_value() ? gate.value().get_data<float>() : nullptr;
+    args.O_ptr = o.data_ptr<__nv_bfloat16>();
+    args.gate_ptr = gate.has_value() ? gate.value().data_ptr<float>() : nullptr;
     args.gate_stride = gate.has_value() ? gate.value().size(0) : 0;
     args.use_gating = gate.has_value();
     args.compiled_dims = compiled_dims;
@@ -245,11 +245,11 @@ inline void sm90_bf16_gdn_chunked_compute_O(custom::Tensor &q, custom::Tensor &s
     LaunchRuntime<SM90_BF16_GDN_Chunked_Compute_O_Runtime>::launch(runtime, args);
   } else {
     // Fixed length (padded) sequences: tensors are (batch_size, seq_len, num_heads, head_dim)
-    HOST_ASSERT(k.ndim == 4, "Fixed length expects 4D tensors (batch, seq, heads, dim)");
-    HOST_ASSERT(q.ndim == 4, "Fixed length expects 4D tensors (batch, seq, heads, dim)");
-    HOST_ASSERT(u.ndim == 4, "Fixed length expects 4D tensors (batch, seq, heads, dim)");
-    HOST_ASSERT(o.ndim == 4, "Fixed length expects 4D tensors (batch, seq, heads, dim)");
-    HOST_ASSERT(state.ndim == 5, "Fixed length state expects 5D tensor (batch, chunks, heads, v_dim, k_dim)");
+    HOST_ASSERT(k.dim() == 4, "Fixed length expects 4D tensors (batch, seq, heads, dim)");
+    HOST_ASSERT(q.dim() == 4, "Fixed length expects 4D tensors (batch, seq, heads, dim)");
+    HOST_ASSERT(u.dim() == 4, "Fixed length expects 4D tensors (batch, seq, heads, dim)");
+    HOST_ASSERT(o.dim() == 4, "Fixed length expects 4D tensors (batch, seq, heads, dim)");
+    HOST_ASSERT(state.dim() == 5, "Fixed length state expects 5D tensor (batch, chunks, heads, v_dim, k_dim)");
 
     const uint32_t batch_size = static_cast<uint32_t>(k.size(0));
     const uint32_t seq_len = static_cast<uint32_t>(k.size(1));
@@ -345,8 +345,8 @@ inline void sm90_bf16_gdn_chunked_compute_O(custom::Tensor &q, custom::Tensor &s
     args.chunk_indices = nullptr;
     args.chunk_indices_length = 0;
     args.scale_factor = scale_factor;
-    args.O_ptr = o.get_data<__nv_bfloat16>();
-    args.gate_ptr = gate.has_value() ? gate.value().get_data<float>() : nullptr;
+    args.O_ptr = o.data_ptr<__nv_bfloat16>();
+    args.gate_ptr = gate.has_value() ? gate.value().data_ptr<float>() : nullptr;
     args.gate_stride = gate.has_value() ? gate.value().size(1) : 0;
     args.use_gating = gate.has_value();
     args.compiled_dims = compiled_dims;

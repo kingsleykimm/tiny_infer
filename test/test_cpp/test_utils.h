@@ -59,8 +59,8 @@ inline void inspect_tensor(const torch::Tensor &tensor, int n) {
     std::cout << tensor.flatten().slice(0, 0, n) << std::endl;
 }
 
-inline void inspect_tensor(custom::Tensor &tensor, int n) {
-    std::cout << tensor.to_string(n, 0, -1) << std::endl;
+inline void inspect_tensor(at::Tensor &tensor, int n) {
+    std::cout << custom::to_string(tensor, n, 0, -1) << std::endl;
 }
 
 inline void inspect_tensor(const torch::Tensor &tensor, int s, int e) {
@@ -68,8 +68,8 @@ inline void inspect_tensor(const torch::Tensor &tensor, int s, int e) {
 }
 
 
-inline void inspect_tensor(custom::Tensor &tensor, int s, int e) {
-    std::cout << tensor.to_string(e - s, s, e) << std::endl;
+inline void inspect_tensor(at::Tensor &tensor, int s, int e) {
+    std::cout << custom::to_string(tensor, e - s, s, e) << std::endl;
 }
 
 
@@ -103,101 +103,12 @@ inline bool check_tensor_close(const torch::Tensor &tensor1, const torch::Tensor
 
 // overloaded method to check between two custom class tensors
 template <typename ScalarType>
-inline bool check_tensor_close(torch::Tensor& tensor1, custom::Tensor& tensor2, float atol, float rtol) {
-    // load tensor2 data into
-    tensor1 = tensor1.contiguous().flatten();
-    std::vector<int64_t> shape_ref_vec(tensor2.shape.begin(), tensor2.shape.begin() + tensor2.ndim);
-    at::IntArrayRef arr(shape_ref_vec);
-    std::vector<int64_t> strides_vec(tensor2.strides.begin(), tensor2.strides.begin() + tensor2.ndim);
-    at::IntArrayRef strides(strides_vec);
-    torch::TensorOptions options;
-    options = torch::TensorOptions().device(tensor1.device()).dtype(tensor1.dtype());
-    // Check if tensor2 data is on CUDA device
-
-    torch::Tensor tens2 = torch::from_blob(tensor2.get_data<ScalarType>(), arr, strides,options);
-    tens2 = tens2.contiguous().flatten();
-
-
-    // std::cout << "Expected: \n";
-    // std::cout << tensor1.flatten().slice(0, 255, std::min(355, (int)tensor1.numel())) << "\n";
-    // std::cout << "Actual: \n";
-    // std::cout << tens2.flatten().slice(0, 255, std::min(355, (int)tens2.numel())) << "\n";
-    bool pass = torch::allclose(tensor1, tens2, rtol, atol);
-    if (!pass) {
-        int argmax_ind = torch::abs(tensor1 - tens2).flatten().argmax().item().toInt();
-        std::cout << "\033[0;31mTensor mismatch\033[0m" << std::endl;
-        printf("\033[0;31mTorch shape: %s, Strides: %s\033[0m\n", shape_to_string(tensor1.sizes().vec()).c_str(), shape_to_string(tensor1.strides().vec()).c_str());
-        printf("\033[0;31mShape: %s, Strides: %s\033[0m\n", shape_to_string(tens2.sizes().vec()).c_str(), shape_to_string(tens2.strides().vec()).c_str());
-        std::cout << "\033[0;31mInd Diff: " << torch::abs(tensor1 - tens2).argmax().item() << "\033[0m" << std::endl;
-        std::cout << "\033[0;31mDiff: " << torch::abs(tensor1 - tens2).max().item() << "\033[0m" << std::endl;
-        std::cout << "\033[0;31mAvg Diff : " << torch::abs(tensor1 - tens2).mean().item() << "\033[0m" << std::endl;
-        std::cout << "\033[0;31mTensor 1 : " << tensor1.flatten()[argmax_ind].item() << "\033[0m" << std::endl;
-        std::cout << "\033[0;31mTensor 2 : " << tens2.flatten()[argmax_ind].item() << "\033[0m" << std::endl;
-    }
-    else {
-        int argmax_ind = torch::abs(tensor1 - tens2).flatten().argmax().item().toInt();
-        std::cout << "\033[0;32mTensor passed\033[0m" << std::endl;
-        printf("\033[0;32mTorch shape: %s, Strides: %s\033[0m\n", shape_to_string(tensor1.sizes().vec()).c_str(), shape_to_string(tensor1.strides().vec()).c_str());
-        printf("\033[0;32mShape: %s, Strides: %s\033[0m\n", shape_to_string(tens2.sizes().vec()).c_str(), shape_to_string(tens2.strides().vec()).c_str());
-        std::cout << "\033[0;32mInd Diff: " << torch::abs(tensor1 - tens2).argmax().item().toFloat() << "\033[0m" << std::endl;
-        std::cout << "\033[0;32mDiff: " << torch::abs(tensor1 - tens2).max().item().toFloat() << "\033[0m" << std::endl;
-        std::cout << "\033[0;32mTensor 1 : " << tensor1.flatten()[argmax_ind].item() << "\033[0m" << std::endl;
-        std::cout << "\033[0;32mTensor 2 : " << tens2.flatten()[argmax_ind].item() << "\033[0m" << std::endl;
-    }
-    return pass;
-}
-
-inline custom::Tensor from_torch_tensor(const torch::Tensor &tensor) {
-    auto sizes = tensor.sizes();
-    std::vector<size_t> shape_ref_vec(sizes.begin(), sizes.end());
-    auto strides = tensor.strides();
-    std::vector<size_t> strides_ref_vec(strides.begin(), strides.end());
-
-    TensorDType dtype;
-
-    switch (tensor.scalar_type()) {
-        case torch::kFloat32:
-            dtype = TensorDType::FP32;
-            break;
-        case torch::kFloat16:
-            dtype = TensorDType::FP16;
-            break;
-        case torch::kBFloat16:
-            dtype = TensorDType::BF16;
-            break;
-        case torch::kInt32:
-            dtype = TensorDType::INT32;
-            break;
-        case torch::kInt64:
-            dtype = TensorDType::INT64;
-            break;
-        case torch::kBool:
-            dtype = TensorDType::BOOL;
-            break;
-        case torch::kFloat8_e4m3fn:
-            dtype = TensorDType::FP8;
-            break;
-        default:
-            throw std::runtime_error("Unsupported tensor type");
-    }
-
-    int device;
-    torch::Device dev = tensor.device();
-    switch (dev.type()) {
-        case torch::DeviceType::CPU:
-            device = -1;
-            break;
-        case torch::DeviceType::CUDA:
-            device = dev.index();
-            break;
-    }
-
-    custom::Tensor custom_tensor(shape_ref_vec, static_cast<int>(shape_ref_vec.size()), reinterpret_cast<std::byte *>(tensor.data_ptr()), false, device, device, dtype);
-
-    for (int i = 0; i < custom_tensor.ndim; i++){ 
-        custom_tensor.strides[i] = strides_ref_vec[i];
-    }
-    return std::move(custom_tensor);
+inline bool check_tensor_close(torch::Tensor& tensor1, at::Tensor& tensor2, float atol, float rtol) {
+    (void)sizeof(ScalarType);
+    return check_tensor_close(static_cast<const torch::Tensor&>(tensor1),
+                              static_cast<const torch::Tensor&>(tensor2),
+                              atol,
+                              rtol);
 }
 
 

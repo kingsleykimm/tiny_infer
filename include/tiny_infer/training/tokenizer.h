@@ -25,14 +25,14 @@ TokenizerShell init_tokenizer(const std::string& model_path);
 void add_tokenizer_config(TokenizerShell& tokenizer_shell, const std::string& config_path);
 
 std::vector<int32_t> encode(std::unique_ptr<Tokenizer>& tokenizer, const std::string& text);
-custom::Tensor encode_batch_tensor(TokenizerShell& tokenizer_shell, const std::vector<std::string> texts, std::string padding_side, StreamPool& streams);
-custom::Tensor encode_tensor(std::unique_ptr<Tokenizer>& tokenizer, const std::string& text);
+at::Tensor encode_batch_tensor(TokenizerShell& tokenizer_shell, const std::vector<std::string> texts, std::string padding_side, StreamPool& streams);
+at::Tensor encode_tensor(std::unique_ptr<Tokenizer>& tokenizer, const std::string& text);
 std::string decode(std::unique_ptr<Tokenizer>& tokenizer, const std::vector<int32_t>& tokens);
-std::vector<std::string> decode_tensor(std::unique_ptr<Tokenizer>& tokenizer, custom::Tensor& tokens);
+std::vector<std::string> decode_tensor(std::unique_ptr<Tokenizer>& tokenizer, at::Tensor& tokens);
 
 // Applies chat template using minja
 // chat is a vector of conversations, each conversation is a JSON array of {"role": ..., "content": ...}
-std::variant<std::vector<std::string>, custom::Tensor> apply_chat_template(
+std::variant<std::vector<std::string>, at::Tensor> apply_chat_template(
     TokenizerShell& tokenizer_shell,
     std::vector<nlohmann::ordered_json> chat, 
     StreamPool& streams,

@@ -13,13 +13,14 @@ struct RMSNorm : Block {
         this->device = device;
     }
     void print() {
-        printf("%s\n, shape: %s, dtype: %s\n", this->name.c_str(), this->weight.storage.shape_to_string().c_str(), type_to_string(this->dtype).c_str());
+        printf("%s\n, shape: %s, dtype: %s\n", this->name.c_str(),
+            c10::str(this->weight.storage.sizes()).c_str(), c10::toString(this->dtype));
     }
-    custom::Tensor forward(custom::Tensor & input, std::optional<custom::Tensor>&  residual, bool is_prenorm, int dim, float eps, cudaStream_t stream);
+    at::Tensor forward(at::Tensor & input, std::optional<at::Tensor>&  residual, bool is_prenorm, int dim, float eps, cudaStream_t stream);
     explicit RMSNorm()  = default;
-    explicit RMSNorm(custom::Tensor& init, float eps = 1e-6)  : weight(std::move(init)), eps(eps) {
-        this->device = this->weight.storage.device;
-        this->dim = this->weight.storage.shape[this->weight.storage.ndim - 1];
-        this->dtype = this->weight.storage.dtype;
+    explicit RMSNorm(at::Tensor& init, float eps = 1e-6)  : weight(std::move(init)), eps(eps) {
+        this->device = to_int_device(this->weight.storage);
+        this->dim = this->weight.storage.size(this->weight.storage.dim() - 1);
+        this->dtype = this->weight.storage.scalar_type();
     };
 };

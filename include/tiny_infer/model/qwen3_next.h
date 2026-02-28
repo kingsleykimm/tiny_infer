@@ -111,8 +111,8 @@ class Qwen3NextDynamicCache {
      // only used for kv cache layers, for linear attention layers we will update the tensor in place
      void update_kv_layer(
         const int kv_layer_idx,
-        custom::Tensor key,
-        custom::Tensor value,
+        at::Tensor key,
+        at::Tensor value,
         int seq_dim,
         cudaStream_t k_stream,
         cudaStream_t v_stream
@@ -126,8 +126,8 @@ class Qwen3NextDynamicCache {
 
      void update_linear_attention_layer(
         const int la_layer_idx,
-        custom::Tensor& conv_state,
-        custom::Tensor& recurrent_state,
+        at::Tensor& conv_state,
+        at::Tensor& recurrent_state,
         int seq_dim,
         cudaStream_t conv_stream,
         cudaStream_t recurrent_stream
@@ -168,25 +168,25 @@ struct Qwen3NextGatedDeltaNet : Block {
         size_t v_head_dim,
         size_t num_k_heads,
         size_t num_v_heads,
-        custom::Tensor& A_log,
-        custom::Tensor& conv1d,
+        at::Tensor& A_log,
+        at::Tensor& conv1d,
         RMSNorm& input_layernorm,
-        Linear& qkvz_proj, Linear& ba_proj, custom::Tensor& qk_norm, Linear& out_proj, RMSNorm& post_attention_norm
+        Linear& qkvz_proj, Linear& ba_proj, at::Tensor& qk_norm, Linear& out_proj, RMSNorm& post_attention_norm
     )  : A_log(std::move(A_log)), conv1d(std::move(conv1d)), input_layernorm(std::move(input_layernorm)), qkvz_proj(std::move(qkvz_proj)), ba_proj(std::move(ba_proj)), qk_norm(std::move(qk_norm)), out_proj(std::move(out_proj)), post_attention_norm(std::move(post_attention_norm)), k_head_dim(k_head_dim), v_head_dim(v_head_dim), num_k_heads(num_k_heads), num_v_heads(num_v_heads), layer_idx(layer_idx) {
-        this->device = qkvz_proj.device;
-        this->dtype = qkvz_proj.dtype;
+        this->device = this->qkvz_proj.device;
+        this->dtype = this->qkvz_proj.dtype;
         this->group_size = num_v_heads / num_k_heads;
-        this->dt_bias = custom::Weight(custom::ones({num_v_heads}, this->dtype, this->device));
+        this->dt_bias = custom::Weight(custom::ones({num_v_heads}, from_torch_type(this->dtype), this->device));
         this->conv1d_kernel_width = conv1d.size(-1);
     }
 
-    custom::Tensor forward(
-        custom::Tensor& input,
+    at::Tensor forward(
+        at::Tensor& input,
         const Qwen3NextDynamicCache& dynamic_cache,
-        std::optional<custom::Tensor> & cu_seqlens, // has to be a device pointer
-        std::optional<custom::Tensor> & chunk_indices,
-        std::optional<custom::Tensor> & cu_chunks,
-        std::optional<custom::Tensor> & num_accepted_tokens,
+        std::optional<at::Tensor> & cu_seqlens, // has to be a device pointer
+        std::optional<at::Tensor> & chunk_indices,
+        std::optional<at::Tensor> & cu_chunks,
+        std::optional<at::Tensor> & num_accepted_tokens,
         StreamPool& streams);
 };
 
@@ -222,13 +222,13 @@ class Qwen3NextModel : public Model {
 
     public:
         std::string model_type = "Qwen3Next";
-        TensorDType dtype;
+        c10::ScalarType dtype = torch::kFloat32;
         Qwen3NextModelConfig config;
         std::vector<custom::Weight> weights;
-        custom::Tensor forward(custom::Tensor& batch, std::optional<KVCache> cache,
+        at::Tensor forward(at::Tensor& batch, std::optional<KVCache> cache,
             cublasLtContext *handle, std::byte *workspace, size_t workspace_size,
             StreamPool& streams);
-        custom::Tensor generate(custom::Tensor& batch, cublasLtContext *handle, 
+        at::Tensor generate(at::Tensor& batch, cublasLtContext *handle, 
             std::byte *workspace, size_t workspace_size, StreamPool& streams, int max_tokens = -1, bool use_cache= true);
         static std::unique_ptr<Qwen3NextModel> load_qwen3_next_model(const std::string& model_path, std::vector<int> devices);
         bool organized = false;
@@ -236,7 +236,7 @@ class Qwen3NextModel : public Model {
         void organize_model();
         static std::unique_ptr<Qwen3NextModel> load_model(const std::string& model_path, std::vector<int> devices);
         void weights_print() {
-            printf("Model info for: %s, type: %s \n", model_type.c_str(), type_to_string(dtype).c_str());
+            printf("Model info for: %s, type: %s \n", model_type.c_str(), c10::toString(dtype));
             printf("Model config: %s", config.to_str().c_str());
             for (auto& weight : weights) {
                 weight.print();
@@ -245,7 +245,7 @@ class Qwen3NextModel : public Model {
         void print() {
             HOST_ASSERT(organized, "model.h: Model must be organized before printing");
             // must be done after organize_model();
-            printf("Model info for: %s, type: %s \n", model_type.c_str(), type_to_string(dtype).c_str());
+            printf("Model info for: %s, type: %s \n", model_type.c_str(), c10::toString(dtype));
             printf("Model config: %s", config.to_str().c_str());
             for (auto& weight : weights) {
                 weight.print();

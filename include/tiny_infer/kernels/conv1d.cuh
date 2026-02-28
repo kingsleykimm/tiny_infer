@@ -738,48 +738,48 @@ __global__ __launch_bounds__(Ktraits::kNThreads) void causal_conv1d_update_kerne
 // API Functions
 // ============================================================================
 
-// inline void conv1d_channellast_fwd(custom::Tensor &input, custom::Tensor &weight, std::optional<custom::Tensor>
+// inline void conv1d_channellast_fwd(at::Tensor &input, at::Tensor &weight, std::optional<at::Tensor>
 // &bias,
-//                                    custom::Tensor &output, std::optional<custom::Tensor> &initial_states,
-//                                    std::optional<custom::Tensor> &final_states, std::optional<custom::Tensor>
+//                                    at::Tensor &output, std::optional<at::Tensor> &initial_states,
+//                                    std::optional<at::Tensor> &final_states, std::optional<at::Tensor>
 //                                    &seq_idx, int width, bool silu_activation, cudaStream_t stream) {
 //   // Input shape: (batch, seqlen, dim) - channel last
 //   // Weight shape: (dim, width)
 //   // Output shape: (batch, seqlen, dim)
 
-//   HOST_ASSERT(input.ndim == 3, "conv1d.cuh: input must be 3D (batch, seqlen, dim)");
-//   HOST_ASSERT(weight.ndim == 2, "conv1d.cuh: weight must be 2D (dim, width)");
-//   HOST_ASSERT(output.ndim == 3, "conv1d.cuh: output must be 3D (batch, seqlen, dim)");
-//   HOST_ASSERT(input.dtype == output.dtype, "conv1d.cuh: input and output dtypes must match");
+//   HOST_ASSERT(input.dim() == 3, "conv1d.cuh: input must be 3D (batch, seqlen, dim)");
+//   HOST_ASSERT(weight.dim() == 2, "conv1d.cuh: weight must be 2D (dim, width)");
+//   HOST_ASSERT(output.dim() == 3, "conv1d.cuh: output must be 3D (batch, seqlen, dim)");
+//   HOST_ASSERT(dtype_of(input) == dtype_of(output), "conv1d.cuh: input and output dtypes must match");
 //   HOST_ASSERT(width >= 2 && width <= 4, "conv1d.cuh: width must be 2, 3, or 4");
 
 //   Conv1dParamsBase params = {};
-//   params.batch = input.shape[0];
-//   params.seqlen = input.shape[1];
-//   params.dim = input.shape[2];
+//   params.batch = input.size(0);
+//   params.seqlen = input.size(1);
+//   params.dim = input.size(2);
 //   params.width = width;
 
-//   params.x_ptr = input.data;
-//   params.weight_ptr = weight.data;
+//   params.x_ptr = input.data_ptr();
+//   params.weight_ptr = weight.data_ptr();
 //   params.bias_ptr = bias.has_value() ? bias->data : nullptr;
-//   params.out_ptr = output.data;
+//   params.out_ptr = output.data_ptr();
 //   params.initial_states_ptr = initial_states.has_value() ? initial_states->data : nullptr;
 //   params.final_states_ptr = final_states.has_value() ? final_states->data : nullptr;
-//   params.seq_idx_ptr = seq_idx.has_value() ? seq_idx->get_data<int>() : nullptr;
+//   params.seq_idx_ptr = seq_idx.has_value() ? seq_idx->data_ptr<int>() : nullptr;
 //   params.conv_state_ptr = nullptr;
 //   params.conv_state_indices_ptr = nullptr;
 //   params.cache_seqlens = nullptr;
 
 //   // Channel-last strides: (batch, seqlen, dim)
-//   params.x_batch_stride = input.shape[1] * input.shape[2];
-//   params.x_l_stride = input.shape[2];
+//   params.x_batch_stride = input.size(1) * input.size(2);
+//   params.x_l_stride = input.size(2);
 //   params.x_c_stride = 1;
 
-//   params.weight_c_stride = weight.shape[1];
+//   params.weight_c_stride = weight.size(1);
 //   params.weight_width_stride = 1;
 
-//   params.out_batch_stride = output.shape[1] * output.shape[2];
-//   params.out_l_stride = output.shape[2];
+//   params.out_batch_stride = output.size(1) * output.size(2);
+//   params.out_l_stride = output.size(2);
 //   params.out_c_stride = 1;
 
 //   if (initial_states.has_value()) {
@@ -794,28 +794,28 @@ __global__ __launch_bounds__(Ktraits::kNThreads) void causal_conv1d_update_kerne
 
 //   params.silu_activation = silu_activation;
 
-//   if (input.dtype == TensorDType::FP32) {
-//     if (weight.dtype == TensorDType::FP32) {
+//   if (dtype_of(input) == c10::ScalarType::Float) {
+//     if (dtype_of(weight) == c10::ScalarType::Float) {
 //       causal_conv1d_channellast_fwd_cuda<float, float>(params, stream);
-//     } else if (weight.dtype == TensorDType::BF16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::BFloat16) {
 //       causal_conv1d_channellast_fwd_cuda<float, __nv_bfloat16>(params, stream);
-//     } else if (weight.dtype == TensorDType::FP16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::Half) {
 //       causal_conv1d_channellast_fwd_cuda<float, __half>(params, stream);
 //     }
-//   } else if (input.dtype == TensorDType::BF16) {
-//     if (weight.dtype == TensorDType::FP32) {
+//   } else if (dtype_of(input) == c10::ScalarType::BFloat16) {
+//     if (dtype_of(weight) == c10::ScalarType::Float) {
 //       causal_conv1d_channellast_fwd_cuda<__nv_bfloat16, float>(params, stream);
-//     } else if (weight.dtype == TensorDType::BF16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::BFloat16) {
 //       causal_conv1d_channellast_fwd_cuda<__nv_bfloat16, __nv_bfloat16>(params, stream);
-//     } else if (weight.dtype == TensorDType::FP16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::Half) {
 //       causal_conv1d_channellast_fwd_cuda<__nv_bfloat16, __half>(params, stream);
 //     }
-//   } else if (input.dtype == TensorDType::FP16) {
-//     if (weight.dtype == TensorDType::FP32) {
+//   } else if (dtype_of(input) == c10::ScalarType::Half) {
+//     if (dtype_of(weight) == c10::ScalarType::Float) {
 //       causal_conv1d_channellast_fwd_cuda<__half, float>(params, stream);
-//     } else if (weight.dtype == TensorDType::BF16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::BFloat16) {
 //       causal_conv1d_channellast_fwd_cuda<__half, __nv_bfloat16>(params, stream);
-//     } else if (weight.dtype == TensorDType::FP16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::Half) {
 //       causal_conv1d_channellast_fwd_cuda<__half, __half>(params, stream);
 //     }
 //   } else {
@@ -823,81 +823,81 @@ __global__ __launch_bounds__(Ktraits::kNThreads) void causal_conv1d_update_kerne
 //   }
 // }
 
-// inline void conv1d_update(custom::Tensor &input, custom::Tensor &conv_state, custom::Tensor &weight,
-//                           std::optional<custom::Tensor> &bias, custom::Tensor &output,
-//                           std::optional<custom::Tensor> &conv_state_indices,
-//                           std::optional<custom::Tensor> &cache_seqlens, int width, bool silu_activation,
+// inline void conv1d_update(at::Tensor &input, at::Tensor &conv_state, at::Tensor &weight,
+//                           std::optional<at::Tensor> &bias, at::Tensor &output,
+//                           std::optional<at::Tensor> &conv_state_indices,
+//                           std::optional<at::Tensor> &cache_seqlens, int width, bool silu_activation,
 //                           cudaStream_t stream) {
 //   // Input shape: (batch, dim, seqlen) - channel first for update
 //   // Conv state shape: (batch, dim, state_len)
 //   // Weight shape: (dim, width)
 //   // Output shape: (batch, dim, seqlen)
 
-//   HOST_ASSERT(input.ndim == 3, "conv1d.cuh: input must be 3D (batch, dim, seqlen)");
-//   HOST_ASSERT(conv_state.ndim == 3, "conv1d.cuh: conv_state must be 3D (batch, dim, state_len)");
-//   HOST_ASSERT(weight.ndim == 2, "conv1d.cuh: weight must be 2D (dim, width)");
-//   HOST_ASSERT(output.ndim == 3, "conv1d.cuh: output must be 3D (batch, dim, seqlen)");
-//   HOST_ASSERT(input.dtype == output.dtype, "conv1d.cuh: input and output dtypes must match");
+//   HOST_ASSERT(input.dim() == 3, "conv1d.cuh: input must be 3D (batch, dim, seqlen)");
+//   HOST_ASSERT(conv_state.dim() == 3, "conv1d.cuh: conv_state must be 3D (batch, dim, state_len)");
+//   HOST_ASSERT(weight.dim() == 2, "conv1d.cuh: weight must be 2D (dim, width)");
+//   HOST_ASSERT(output.dim() == 3, "conv1d.cuh: output must be 3D (batch, dim, seqlen)");
+//   HOST_ASSERT(dtype_of(input) == dtype_of(output), "conv1d.cuh: input and output dtypes must match");
 //   HOST_ASSERT(width >= 2 && width <= 4, "conv1d.cuh: width must be 2, 3, or 4");
 
 //   Conv1dParamsBase params = {};
-//   params.batch = input.shape[0];
-//   params.dim = input.shape[1];
-//   params.seqlen = input.shape[2];
+//   params.batch = input.size(0);
+//   params.dim = input.size(1);
+//   params.seqlen = input.size(2);
 //   params.width = width;
-//   params.conv_state_len = conv_state.shape[2];
+//   params.conv_state_len = conv_state.size(2);
 
-//   params.x_ptr = input.data;
-//   params.conv_state_ptr = conv_state.data;
-//   params.weight_ptr = weight.data;
+//   params.x_ptr = input.data_ptr();
+//   params.conv_state_ptr = conv_state.data_ptr();
+//   params.weight_ptr = weight.data_ptr();
 //   params.bias_ptr = bias.has_value() ? bias->data : nullptr;
-//   params.out_ptr = output.data;
-//   params.conv_state_indices_ptr = conv_state_indices.has_value() ? conv_state_indices->get_data<int>() : nullptr;
-//   params.cache_seqlens = cache_seqlens.has_value() ? cache_seqlens->get_data<int>() : nullptr;
+//   params.out_ptr = output.data_ptr();
+//   params.conv_state_indices_ptr = conv_state_indices.has_value() ? conv_state_indices->data_ptr<int>() : nullptr;
+//   params.cache_seqlens = cache_seqlens.has_value() ? cache_seqlens->data_ptr<int>() : nullptr;
 //   params.initial_states_ptr = nullptr;
 //   params.final_states_ptr = nullptr;
 //   params.seq_idx_ptr = nullptr;
 
 //   // Channel-first strides: (batch, dim, seqlen)
-//   params.x_batch_stride = input.shape[1] * input.shape[2];
-//   params.x_c_stride = input.shape[2];
+//   params.x_batch_stride = input.size(1) * input.size(2);
+//   params.x_c_stride = input.size(2);
 //   params.x_l_stride = 1;
 
-//   params.conv_state_batch_stride = conv_state.shape[1] * conv_state.shape[2];
-//   params.conv_state_c_stride = conv_state.shape[2];
+//   params.conv_state_batch_stride = conv_state.size(1) * conv_state.size(2);
+//   params.conv_state_c_stride = conv_state.size(2);
 //   params.conv_state_l_stride = 1;
 
-//   params.weight_c_stride = weight.shape[1];
+//   params.weight_c_stride = weight.size(1);
 //   params.weight_width_stride = 1;
 
-//   params.out_batch_stride = output.shape[1] * output.shape[2];
-//   params.out_c_stride = output.shape[2];
+//   params.out_batch_stride = output.size(1) * output.size(2);
+//   params.out_c_stride = output.size(2);
 //   params.out_l_stride = 1;
 
 //   params.silu_activation = silu_activation;
 
-//   if (input.dtype == TensorDType::FP32) {
-//     if (weight.dtype == TensorDType::FP32) {
+//   if (dtype_of(input) == c10::ScalarType::Float) {
+//     if (dtype_of(weight) == c10::ScalarType::Float) {
 //       causal_conv1d_update_cuda<float, float>(params, stream);
-//     } else if (weight.dtype == TensorDType::BF16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::BFloat16) {
 //       causal_conv1d_update_cuda<float, __nv_bfloat16>(params, stream);
-//     } else if (weight.dtype == TensorDType::FP16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::Half) {
 //       causal_conv1d_update_cuda<float, __half>(params, stream);
 //     }
-//   } else if (input.dtype == TensorDType::BF16) {
-//     if (weight.dtype == TensorDType::FP32) {
+//   } else if (dtype_of(input) == c10::ScalarType::BFloat16) {
+//     if (dtype_of(weight) == c10::ScalarType::Float) {
 //       causal_conv1d_update_cuda<__nv_bfloat16, float>(params, stream);
-//     } else if (weight.dtype == TensorDType::BF16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::BFloat16) {
 //       causal_conv1d_update_cuda<__nv_bfloat16, __nv_bfloat16>(params, stream);
-//     } else if (weight.dtype == TensorDType::FP16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::Half) {
 //       causal_conv1d_update_cuda<__nv_bfloat16, __half>(params, stream);
 //     }
-//   } else if (input.dtype == TensorDType::FP16) {
-//     if (weight.dtype == TensorDType::FP32) {
+//   } else if (dtype_of(input) == c10::ScalarType::Half) {
+//     if (dtype_of(weight) == c10::ScalarType::Float) {
 //       causal_conv1d_update_cuda<__half, float>(params, stream);
-//     } else if (weight.dtype == TensorDType::BF16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::BFloat16) {
 //       causal_conv1d_update_cuda<__half, __nv_bfloat16>(params, stream);
-//     } else if (weight.dtype == TensorDType::FP16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::Half) {
 //       causal_conv1d_update_cuda<__half, __half>(params, stream);
 //     }
 //   } else {
@@ -909,37 +909,37 @@ __global__ __launch_bounds__(Ktraits::kNThreads) void causal_conv1d_update_kerne
 // Varlen API Function
 // ============================================================================
 
-// inline void conv1d_varlen_fwd(custom::Tensor &input,  // (total_tokens, dim) - packed
-//                               custom::Tensor &weight, // (dim, width)
-//                               std::optional<custom::Tensor> &bias,
-//                               custom::Tensor &output,                        // (total_tokens, dim) - packed
-//                               custom::Tensor &cu_seqlens,                    // (num_seqs + 1,) int32
-//                               std::optional<custom::Tensor> &initial_states, // (num_seqs, width-1, dim) or nullopt
-//                               std::optional<custom::Tensor> &final_states,   // (num_seqs, width-1, dim) or nullopt
+// inline void conv1d_varlen_fwd(at::Tensor &input,  // (total_tokens, dim) - packed
+//                               at::Tensor &weight, // (dim, width)
+//                               std::optional<at::Tensor> &bias,
+//                               at::Tensor &output,                        // (total_tokens, dim) - packed
+//                               at::Tensor &cu_seqlens,                    // (num_seqs + 1,) int32
+//                               std::optional<at::Tensor> &initial_states, // (num_seqs, width-1, dim) or nullopt
+//                               std::optional<at::Tensor> &final_states,   // (num_seqs, width-1, dim) or nullopt
 //                               int width, bool silu_activation, cudaStream_t stream) {
 //   // Varlen conv1d for packed sequences
 //   // Input/output are channel-last: (total_tokens, dim)
 //   // cu_seqlens gives cumulative lengths: [0, len1, len1+len2, ..., total_tokens]
 
-//   HOST_ASSERT(input.ndim == 2, "conv1d.cuh: varlen input must be 2D (total_tokens, dim)");
-//   HOST_ASSERT(weight.ndim == 2, "conv1d.cuh: weight must be 2D (dim, width)");
-//   HOST_ASSERT(output.ndim == 2, "conv1d.cuh: varlen output must be 2D (total_tokens, dim)");
-//   HOST_ASSERT(cu_seqlens.ndim == 1, "conv1d.cuh: cu_seqlens must be 1D (num_seqs + 1)");
-//   HOST_ASSERT(input.dtype == output.dtype, "conv1d.cuh: input and output dtypes must match");
-//   HOST_ASSERT(cu_seqlens.dtype == TensorDType::INT32, "conv1d.cuh: cu_seqlens must be INT32");
+//   HOST_ASSERT(input.dim() == 2, "conv1d.cuh: varlen input must be 2D (total_tokens, dim)");
+//   HOST_ASSERT(weight.dim() == 2, "conv1d.cuh: weight must be 2D (dim, width)");
+//   HOST_ASSERT(output.dim() == 2, "conv1d.cuh: varlen output must be 2D (total_tokens, dim)");
+//   HOST_ASSERT(cu_seqlens.dim() == 1, "conv1d.cuh: cu_seqlens must be 1D (num_seqs + 1)");
+//   HOST_ASSERT(dtype_of(input) == dtype_of(output), "conv1d.cuh: input and output dtypes must match");
+//   HOST_ASSERT(dtype_of(cu_seqlens) == c10::ScalarType::Int, "conv1d.cuh: cu_seqlens must be INT32");
 //   HOST_ASSERT(width >= 2 && width <= 4, "conv1d.cuh: width must be 2, 3, or 4");
-//   HOST_ASSERT(cu_seqlens.device >= 0, "seq lens should be on CUDA device already");
+//   HOST_ASSERT(to_int_device(cu_seqlens) >= 0, "seq lens should be on CUDA device already");
 
-//   const uint32_t total_tokens = input.shape[0];
-//   const uint32_t dim = input.shape[1];
-//   const uint32_t num_seqs = cu_seqlens.shape[0] - 1;
+//   const uint32_t total_tokens = input.size(0);
+//   const uint32_t dim = input.size(1);
+//   const uint32_t num_seqs = cu_seqlens.size(0) - 1;
 
 //   constexpr int kChunkSizeL = 64; // Must match kernel traits
 
 //   // We need to precompute chunk_indices and chunk_offsets on the host
 //   // Copy cu_seqlens to host to compute chunk mapping
 //   std::vector<int> h_cu_seqlens(num_seqs + 1);
-//   CUDA_CHECK(cudaMemcpyAsync(h_cu_seqlens.data(), cu_seqlens.data, (num_seqs + 1) * sizeof(int),
+//   CUDA_CHECK(cudaMemcpyAsync(h_cu_seqlens.data(), cu_seqlens.data_ptr(), (num_seqs + 1) * sizeof(int),
 //   cudaMemcpyDeviceToHost,
 //                              stream));
 //   CUDA_CHECK(cudaStreamSynchronize(stream));
@@ -978,13 +978,13 @@ __global__ __launch_bounds__(Ktraits::kNThreads) void causal_conv1d_update_kerne
 
 //   // Set up parameters
 //   Conv1dVarlenParams params = {};
-//   params.x_ptr = input.data;
-//   params.weight_ptr = weight.data;
+//   params.x_ptr = input.data_ptr();
+//   params.weight_ptr = weight.data_ptr();
 //   params.bias_ptr = bias.has_value() ? bias->data : nullptr;
-//   params.out_ptr = output.data;
+//   params.out_ptr = output.data_ptr();
 //   params.initial_states_ptr = initial_states.has_value() ? initial_states->data : nullptr;
 //   params.final_states_ptr = final_states.has_value() ? final_states->data : nullptr;
-//   params.cu_seqlens = cu_seqlens.get_data<int>();
+//   params.cu_seqlens = cu_seqlens.data_ptr<int>();
 //   params.chunk_indices = d_chunk_indices;
 //   params.chunk_offsets = d_chunk_offsets;
 
@@ -993,7 +993,7 @@ __global__ __launch_bounds__(Ktraits::kNThreads) void causal_conv1d_update_kerne
 //   params.dim = dim;
 //   params.width = width;
 
-//   params.weight_c_stride = weight.shape[1];
+//   params.weight_c_stride = weight.size(1);
 //   params.weight_width_stride = 1;
 
 //   // Initial/final states: (num_seqs, width-1, dim)
@@ -1003,28 +1003,28 @@ __global__ __launch_bounds__(Ktraits::kNThreads) void causal_conv1d_update_kerne
 //   params.silu_activation = silu_activation;
 
 //   // Launch kernel based on dtype
-//   if (input.dtype == TensorDType::FP32) {
-//     if (weight.dtype == TensorDType::FP32) {
+//   if (dtype_of(input) == c10::ScalarType::Float) {
+//     if (dtype_of(weight) == c10::ScalarType::Float) {
 //       causal_conv1d_varlen_fwd_cuda<float, float>(params, total_L_chunks, stream);
-//     } else if (weight.dtype == TensorDType::BF16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::BFloat16) {
 //       causal_conv1d_varlen_fwd_cuda<float, __nv_bfloat16>(params, total_L_chunks, stream);
-//     } else if (weight.dtype == TensorDType::FP16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::Half) {
 //       causal_conv1d_varlen_fwd_cuda<float, __half>(params, total_L_chunks, stream);
 //     }
-//   } else if (input.dtype == TensorDType::BF16) {
-//     if (weight.dtype == TensorDType::FP32) {
+//   } else if (dtype_of(input) == c10::ScalarType::BFloat16) {
+//     if (dtype_of(weight) == c10::ScalarType::Float) {
 //       causal_conv1d_varlen_fwd_cuda<__nv_bfloat16, float>(params, total_L_chunks, stream);
-//     } else if (weight.dtype == TensorDType::BF16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::BFloat16) {
 //       causal_conv1d_varlen_fwd_cuda<__nv_bfloat16, __nv_bfloat16>(params, total_L_chunks, stream);
-//     } else if (weight.dtype == TensorDType::FP16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::Half) {
 //       causal_conv1d_varlen_fwd_cuda<__nv_bfloat16, __half>(params, total_L_chunks, stream);
 //     }
-//   } else if (input.dtype == TensorDType::FP16) {
-//     if (weight.dtype == TensorDType::FP32) {
+//   } else if (dtype_of(input) == c10::ScalarType::Half) {
+//     if (dtype_of(weight) == c10::ScalarType::Float) {
 //       causal_conv1d_varlen_fwd_cuda<__half, float>(params, total_L_chunks, stream);
-//     } else if (weight.dtype == TensorDType::BF16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::BFloat16) {
 //       causal_conv1d_varlen_fwd_cuda<__half, __nv_bfloat16>(params, total_L_chunks, stream);
-//     } else if (weight.dtype == TensorDType::FP16) {
+//     } else if (dtype_of(weight) == c10::ScalarType::Half) {
 //       causal_conv1d_varlen_fwd_cuda<__half, __half>(params, total_L_chunks, stream);
 //     }
 //   } else {

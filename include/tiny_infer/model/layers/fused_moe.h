@@ -9,7 +9,7 @@ struct FusedMoE : Block {
     std::vector<int> devices;
     int num_experts;
     int num_shared_experts;
-    custom::Tensor experts_weights;
+    at::Tensor experts_weights;
     explicit FusedMoE()  = default;
     
 };

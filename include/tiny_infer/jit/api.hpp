@@ -15,23 +15,23 @@
 namespace tiny_infer {
 namespace jit {
 
-// There is no batched FP8 gemm, i.e act.ndim < 3, since we are grouping tokens together for MoE,
+// There is no batched FP8 gemm, i.e act.dim() < 3, since we are grouping tokens together for MoE,
 // for non-MOE, batch dimensions can be absorbed into the M dimension anyways
 
 // activation is expected to come already concatenated, need to write a kernel for that
-inline void fp8_gemm(std::pair<custom::Tensor&, custom::Tensor&> act,
-            std::pair<custom::Tensor&, custom::Tensor&> weight, 
-            custom::Tensor& output,
+inline void fp8_gemm(std::pair<at::Tensor&, at::Tensor&> act,
+            std::pair<at::Tensor&, at::Tensor&> weight, 
+            at::Tensor& output,
             GemmType gemm_type,
             const std::string& compiled_dims, 
             int * grouped_layout,
             cudaStream_t& stream1) {
 
         if (gemm_type != GemmType::MGroupedMasked) {
-            HOST_ASSERT(act.first.ndim < 3, "A tensor for FP8 GEMM must have less than three dims");
+            HOST_ASSERT(act.first.dim() < 3, "A tensor for FP8 GEMM must have less than three dims");
         }
 
-        custom::Tensor sfa_mn_major = transform_sf_layout_mn(act.second, stream1);
+        at::Tensor sfa_mn_major = transform_sf_layout_mn(act.second, stream1);
         // weight is persistent
         // if we want, we can transform it to MN
         // weight.second = transform_sf_layout(weight.second, stream2);
@@ -61,17 +61,17 @@ inline void fp8_gemm(std::pair<custom::Tensor&, custom::Tensor&> act,
 }
 
 inline void bf16_gemm(
-    custom::Tensor& A, 
-    custom::Tensor& B, 
-    std::optional<custom::Tensor>& C, 
-    custom::Tensor& D, 
+    at::Tensor& A, 
+    at::Tensor& B, 
+    std::optional<at::Tensor>& C, 
+    at::Tensor& D, 
     GemmType gemm_type, 
     const std::string& compiled_dims, 
     int * grouped_layout, 
     cudaStream_t& stream) {
 
     if (gemm_type != GemmType::MGroupedMasked) {
-        HOST_ASSERT(A.ndim < 3, "A tensor for BF16 GEMM must have less than three dims");
+        HOST_ASSERT(A.dim() < 3, "A tensor for BF16 GEMM must have less than three dims");
     }
 
 
@@ -90,22 +90,22 @@ inline void bf16_gemm(
     }
 
     else if (gemm_type == GemmType::Batched) {
-        HOST_ASSERT(A.ndim == 3, "A tensor for BF16 GEMM must have three dims");
+        HOST_ASSERT(A.dim() == 3, "A tensor for BF16 GEMM must have three dims");
     }
 }
 
 
 inline void bf16_gdn_compute_u_w(
-    custom::Tensor& k, 
-    custom::Tensor& v, 
-    custom::Tensor& u,
-    custom::Tensor& w,
-    custom::Tensor& beta,
-    std::optional<custom::Tensor> & gate,
+    at::Tensor& k, 
+    at::Tensor& v, 
+    at::Tensor& u,
+    at::Tensor& w,
+    at::Tensor& beta,
+    std::optional<at::Tensor> & gate,
     const std::string& compiled_dims, 
     cudaStream_t& stream,
-    std::optional<custom::Tensor>& cu_seqlens,
-    std::optional<custom::Tensor>& chunk_indices) {
+    std::optional<at::Tensor>& cu_seqlens,
+    std::optional<at::Tensor>& chunk_indices) {
 
         int major = device_prop->get_major_minor().first;
         if (major == 9) {
@@ -114,18 +114,18 @@ inline void bf16_gdn_compute_u_w(
     }
 
 inline void bf16_gdn_recurrent(
-    custom::Tensor& q,
-    custom::Tensor& k,
-    custom::Tensor& v,
-    custom::Tensor& state,     // [batch, num_v_heads, shape_k, shape_v] hidden state
-    custom::Tensor& final_state,
-    custom::Tensor& out,       // [batch, num_v_heads, shape_v] output
-    std::optional<custom::Tensor> & gate, // [batch, seq_len, num_v_heads] gating values
-    custom::Tensor& beta,
+    at::Tensor& q,
+    at::Tensor& k,
+    at::Tensor& v,
+    at::Tensor& state,     // [batch, num_v_heads, shape_k, shape_v] hidden state
+    at::Tensor& final_state,
+    at::Tensor& out,       // [batch, num_v_heads, shape_v] output
+    std::optional<at::Tensor> & gate, // [batch, seq_len, num_v_heads] gating values
+    at::Tensor& beta,
     const std::string& compiled_dims,
     cudaStream_t stream,
-    std::optional<custom::Tensor>& cu_seqlens,
-    std::optional<custom::Tensor>& num_accepted_tokens,
+    std::optional<at::Tensor>& cu_seqlens,
+    std::optional<at::Tensor>& num_accepted_tokens,
     bool is_initial_state,
     bool store_step_state,
     bool is_qk_norm
@@ -145,17 +145,17 @@ inline void bf16_gdn_recurrent(
     */
 
 inline void bf16_chunked_seq_state_update(
-    custom::Tensor& k, // (batch_size, seq_len, num_k_heads, k_head_dim) or (total_seq_len, num_k_heads, k_head_dim)
-    custom::Tensor& u,
-    custom::Tensor& w, 
-    custom::Tensor& state,
-    custom::Tensor& final_state,
-    std::optional<custom::Tensor>& gate,
+    at::Tensor& k, // (batch_size, seq_len, num_k_heads, k_head_dim) or (total_seq_len, num_k_heads, k_head_dim)
+    at::Tensor& u,
+    at::Tensor& w, 
+    at::Tensor& state,
+    at::Tensor& final_state,
+    std::optional<at::Tensor>& gate,
     bool is_initial_state,
     bool output_final_state,
     const std::string& compiled_dims,
     cudaStream_t stream,
-    std::optional<custom::Tensor>& cu_seqlens,
+    std::optional<at::Tensor>& cu_seqlens,
     const uint32_t chunk_size = 64
 ) {
     int major = device_prop->get_major_minor().first;
@@ -173,17 +173,17 @@ inline void bf16_chunked_seq_state_update(
 // u: (batch, seq_len, num_v_heads, shape_v) or (total_seq_len, num_v_heads, shape_v) for varlen
 // o: (batch, seq_len, num_v_heads, shape_v) or (total_seq_len, num_v_heads, shape_v) for varlen
 inline void bf16_gdn_chunked_compute_O(
-    custom::Tensor& q,
-    custom::Tensor& state,
-    custom::Tensor& k,
-    custom::Tensor& u,
-    custom::Tensor& o,
-    std::optional<custom::Tensor>& gate,
+    at::Tensor& q,
+    at::Tensor& state,
+    at::Tensor& k,
+    at::Tensor& u,
+    at::Tensor& o,
+    std::optional<at::Tensor>& gate,
     const std::string& compiled_dims,
     cudaStream_t stream,
-    std::optional<custom::Tensor>& cu_seqlens,
-    std::optional<custom::Tensor>& chunk_indices,
-    std::optional<custom::Tensor>& cu_chunks,
+    std::optional<at::Tensor>& cu_seqlens,
+    std::optional<at::Tensor>& chunk_indices,
+    std::optional<at::Tensor>& cu_chunks,
     const uint32_t chunk_size = 64
 ) {
     int major = device_prop->get_major_minor().first;
@@ -201,13 +201,13 @@ inline void bf16_gdn_chunked_compute_O(
 // input: (batch, seqlen, dim) - channel last
 // weight: (dim, width)
 // output: (batch, seqlen, dim)
-inline custom::Tensor causal_conv1d_channellast_fwd(
-    custom::Tensor &input, 
-    custom::Tensor &weight,
-    std::optional<custom::Tensor> &bias,
-    std::optional<custom::Tensor> &initial_states,
-    std::optional<custom::Tensor> &final_states,
-    std::optional<custom::Tensor> &seq_idx, 
+inline at::Tensor causal_conv1d_channellast_fwd(
+    at::Tensor &input, 
+    at::Tensor &weight,
+    std::optional<at::Tensor> &bias,
+    std::optional<at::Tensor> &initial_states,
+    std::optional<at::Tensor> &final_states,
+    std::optional<at::Tensor> &seq_idx, 
     int width,
     bool silu_activation, 
     cudaStream_t stream) 
@@ -222,13 +222,13 @@ inline custom::Tensor causal_conv1d_channellast_fwd(
 // weight: (dim, width)
 // cu_seqlens: (num_seqs + 1,) int32
 // output: (total_tokens, dim)
-inline custom::Tensor causal_conv1d_varlen_fwd(
-    custom::Tensor &input,
-    custom::Tensor &weight,
-    std::optional<custom::Tensor> &bias,
-    custom::Tensor &cu_seqlens,
-    std::optional<custom::Tensor> &initial_states,
-    std::optional<custom::Tensor> &final_states,
+inline at::Tensor causal_conv1d_varlen_fwd(
+    at::Tensor &input,
+    at::Tensor &weight,
+    std::optional<at::Tensor> &bias,
+    at::Tensor &cu_seqlens,
+    std::optional<at::Tensor> &initial_states,
+    std::optional<at::Tensor> &final_states,
     int width, 
     bool silu_activation, 
     cudaStream_t stream) 
@@ -256,15 +256,15 @@ We also use this in the spec verify stage, where the input is (batch, num_draft_
 The typing is void because we want to explicitly set the shape of the output tensor when spec decoding.
 */
 inline void causal_conv1d_update(
-    custom::Tensor &input, 
-    custom::Tensor &conv_state, 
-    custom::Tensor &weight,
-    custom::Tensor& output,
-    std::optional<custom::Tensor> &bias,
-    std::optional<custom::Tensor> &conv_state_indices,
-    std::optional<custom::Tensor> &cache_seqlens, 
-    std::optional<custom::Tensor> &num_accepted_tokens,
-    std::optional<custom::Tensor> &cu_seqlens,
+    at::Tensor &input, 
+    at::Tensor &conv_state, 
+    at::Tensor &weight,
+    at::Tensor& output,
+    std::optional<at::Tensor> &bias,
+    std::optional<at::Tensor> &conv_state_indices,
+    std::optional<at::Tensor> &cache_seqlens, 
+    std::optional<at::Tensor> &num_accepted_tokens,
+    std::optional<at::Tensor> &cu_seqlens,
     int width,
     bool silu_activation,
     cudaStream_t stream) 
@@ -275,42 +275,44 @@ inline void causal_conv1d_update(
                                      silu_activation, stream);
 }
 
-inline void transpose_sf(custom::Tensor &sf, custom::Tensor &transposed_sf, cudaStream_t& stream) {
+inline void transpose_sf(at::Tensor &sf, at::Tensor &transposed_sf, cudaStream_t& stream) {
     int major = device_prop->get_major_minor().first;
     if (major == 9) {
         sm90_transpose_sf(sf, transposed_sf, stream);
     }
 }
 
-inline custom::Tensor transpose_to_mn_major(custom::Tensor &input, cudaStream_t stream, uint32_t alignment = 16) {
-    HOST_ASSERT(input.ndim >= 2, "Input must have at least two dimensions");
-    HOST_ASSERT(input.major != Major::MN, "Input must not be in MN major");
+inline at::Tensor transpose_to_mn_major(at::Tensor &input, cudaStream_t stream, uint32_t alignment = 16) {
+    HOST_ASSERT(input.dim() >= 2, "Input must have at least two dimensions");
+    HOST_ASSERT(major_of(input) != Major::MN, "Input must not be in MN major");
     size_t mn = input.size(-2);
     size_t k = input.size(-1);
 
-    size_t aligned_mn = ti_align(mn, alignment / get_type_size(input.dtype));
+    size_t aligned_mn = ti_align(mn, alignment / get_type_size(dtype_of(input)));
     size_t num_groups = 1;
-    std::vector<size_t> out_shape = std::vector<size_t>(input.shape.begin(), input.shape.begin() + input.ndim - 2);
-    for (size_t i = 0; i < input.ndim - 2; i++) {
+    std::vector<size_t> out_shape;
+    out_shape.reserve(input.dim());
+    for (size_t i = 0; i < input.dim() - 2; i++) {
         num_groups *= input.size(i);
+        out_shape.push_back(static_cast<size_t>(input.size(i)));
     }
     out_shape.push_back(aligned_mn);
     out_shape.push_back(k);
-    custom::Tensor out = custom::empty(out_shape, input.dtype, input.device, stream);
-    if (input.dtype == TensorDType::FP32) {
-        sm90_transpose_fp32(input.get_data<float>(), out.get_data<float>(), 
+    at::Tensor out = custom::empty(out_shape, dtype_of(input), to_int_device(input), stream);
+    if (dtype_of(input) == c10::ScalarType::Float) {
+        sm90_transpose_fp32(input.data_ptr<float>(), out.data_ptr<float>(), 
         mn, k, num_groups, alignment, stream);
-    } else if (input.dtype == TensorDType::BF16) {
-        sm90_transpose_bf16(input.get_data<__nv_bfloat16>(), out.get_data<__nv_bfloat16>(), 
+    } else if (dtype_of(input) == c10::ScalarType::BFloat16) {
+        sm90_transpose_bf16(input.data_ptr<__nv_bfloat16>(), out.data_ptr<__nv_bfloat16>(), 
         mn, k, num_groups, alignment, stream);
     } else {
         HOST_ERROR("transpose: unsupported dtype (only FP32 and BF16)");
     }
 
-    out.major = Major::MN;
-
-    out.strides[out.ndim - 2] = 1;
-    out.strides[out.ndim - 1] = aligned_mn;
+    auto strides = custom::to_i64_shape(out.strides());
+    strides[out.dim() - 2] = 1;
+    strides[out.dim() - 1] = static_cast<int64_t>(aligned_mn);
+    out = out.as_strided(out.sizes(), strides);
 
     // stride swapping, we don't change shapes
     return out;
@@ -319,21 +321,21 @@ inline custom::Tensor transpose_to_mn_major(custom::Tensor &input, cudaStream_t 
 // ============================================================================
 // Zero-centered RMSNorm (JIT-compiled)
 // ============================================================================
-inline void zc_rmsnorm(custom::Tensor &inp, std::optional<custom::Tensor> &out, int dim, cudaStream_t stream,
-                       std::optional<custom::Tensor> &residual,
-                       std::optional<custom::Tensor> &affines,
+inline void zc_rmsnorm(at::Tensor &inp, std::optional<at::Tensor> &out, int dim, cudaStream_t stream,
+                       std::optional<at::Tensor> &residual,
+                       std::optional<at::Tensor> &affines,
                        bool is_postnorm, float eps = 1e-6) {
-    if (dim < 0) dim += inp.ndim;
+    if (dim < 0) dim += inp.dim();
     size_t num_rows = 1;
-    for (size_t i = 0; i < inp.ndim - 1; i++) num_rows *= inp.size(i);
+    for (size_t i = 0; i < inp.dim() - 1; i++) num_rows *= inp.size(i);
     size_t hidden_dim = inp.size(-1);
     bool has_affines = affines.has_value();
     bool has_residual = residual.has_value();
 
     std::string input_dtype;
-    if (inp.dtype == TensorDType::FP32) {
+    if (dtype_of(inp) == c10::ScalarType::Float) {
         input_dtype = "float";
-    } else if (inp.dtype == TensorDType::BF16) {
+    } else if (dtype_of(inp) == c10::ScalarType::BFloat16) {
         input_dtype = "__nv_bfloat16";
     } else {
         HOST_ERROR("zc_rmsnorm: unsupported dtype (only FP32 and BF16)");
@@ -341,20 +343,20 @@ inline void zc_rmsnorm(custom::Tensor &inp, std::optional<custom::Tensor> &out, 
 
     std::string output_dtype = input_dtype;
     if (out.has_value()) {
-        if (out->dtype == TensorDType::FP32) {
+        if (dtype_of(out.value()) == c10::ScalarType::Float) {
             output_dtype = "float";
-        } else if (out->dtype == TensorDType::BF16) {
+        } else if (dtype_of(out.value()) == c10::ScalarType::BFloat16) {
             output_dtype = "__nv_bfloat16";
         } else {
             HOST_ERROR("zc_rmsnorm: unsupported dtype (only FP32 and BF16)");
         }
     }
 
-    void* inp_ptr = inp.data;
-    void* residual_ptr = has_residual ? residual->data : nullptr;
-    void* affines_ptr = has_affines ? affines->data : nullptr;
+    void* inp_ptr = inp.data_ptr();
+    void* residual_ptr = has_residual ? residual->data_ptr() : nullptr;
+    void* affines_ptr = has_affines ? affines->data_ptr() : nullptr;
 
-    zc_rmsnorm_jit(inp_ptr, out.has_value() ? out->data : nullptr, residual_ptr, affines_ptr,
+    zc_rmsnorm_jit(inp_ptr, out.has_value() ? out->data_ptr() : nullptr, residual_ptr, affines_ptr,
                    is_postnorm, has_affines, has_residual,
                    num_rows, hidden_dim, eps,
                    input_dtype, output_dtype,  stream);

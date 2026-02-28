@@ -44,7 +44,6 @@
 #include <tiny_infer/utils/utils.h>
 
 using test_utils::check_tensor_close;
-using test_utils::from_torch_tensor;
 using test_utils::shape_to_string;
 
 // Test configuration for different shapes
@@ -387,30 +386,30 @@ bool test_padded_mode(const ComputeOTestShape& shape, const TestConfig& config) 
         }
 
         // Create custom tensors for kernel
-        custom::Tensor q_custom = from_torch_tensor(Q);
-        custom::Tensor k_custom = from_torch_tensor(K);
-        custom::Tensor u_custom = from_torch_tensor(U);
-        custom::Tensor s_custom = from_torch_tensor(S);
+        at::Tensor q_custom = (Q);
+        at::Tensor k_custom = (K);
+        at::Tensor u_custom = (U);
+        at::Tensor s_custom = (S);
 
         // Prepare gate for kernel (transpose to mn-major)
-        custom::Tensor gate_custom = from_torch_tensor(gate_tensor);
-        std::optional<custom::Tensor> gate_kernel_opt = std::nullopt;
+        at::Tensor gate_custom = (gate_tensor);
+        std::optional<at::Tensor> gate_kernel_opt = std::nullopt;
         if (config.use_gate) {
-            custom::Tensor gate_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
+            at::Tensor gate_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
             gate_kernel_opt.emplace(std::move(gate_mn));
         }
 
         // Allocate output tensor
         torch::Tensor O_kernel = torch::zeros({shape.batch_size, shape.seq_len, shape.num_v_heads, shape.shape_v}, bf16_opts);
-        custom::Tensor o_custom = from_torch_tensor(O_kernel);
+        at::Tensor o_custom = (O_kernel);
 
         // Run kernel
         std::cout << "Beginning kernel launch...\n";
         auto start = std::chrono::high_resolution_clock::now();
 
-        std::optional<custom::Tensor> cu_seqlens_opt = std::nullopt;  // empty for padded
-        std::optional<custom::Tensor> chunk_indices_opt = std::nullopt;
-        std::optional<custom::Tensor> cu_chunks_opt = std::nullopt;
+        std::optional<at::Tensor> cu_seqlens_opt = std::nullopt;  // empty for padded
+        std::optional<at::Tensor> chunk_indices_opt = std::nullopt;
+        std::optional<at::Tensor> cu_chunks_opt = std::nullopt;
         tiny_infer::jit::bf16_gdn_chunked_compute_O(
             q_custom, s_custom, k_custom, u_custom, o_custom,
             gate_kernel_opt,
@@ -581,22 +580,22 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         }
 
         // Create custom tensors for kernel
-        custom::Tensor q_custom = from_torch_tensor(Q);
-        custom::Tensor k_custom = from_torch_tensor(K);
-        custom::Tensor u_custom = from_torch_tensor(U);
-        custom::Tensor s_custom = from_torch_tensor(S);
+        at::Tensor q_custom = (Q);
+        at::Tensor k_custom = (K);
+        at::Tensor u_custom = (U);
+        at::Tensor s_custom = (S);
 
         // Prepare gate for kernel (transpose to mn-major)
-        custom::Tensor gate_custom = from_torch_tensor(gate_tensor);
-        std::optional<custom::Tensor> gate_kernel_opt = std::nullopt;
+        at::Tensor gate_custom = (gate_tensor);
+        std::optional<at::Tensor> gate_kernel_opt = std::nullopt;
         if (config.use_gate) {
-            custom::Tensor gate_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
+            at::Tensor gate_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
             gate_kernel_opt.emplace(std::move(gate_mn));
         }
 
         // Allocate output tensor
         torch::Tensor O_kernel = torch::zeros({total_tokens, shape.num_v_heads, shape.shape_v}, bf16_opts);
-        custom::Tensor o_custom = from_torch_tensor(O_kernel);
+        at::Tensor o_custom = (O_kernel);
 
         // Run kernel
         std::cout << "Beginning kernel launch...\n";
@@ -604,17 +603,19 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
 
         // Create cu_seqlens tensor on device
         torch::Tensor cu_seqlens_torch = torch::tensor(cu_seqlens, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
-        custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
-        std::optional<custom::Tensor> cu_seqlens_opt;
+        at::Tensor cu_seqlens_custom = (cu_seqlens_torch);
+        std::optional<at::Tensor> cu_seqlens_opt;
         cu_seqlens_opt.emplace(std::move(cu_seqlens_custom));
 
         std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens, static_cast<int>(shape.chunk_size));
         std::vector<int> cu_chunks_vec = prepare_cu_chunks(cu_seqlens, static_cast<int>(shape.chunk_size));
-        custom::Tensor d_chunk_indices = custom::Tensor({chunk_indices.size()}, chunk_indices.data(), true, 0, TensorDType::INT32, Major::K);
-        custom::Tensor d_cu_chunks = custom::Tensor({cu_chunks_vec.size()}, cu_chunks_vec.data(), true, 0, TensorDType::INT32, Major::K);
-        std::optional<custom::Tensor> chunk_indices_opt;
+        at::Tensor d_chunk_indices =
+            torch::tensor(chunk_indices, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
+        at::Tensor d_cu_chunks =
+            torch::tensor(cu_chunks_vec, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
+        std::optional<at::Tensor> chunk_indices_opt;
         chunk_indices_opt.emplace(std::move(d_chunk_indices));
-        std::optional<custom::Tensor> cu_chunks_opt;
+        std::optional<at::Tensor> cu_chunks_opt;
         cu_chunks_opt.emplace(std::move(d_cu_chunks));
 
         tiny_infer::jit::bf16_gdn_chunked_compute_O(
@@ -736,22 +737,22 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
         }
 
         // Create custom tensors for kernel
-        custom::Tensor q_custom = from_torch_tensor(Q);
-        custom::Tensor k_custom = from_torch_tensor(K);
-        custom::Tensor u_custom = from_torch_tensor(U);
-        custom::Tensor s_custom = from_torch_tensor(S);
+        at::Tensor q_custom = (Q);
+        at::Tensor k_custom = (K);
+        at::Tensor u_custom = (U);
+        at::Tensor s_custom = (S);
 
         // Prepare gate for kernel (transpose to mn-major)
-        custom::Tensor gate_custom = from_torch_tensor(gate_tensor);
-        std::optional<custom::Tensor> gate_kernel_opt = std::nullopt;
+        at::Tensor gate_custom = (gate_tensor);
+        std::optional<at::Tensor> gate_kernel_opt = std::nullopt;
         if (config.use_gate) {
-            custom::Tensor gate_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
+            at::Tensor gate_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
             gate_kernel_opt.emplace(std::move(gate_mn));
         }
 
         // Allocate output tensor
         torch::Tensor O_kernel = torch::zeros({total_tokens, shape.num_v_heads, shape.shape_v}, bf16_opts);
-        custom::Tensor o_custom = from_torch_tensor(O_kernel);
+        at::Tensor o_custom = (O_kernel);
 
         // Run kernel
         std::cout << "Beginning kernel launch...\n";
@@ -759,17 +760,19 @@ bool test_varlen_partial_mode(const VarlenPartialTestShape& shape, const TestCon
 
         // Create cu_seqlens tensor on device
         torch::Tensor cu_seqlens_torch = torch::tensor(cu_seqlens, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
-        custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
-        std::optional<custom::Tensor> cu_seqlens_opt;
+        at::Tensor cu_seqlens_custom = (cu_seqlens_torch);
+        std::optional<at::Tensor> cu_seqlens_opt;
         cu_seqlens_opt.emplace(std::move(cu_seqlens_custom));
 
         std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens, static_cast<int>(shape.chunk_size));
         std::vector<int> cu_chunks_vec = prepare_cu_chunks(cu_seqlens, static_cast<int>(shape.chunk_size));
-        custom::Tensor d_chunk_indices = custom::Tensor({chunk_indices.size()}, chunk_indices.data(), true, 0, TensorDType::INT32, Major::K);
-        custom::Tensor d_cu_chunks = custom::Tensor({cu_chunks_vec.size()}, cu_chunks_vec.data(), true, 0, TensorDType::INT32, Major::K);
-        std::optional<custom::Tensor> chunk_indices_opt;
+        at::Tensor d_chunk_indices =
+            torch::tensor(chunk_indices, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
+        at::Tensor d_cu_chunks =
+            torch::tensor(cu_chunks_vec, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
+        std::optional<at::Tensor> chunk_indices_opt;
         chunk_indices_opt.emplace(std::move(d_chunk_indices));
-        std::optional<custom::Tensor> cu_chunks_opt;
+        std::optional<at::Tensor> cu_chunks_opt;
         cu_chunks_opt.emplace(std::move(d_cu_chunks));
 
         tiny_infer::jit::bf16_gdn_chunked_compute_O(

@@ -5,6 +5,7 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <random>
+#include <vector>
 #include <tiny_infer/utils/dtype.h>
 #include <tiny_infer/utils/error.hpp>
 #include <tiny_infer/utils/tensor.h>
@@ -726,59 +727,65 @@ void greedy_decode(T *input, uint32_t *output, bool *seen_tokens, int C, int tot
 For softmax, tensor should already be on device at this point, throw error if
 not
 */
-inline void softmax(custom::Tensor &inp, int dim, cudaStream_t stream) {
-  HOST_ASSERT(inp.device > -1, "softmax.cu: softmax expects a tensor on device memory");
+inline void softmax(at::Tensor &inp, int dim, cudaStream_t stream) {
+  HOST_ASSERT(to_int_device(inp) > -1, "softmax.cu: softmax expects a tensor on device memory");
   if (dim < 0) {
-    dim += inp.ndim;
+    dim += inp.dim();
   }
-  HOST_ASSERT(dim >= 0 && dim <= inp.ndim - 1, "softmax.cu: softmax dimension out of range");
-  if (inp.dtype == TensorDType::FP32) {
-    softmax<float>(inp.get_data<float>(), dim, inp.ndim, &(inp.shape[0]), &(inp.strides[0]), inp.device, stream);
-  } else if (inp.dtype == TensorDType::BF16) {
-    softmax<__nv_bfloat16>(inp.get_data<__nv_bfloat16>(), dim, inp.ndim, &(inp.shape[0]), &(inp.strides[0]), inp.device,
+  HOST_ASSERT(dim >= 0 && dim <= inp.dim() - 1, "softmax.cu: softmax dimension out of range");
+  std::vector<size_t> shape(static_cast<size_t>(inp.dim()));
+  std::vector<size_t> strides(static_cast<size_t>(inp.dim()));
+  for (int i = 0; i < inp.dim(); ++i) {
+    shape[static_cast<size_t>(i)] = static_cast<size_t>(inp.size(i));
+    strides[static_cast<size_t>(i)] = static_cast<size_t>(inp.stride(i));
+  }
+  if (dtype_of(inp) == c10::ScalarType::Float) {
+    softmax<float>(inp.data_ptr<float>(), dim, inp.dim(), shape.data(), strides.data(), to_int_device(inp), stream);
+  } else if (dtype_of(inp) == c10::ScalarType::BFloat16) {
+    softmax<__nv_bfloat16>(inp.data_ptr<__nv_bfloat16>(), dim, inp.dim(), shape.data(), strides.data(), to_int_device(inp),
                            stream);
   }
 }
 
-inline void vocab_softmax(custom::Tensor &inp, custom::Tensor &out, custom::Tensor &seen_tokens, size_t cur_token,
-                          std::optional<custom::Tensor> &logprobs, float temperature, bool greedy, int top_k,
+inline void vocab_softmax(at::Tensor &inp, at::Tensor &out, at::Tensor &seen_tokens, size_t cur_token,
+                          std::optional<at::Tensor> &logprobs, float temperature, bool greedy, int top_k,
                           float top_p, float repetition_penalty, cudaStream_t stream) {
-  HOST_ASSERT(inp.device > -1 && out.device > -1, "softmax.cu: vocab_softmax expects tensors on device memory");
-  int C = inp.shape[inp.ndim - 1];
-  int total_batch_size = inp.shape[0];
-  size_t total_tokens = out.shape[1];
-  custom::Tensor last_token_slice = inp[{":", -1}];
+  HOST_ASSERT(to_int_device(inp) > -1 && to_int_device(out) > -1, "softmax.cu: vocab_softmax expects tensors on device memory");
+  int C = inp.size(inp.dim() - 1);
+  int total_batch_size = inp.size(0);
+  size_t total_tokens = out.size(1);
+  at::Tensor last_token_slice = inp.index({at::indexing::Slice(), -1});
 
-  if (inp.dtype == TensorDType::FP32) {
-    HOST_ASSERT(out.dtype == TensorDType::INT32, "softmax.cu: greedy vocab_softmax expects INT32 output tensors");
+  if (dtype_of(inp) == c10::ScalarType::Float) {
+    HOST_ASSERT(dtype_of(out) == c10::ScalarType::Int, "softmax.cu: greedy vocab_softmax expects INT32 output tensors");
     if (greedy) {
-      greedy_decode(last_token_slice.get_data<float>(), out.get_data<uint32_t>(), seen_tokens.get_data<bool>(), C,
+      greedy_decode(last_token_slice.data_ptr<float>(), out.data_ptr<uint32_t>(), seen_tokens.data_ptr<bool>(), C,
                     total_batch_size, cur_token, total_tokens, repetition_penalty, stream);
     } else {
       if (logprobs.has_value()) {
-        vocab_softmax<float>(last_token_slice.get_data<float>(), out.get_data<uint32_t>(), seen_tokens.get_data<bool>(),
-                             C, total_batch_size, cur_token, total_tokens, logprobs->get_data<float>(), temperature,
+        vocab_softmax<float>(last_token_slice.data_ptr<float>(), out.data_ptr<uint32_t>(), seen_tokens.data_ptr<bool>(),
+                             C, total_batch_size, cur_token, total_tokens, logprobs->data_ptr<float>(), temperature,
                              top_k, top_p, repetition_penalty, stream);
       } else {
-        vocab_softmax<float>(last_token_slice.get_data<float>(), out.get_data<uint32_t>(), seen_tokens.get_data<bool>(),
+        vocab_softmax<float>(last_token_slice.data_ptr<float>(), out.data_ptr<uint32_t>(), seen_tokens.data_ptr<bool>(),
                              C, total_batch_size, cur_token, total_tokens, nullptr, temperature, top_k, top_p,
                              repetition_penalty, stream);
       }
     }
-  } else if (inp.dtype == TensorDType::BF16) {
-    HOST_ASSERT(out.dtype == TensorDType::INT32, "softmax.cu: greedy vocab_softmax expects INT32 output tensors");
+  } else if (dtype_of(inp) == c10::ScalarType::BFloat16) {
+    HOST_ASSERT(dtype_of(out) == c10::ScalarType::Int, "softmax.cu: greedy vocab_softmax expects INT32 output tensors");
     if (greedy) {
-      greedy_decode(last_token_slice.get_data<__nv_bfloat16>(), out.get_data<uint32_t>(), seen_tokens.get_data<bool>(),
-                    C, cur_token, total_tokens, total_batch_size, repetition_penalty, stream);
+      greedy_decode(last_token_slice.data_ptr<__nv_bfloat16>(), out.data_ptr<uint32_t>(), seen_tokens.data_ptr<bool>(),
+                    C, total_batch_size, cur_token, total_tokens, repetition_penalty, stream);
     } else {
       if (logprobs.has_value()) {
-        vocab_softmax<__nv_bfloat16>(last_token_slice.get_data<__nv_bfloat16>(), out.get_data<uint32_t>(),
-                                     seen_tokens.get_data<bool>(), C, cur_token, total_tokens, total_batch_size,
-                                     logprobs->get_data<float>(), temperature, top_k, top_p, repetition_penalty,
+        vocab_softmax<__nv_bfloat16>(last_token_slice.data_ptr<__nv_bfloat16>(), out.data_ptr<uint32_t>(),
+                                     seen_tokens.data_ptr<bool>(), C, total_batch_size, cur_token, total_tokens,
+                                     logprobs->data_ptr<float>(), temperature, top_k, top_p, repetition_penalty,
                                      stream);
       } else {
-        vocab_softmax<__nv_bfloat16>(last_token_slice.get_data<__nv_bfloat16>(), out.get_data<uint32_t>(),
-                                     seen_tokens.get_data<bool>(), C, cur_token, total_tokens, total_batch_size,
+        vocab_softmax<__nv_bfloat16>(last_token_slice.data_ptr<__nv_bfloat16>(), out.data_ptr<uint32_t>(),
+                                     seen_tokens.data_ptr<bool>(), C, total_batch_size, cur_token, total_tokens,
                                      nullptr, temperature, top_k, top_p, repetition_penalty, stream);
       }
     }

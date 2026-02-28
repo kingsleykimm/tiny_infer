@@ -67,33 +67,33 @@ inline void embed_tokens_launch(const uint32_t *tokens, TO *output, const TW *we
   embed_tokens_kernel<TO, TW><<<grid, block, 0, stream>>>(tokens, output, weights, problem_size, hidden_dim);
 }
 
-inline void embed_tokens(custom::Tensor &tokens, custom::Tensor &output, custom::Tensor &weights, cudaStream_t stream) {
-    size_t problem_size = tokens.nelem();
-    size_t hidden_dim = weights.shape[1];
+inline void embed_tokens(at::Tensor &tokens, at::Tensor &output, at::Tensor &weights, cudaStream_t stream) {
+    size_t problem_size = tokens.numel();
+    size_t hidden_dim = weights.size(1);
     
     dim3 block(256);
     dim3 grid((problem_size + block.x - 1) / block.x);
     
-    if (output.dtype == TensorDType::FP32) {
-        if (weights.dtype == TensorDType::FP32) {
-            embed_tokens_launch<float, float>(tokens.get_data<uint32_t>(), output.get_data<float>(),
-                                              weights.get_data<float>(), problem_size, hidden_dim, grid, block, stream);
-        } else if (weights.dtype == TensorDType::BF16) {
-            embed_tokens_launch<float, __nv_bfloat16>(tokens.get_data<uint32_t>(), output.get_data<float>(),
-                                                      weights.get_data<__nv_bfloat16>(), problem_size, hidden_dim, grid, block, stream);
+    if (dtype_of(output) == c10::ScalarType::Float) {
+        if (dtype_of(weights) == c10::ScalarType::Float) {
+            embed_tokens_launch<float, float>(tokens.data_ptr<uint32_t>(), output.data_ptr<float>(),
+                                              weights.data_ptr<float>(), problem_size, hidden_dim, grid, block, stream);
+        } else if (dtype_of(weights) == c10::ScalarType::BFloat16) {
+            embed_tokens_launch<float, __nv_bfloat16>(tokens.data_ptr<uint32_t>(), output.data_ptr<float>(),
+                                                      weights.data_ptr<__nv_bfloat16>(), problem_size, hidden_dim, grid, block, stream);
         }
-    } else if (output.dtype == TensorDType::BF16) {
-        if (weights.dtype == TensorDType::BF16) {
-            embed_tokens_launch<__nv_bfloat16, __nv_bfloat16>(tokens.get_data<uint32_t>(), output.get_data<__nv_bfloat16>(),
-                                                              weights.get_data<__nv_bfloat16>(), problem_size, hidden_dim, grid, block, stream);
-        } else if (weights.dtype == TensorDType::FP32) {
-            embed_tokens_launch<__nv_bfloat16, float>(tokens.get_data<uint32_t>(), output.get_data<__nv_bfloat16>(),
-                                                      weights.get_data<float>(), problem_size, hidden_dim, grid, block, stream);
+    } else if (dtype_of(output) == c10::ScalarType::BFloat16) {
+        if (dtype_of(weights) == c10::ScalarType::BFloat16) {
+            embed_tokens_launch<__nv_bfloat16, __nv_bfloat16>(tokens.data_ptr<uint32_t>(), output.data_ptr<__nv_bfloat16>(),
+                                                              weights.data_ptr<__nv_bfloat16>(), problem_size, hidden_dim, grid, block, stream);
+        } else if (dtype_of(weights) == c10::ScalarType::Float) {
+            embed_tokens_launch<__nv_bfloat16, float>(tokens.data_ptr<uint32_t>(), output.data_ptr<__nv_bfloat16>(),
+                                                      weights.data_ptr<float>(), problem_size, hidden_dim, grid, block, stream);
         }
-    } else if (output.dtype == TensorDType::FP16) {
-        if (weights.dtype == TensorDType::FP16) {
-            embed_tokens_launch<__half, __half>(tokens.get_data<uint32_t>(), output.get_data<__half>(),
-                                                weights.get_data<__half>(), problem_size, hidden_dim, grid, block, stream);
+    } else if (dtype_of(output) == c10::ScalarType::Half) {
+        if (dtype_of(weights) == c10::ScalarType::Half) {
+            embed_tokens_launch<__half, __half>(tokens.data_ptr<uint32_t>(), output.data_ptr<__half>(),
+                                                weights.data_ptr<__half>(), problem_size, hidden_dim, grid, block, stream);
         }
     }
 }

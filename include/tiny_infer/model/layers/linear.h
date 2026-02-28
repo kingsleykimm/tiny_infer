@@ -21,17 +21,18 @@ struct Linear : Block {
     }
     explicit Linear()  = default;
     void print() {
-        printf("%s\n, shape: %s, dtype: %s\n", this->name.c_str(), this->weight.storage.shape_to_string().c_str(), type_to_string(this->dtype).c_str());
+        printf("%s\n, shape: %s, dtype: %s\n", this->name.c_str(),
+            c10::str(this->weight.storage.sizes()).c_str(), c10::toString(this->dtype));
     }
     // delegating constructor
-    explicit Linear(custom::Tensor& weight, std::optional<custom::Tensor> bias)  : weight(std::move(weight)), bias(std::move(bias)) {
-        this->device = this->weight.storage.device;
-        this->in_dim = this->weight.storage.shape[1];
-        this->out_dim = this->weight.storage.shape[0];
-        this->dtype = this->weight.storage.dtype;
+    explicit Linear(at::Tensor& weight, std::optional<at::Tensor> bias)  : weight(std::move(weight)), bias(std::move(bias)) {
+        this->device = to_int_device(this->weight.storage);
+        this->in_dim = this->weight.storage.size(1);
+        this->out_dim = this->weight.storage.size(0);
+        this->dtype = this->weight.storage.scalar_type();
     }
-    explicit Linear(custom::Tensor &init)  : Linear(init, std::nullopt)  {};
-    explicit Linear(custom::Tensor &weight, custom::Tensor &bias)  : Linear(weight, std::make_optional<custom::Tensor>(std::move(bias))) {};
-    custom::Tensor forward(custom::Tensor & input, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, cudaStream_t stream, bool cast_back = true );
-    custom::Tensor forward(custom::Tensor & input, std::optional<custom::Tensor>& residual, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, cudaStream_t stream, bool cast_back = true);
+    explicit Linear(at::Tensor &init)  : Linear(init, std::nullopt)  {};
+    explicit Linear(at::Tensor &weight, at::Tensor &bias)  : Linear(weight, std::make_optional<at::Tensor>(std::move(bias))) {};
+    at::Tensor forward(at::Tensor & input, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, cudaStream_t stream, bool cast_back = true );
+    at::Tensor forward(at::Tensor & input, std::optional<at::Tensor>& residual, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, cudaStream_t stream, bool cast_back = true);
 };

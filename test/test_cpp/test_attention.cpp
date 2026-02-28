@@ -59,7 +59,7 @@ torch::Tensor torch_rope_implementation(torch::Tensor q, float rope_theta) {
 template <typename TorchScalar, typename TensorScalar>
 AttentionResult run_attention_case(const std::vector<int64_t> &shape,
                                    torch::ScalarType torch_dtype,
-                                   TensorDType tensor_dtype,
+                                   c10::ScalarType tensor_dtype,
                                    bool use_wmma) {
     const auto options =
         torch::TensorOptions().device(torch::kCUDA).dtype(torch_dtype);
@@ -85,14 +85,14 @@ AttentionResult run_attention_case(const std::vector<int64_t> &shape,
 
     const std::vector<size_t> dims = to_size_t_dims(shape);
 
-    custom::Tensor tensQ = custom::from_torch_tensor(Q);
-    custom::Tensor tensK = custom::from_torch_tensor(K);
-    custom::Tensor tensV = custom::from_torch_tensor(V);
-    custom::Tensor tensO = custom::from_torch_tensor(O);
+    at::Tensor tensQ = (Q);
+    at::Tensor tensK = (K);
+    at::Tensor tensV = (V);
+    at::Tensor tensO = (O);
     const std::vector<size_t> lse_dims = to_size_t_dims(lse_shape);
-    custom::Tensor tens_lse(lse_dims, static_cast<int>(lse_dims.size()),
+    at::Tensor tens_lse(lse_dims, static_cast<int>(lse_dims.size()),
                     reinterpret_cast<std::byte *>(lse.data_ptr<float>()), false,
-                    0, 0, TensorDType::FP32);
+                    0, 0, c10::ScalarType::Float);
 
     // attention(tensQ, tensK, tensV, tensO, tens_lse, "vanilla", nullptr, use_wmma);
     tiny_infer::kernels::cutlass_attention_bf16_fp32(tensQ, tensK, tensV, tensO, tens_lse, NULL);
@@ -220,21 +220,21 @@ void test_attention_forward_bf16() {
     // now for our turn
     // convert all the tensors to custom tenors
 
-    custom::Tensor tens_input = custom::from_torch_tensor(starting_input);
-    custom::Tensor tens_W_q = custom::from_torch_tensor(W_q);
-    custom::Tensor tens_bias_q = custom::from_torch_tensor(bias_q);
-    custom::Tensor tens_W_k = custom::from_torch_tensor(W_k);
-    custom::Tensor tens_bias_k = custom::from_torch_tensor(bias_k);
-    custom::Tensor tens_W_v = custom::from_torch_tensor(W_v);
-    custom::Tensor tens_bias_v = custom::from_torch_tensor(bias_v);
-    custom::Tensor tens_W_o = custom::from_torch_tensor(W_o);
-    custom::Tensor tens_bias_o = custom::from_torch_tensor(bias_o);
-    custom::Tensor tens_pre_ln_affines = custom::from_torch_tensor(pre_ln_affines);
-    custom::Tensor tens_post_ln_affines = custom::from_torch_tensor(post_ln_affines);
+    at::Tensor tens_input = (starting_input);
+    at::Tensor tens_W_q = (W_q);
+    at::Tensor tens_bias_q = (bias_q);
+    at::Tensor tens_W_k = (W_k);
+    at::Tensor tens_bias_k = (bias_k);
+    at::Tensor tens_W_v = (W_v);
+    at::Tensor tens_bias_v = (bias_v);
+    at::Tensor tens_W_o = (W_o);
+    at::Tensor tens_bias_o = (bias_o);
+    at::Tensor tens_pre_ln_affines = (pre_ln_affines);
+    at::Tensor tens_post_ln_affines = (post_ln_affines);
 
-    custom::Tensor tens_up_proj = custom::from_torch_tensor(up_proj);
-    custom::Tensor tens_gate_proj = custom::from_torch_tensor(gate_proj);
-    custom::Tensor tens_down_proj = custom::from_torch_tensor(down_proj);
+    at::Tensor tens_up_proj = (up_proj);
+    at::Tensor tens_gate_proj = (gate_proj);
+    at::Tensor tens_down_proj = (down_proj);
     
     // Verify that data pointers are actually CUDA memory
     printf("Custom tensors created\n");
@@ -262,14 +262,14 @@ void test_attention_forward_bf16() {
     CUBLAS_CHECK(cublasLtCreate(&handle));
     CUDA_CHECK(cudaMalloc(&cublaslt_workspace, cublaslt_workspace_size));
     printf("Attention forward call\n");
-    // custom::Tensor tens_output = attention.forward(tens_input, 64, handle, cublaslt_workspace, cublaslt_workspace_size, NULL);
+    // at::Tensor tens_output = attention.forward(tens_input, 64, handle, cublaslt_workspace, cublaslt_workspace_size, NULL);
     StreamPool streams = StreamPool(1, 1);
     for (int i = 0; i < 30; i++) {
         tens_input =  attention.forward(tens_input, nullptr, 64, rope_theta, handle, cublaslt_workspace, cublaslt_workspace_size, streams); 
     }
-    custom::Tensor& attention_result = tens_input;
+    at::Tensor& attention_result = tens_input;
     // tens_input = std::move(attention_result);
-    printf("tensor dtype %d\n", attention_result.dtype);
+    printf("tensor dtype %s\n", c10::toString(attention_result.scalar_type()));
     test_utils::check_tensor_close<__nv_bfloat16>(final_output, attention_result, 1e-2, 1e-2);
     CUDA_CHECK(cudaGetLastError());
     CUBLAS_CHECK(cublasLtDestroy(handle));
@@ -292,7 +292,7 @@ void test_flash_attention_fp32() {
         const std::string shape_str = shape_to_string(shape);
         printf("Running FP32 flash attention on shape %s\n", shape_str.c_str());
         const auto result = run_attention_case<float, float>(
-            shape, torch::kFloat32, TensorDType::FP32, false);
+            shape, torch::kFloat32, c10::ScalarType::Float, false);
 
         if (result.output_pass && result.lse_pass) {
             printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
@@ -327,7 +327,7 @@ void test_flash_attention_bf16() {
         const std::string shape_str = shape_to_string(shape);
         printf("Running BF16 flash attention on shape %s\n", shape_str.c_str());
         const auto result = run_attention_case<c10::BFloat16, __nv_bfloat16>(
-            shape, torch::kBFloat16, TensorDType::BF16, false);
+            shape, torch::kBFloat16, c10::ScalarType::BFloat16, false);
 
         if (result.output_pass && result.lse_pass) {
             printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
@@ -361,7 +361,7 @@ void test_flash_attention_wmma_bf16() {
         const std::string shape_str = shape_to_string(shape);
         printf("Running BF16 wmma flash attention on shape %s\n", shape_str.c_str());
         const auto result = run_attention_case<c10::BFloat16, __nv_bfloat16>(
-            shape, torch::kBFloat16, TensorDType::BF16, true);
+            shape, torch::kBFloat16, c10::ScalarType::BFloat16, true);
 
         if (result.output_pass && result.lse_pass) {
             printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
@@ -395,9 +395,9 @@ void test_permute_fp32() {
         std::string shape_str = shape_to_string(shape);
         torch::Tensor t = torch::rand(shape, options);
         torch::Tensor permuted_t = torch::permute(t, {0, 2, 1, 3});
-        custom::Tensor inp = custom::from_torch_tensor(t);
+        at::Tensor inp = (t);
         std::vector<size_t> out_shape = std::vector<size_t>(permuted_t.sizes().begin(), permuted_t.sizes().end());
-        custom::Tensor out = custom::empty(out_shape, inp.dtype, inp.device);
+        at::Tensor out = custom::empty(out_shape, dtype_of(inp), to_int_device(inp));
         tiny_infer::kernels::permute(inp, out, 1, 2, NULL);
         bool pass = test_utils::check_tensor_close<float>(permuted_t, out, 1e-3, 1e-5);
         if (pass) {
@@ -421,11 +421,11 @@ void test_permute_bf16() {
     for (const auto& shape : shapes) {
         std::string shape_str = shape_to_string(shape);
         torch::Tensor t = torch::rand(shape, options);
-        custom::Tensor inp = custom::from_torch_tensor(t);
+        at::Tensor inp = (t);
         torch::Tensor permuted_t = torch::permute(t, {0, 2, 1, 3});
         // perform manual permute here
         std::vector<size_t> out_shape = std::vector<size_t>(permuted_t.sizes().begin(), permuted_t.sizes().end());
-        custom::Tensor out = custom::empty(out_shape, inp.dtype, inp.device);
+        at::Tensor out = custom::empty(out_shape, dtype_of(inp), to_int_device(inp));
         tiny_infer::kernels::permute(inp, out, 1, 2, NULL);
         bool pass = test_utils::check_tensor_close<__nv_bfloat16>(permuted_t, out, 1e-3, 1e-5);
         if (pass) {

@@ -5,8 +5,8 @@
 #include <tiny_infer/jit/utils/sm90_arch.hpp>
 
 
-inline SharedMemoryConfig get_smem_config(const GemmType& gemm_type, TensorDType AB_type,
-TensorDType CD_type, const int & m, const int & n, const int &k,
+inline SharedMemoryConfig get_smem_config(const GemmType& gemm_type, c10::ScalarType AB_type,
+c10::ScalarType CD_type, const int & m, const int & n, const int &k,
 const int& block_m, const int& block_n, const int & block_k,
 Major major_a, Major major_b, const int & num_stages) {
 
@@ -55,7 +55,7 @@ inline GemmConfig search_configs(
     Major AMajor,
     Major BMajor,
     Major CMajor,
-    TensorDType AB_type, TensorDType CD_type,
+    c10::ScalarType AB_type, c10::ScalarType CD_type,
     const uint32_t & num_sms
 ) {
     // we need to determine smem and multicast config
@@ -197,7 +197,7 @@ inline GemmConfig search_configs(
 inline std::tuple<int, int, int> get_transpose_config(
     int mn,
     int sf_k,
-    TensorDType dtype = TensorDType::FP32
+    c10::ScalarType dtype = c10::ScalarType::Float
 ) {
     const std::vector<int> block_mn_candidates = {128, 64, 32, 16, 8};
     const std::vector<int> num_threads_candidates = {512, 256, 128, 64, 32};

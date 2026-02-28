@@ -81,10 +81,10 @@ void test_linear_residual_bf16(const std::vector<int64_t>& shape) {
     torch::Tensor residual = torch::normal(0, 1, residual_shape, std::nullopt, options);
     torch::Tensor output = torch::linear(input, weight);
     output += residual;
-    custom::Tensor input_tensor = custom::from_torch_tensor(input);
-    custom::Tensor weight_tensor = custom::from_torch_tensor(weight);
-    std::optional<custom::Tensor> residual_tensor = std::make_optional<custom::Tensor>(custom::from_torch_tensor(residual));
-    custom::Tensor output_tensor = custom::empty({static_cast<size_t>(bs), static_cast<size_t>(m), static_cast<size_t>(n)}, TensorDType::BF16, 0);
+    at::Tensor input_tensor = (input);
+    at::Tensor weight_tensor = (weight);
+    std::optional<at::Tensor> residual_tensor = std::make_optional<at::Tensor>((residual));
+    at::Tensor output_tensor = custom::empty({static_cast<size_t>(bs), static_cast<size_t>(m), static_cast<size_t>(n)}, c10::ScalarType::BFloat16, 0);
     Linear linear_block(weight_tensor);
     cublasLtHandle_t handle;
     cublasLtCreate(&handle);
@@ -116,11 +116,11 @@ void test_linear_bias_bf16(const std::vector<int64_t>& shape) {
     torch::Tensor bias = torch::normal(0, 1, bias_shape_ref, std::nullopt, options.dtype(torch::kFloat32));
     torch::Tensor output = torch::linear(input, weight);
     output += bias.broadcast_to(output.sizes());
-    custom::Tensor input_tensor = custom::from_torch_tensor(input);
+    at::Tensor input_tensor = (input);
 
-    custom::Tensor weight_tensor = custom::from_torch_tensor(weight);
-    custom::Tensor bias_tensor = custom::from_torch_tensor(bias);
-    custom::Tensor output_tensor = custom::empty({static_cast<size_t>(bs), static_cast<size_t>(m), static_cast<size_t>(n)}, TensorDType::BF16, 0);
+    at::Tensor weight_tensor = (weight);
+    at::Tensor bias_tensor = (bias);
+    at::Tensor output_tensor = custom::empty({static_cast<size_t>(bs), static_cast<size_t>(m), static_cast<size_t>(n)}, c10::ScalarType::BFloat16, 0);
     Linear linear_block(weight_tensor, bias_tensor);
     cublasLtHandle_t handle;
     cublasLtCreate(&handle);
@@ -137,7 +137,7 @@ void test_linear_bias_bf16(const std::vector<int64_t>& shape) {
     test_utils::check_tensor_close<__nv_bfloat16>(output, output_tensor, 1e-2, 1e-2);
 }
 
-void test_linear(const std::vector<int64_t>& shape, TensorDType dtype) {
+void test_linear(const std::vector<int64_t>& shape, c10::ScalarType dtype) {
     int64_t bs = shape[0];
     int64_t m = shape[1];
     int64_t n = shape[2];
@@ -152,10 +152,10 @@ void test_linear(const std::vector<int64_t>& shape, TensorDType dtype) {
     torch::Tensor input = torch::normal(0, 1, a_shape_ref, std::nullopt, options);
     torch::Tensor weight = torch::normal(0, 1, b_shape_ref, std::nullopt, options);
     torch::Tensor output = torch::linear(input, weight);
-    custom::Tensor input_tensor = custom::from_torch_tensor(input);
+    at::Tensor input_tensor = (input);
 
-    custom::Tensor weight_tensor = custom::from_torch_tensor(weight);
-    custom::Tensor output_tensor = custom::empty({static_cast<size_t>(bs), static_cast<size_t>(m), static_cast<size_t>(n)}, dtype, 0);
+    at::Tensor weight_tensor = (weight);
+    at::Tensor output_tensor = custom::empty({static_cast<size_t>(bs), static_cast<size_t>(m), static_cast<size_t>(n)}, dtype, 0);
     Linear linear_block(weight_tensor);
     cublasLtHandle_t handle;
     cublasLtCreate(&handle);

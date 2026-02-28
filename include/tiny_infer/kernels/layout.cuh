@@ -12,6 +12,7 @@
 #include <tiny_infer/utils/dtype.h>
 #include <tiny_infer/utils/error.hpp>
 #include <tiny_infer/utils/utils.h>
+#include <vector>
 #define MAX_DIM 5
 
 using namespace cute;
@@ -113,16 +114,22 @@ void permute(T *inp, T *out, int dim1, int dim2, size_t *strides, size_t *new_st
   CUDA_CHECK(cudaFreeAsync(d_shape, stream));
 }
 
-inline void permute(custom::Tensor &inp, custom::Tensor &out, int dim1, int dim2, cudaStream_t stream) {
-  HOST_ASSERT(inp.dtype == out.dtype, "transpose.cu: permute requires the input and output to have the same dtype");
-  size_t *strides = &(inp.strides[0]);
-  size_t *shape = &(inp.shape[0]);
-  if (inp.dtype == TensorDType::FP32) {
-    permute<float>(inp.get_data<float>(), out.get_data<float>(), dim1, dim2, strides, &(out.strides[0]), shape,
-                   inp.ndim, inp.nelem(), stream);
-  } else if (inp.dtype == TensorDType::BF16) {
-    permute<__nv_bfloat16>(inp.get_data<__nv_bfloat16>(), out.get_data<__nv_bfloat16>(), dim1, dim2, strides,
-                           &(out.strides[0]), shape, inp.ndim, inp.nelem(), stream);
+inline void permute(at::Tensor &inp, at::Tensor &out, int dim1, int dim2, cudaStream_t stream) {
+  HOST_ASSERT(dtype_of(inp) == dtype_of(out), "transpose.cu: permute requires the input and output to have the same dtype");
+  std::vector<size_t> strides(static_cast<size_t>(inp.dim()));
+  std::vector<size_t> out_strides(static_cast<size_t>(out.dim()));
+  std::vector<size_t> shape(static_cast<size_t>(inp.dim()));
+  for (int i = 0; i < inp.dim(); ++i) {
+    strides[static_cast<size_t>(i)] = static_cast<size_t>(inp.stride(i));
+    out_strides[static_cast<size_t>(i)] = static_cast<size_t>(out.stride(i));
+    shape[static_cast<size_t>(i)] = static_cast<size_t>(inp.size(i));
+  }
+  if (dtype_of(inp) == c10::ScalarType::Float) {
+    permute<float>(inp.data_ptr<float>(), out.data_ptr<float>(), dim1, dim2, strides.data(), out_strides.data(), shape.data(),
+                   inp.dim(), inp.numel(), stream);
+  } else if (dtype_of(inp) == c10::ScalarType::BFloat16) {
+    permute<__nv_bfloat16>(inp.data_ptr<__nv_bfloat16>(), out.data_ptr<__nv_bfloat16>(), dim1, dim2, strides.data(),
+                           out_strides.data(), shape.data(), inp.dim(), inp.numel(), stream);
   }
 }
 

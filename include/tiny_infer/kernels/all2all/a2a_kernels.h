@@ -30,8 +30,8 @@ namespace a2a_kernels {
     uint32_t *padded_index, uint32_t *num_recv_tokens_ptr,
     uint32_t *sync_counter, uint32_t **sync_ptrs, uint8_t **recv_ptrs, cudaStream_t stream);
 
-     cudaError_t a2a_combine_recv(size_t num_blocks, size_t hidden_dim, size_t x_elemsize, TensorDType in_dtype,
-        TensorDType out_dtype, size_t num_experts, size_t num_experts_per_token, size_t rank,
+     cudaError_t a2a_combine_recv(size_t num_blocks, size_t hidden_dim, size_t x_elemsize, c10::ScalarType in_dtype,
+        c10::ScalarType out_dtype, size_t num_experts, size_t num_experts_per_token, size_t rank,
         size_t node_size, size_t world_size, size_t num_tokens,  int32_t *bound_m_ptr,
         int32_t *indices_ptr, size_t indices_stride, float *weights_ptr, size_t weights_stride,
         uint8_t *out_tokens_ptr, size_t out_tokens_stride, bool accumulate, uint8_t *recv_buffer,

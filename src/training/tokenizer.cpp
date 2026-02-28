@@ -92,11 +92,11 @@ std::vector<int32_t> encode(std::unique_ptr<Tokenizer>& tokenizer, const std::st
     return tokenizer->Encode(text);
 }
 
-custom::Tensor encode_batch_tensor(TokenizerShell& tokenizer_shell, const std::vector<std::string> texts, std::string padding_side, StreamPool& streams) {
-    std::vector<custom::Tensor> tokens_list;
-    std::vector<custom::Tensor*> tokens_list_ptr;
+at::Tensor encode_batch_tensor(TokenizerShell& tokenizer_shell, const std::vector<std::string> texts, std::string padding_side, StreamPool& streams) {
+    std::vector<at::Tensor> tokens_list;
+    std::vector<at::Tensor*> tokens_list_ptr;
     for (size_t i = 0; i < texts.size(); i++) {
-        tokens_list.push_back(std::move(custom::Tensor(encode_tensor(tokenizer_shell.tokenizer, texts[i]))));
+        tokens_list.push_back(std::move(at::Tensor(encode_tensor(tokenizer_shell.tokenizer, texts[i]))));
     }
     for (size_t i = 0; i < tokens_list.size(); i++) {
         tokens_list_ptr.push_back(&tokens_list[i]);
@@ -106,21 +106,31 @@ custom::Tensor encode_batch_tensor(TokenizerShell& tokenizer_shell, const std::v
 }
 
 // this always assume on CPU, since we are taking in std::string
-custom::Tensor encode_tensor(std::unique_ptr<Tokenizer>& tokenizer, const std::string& text) {
+at::Tensor encode_tensor(std::unique_ptr<Tokenizer>& tokenizer, const std::string& text) {
     std::vector<int32_t> tokens = encode(tokenizer, text);
-    return custom::Tensor({tokens.size()}, tokens.data(), true, TensorDType::INT32);
+    auto opts = torch::TensorOptions().dtype(torch::kInt32).device(torch::kCPU);
+    return torch::from_blob(tokens.data(), {static_cast<int64_t>(tokens.size())}, opts).clone();
 }
 
 std::string decode(std::unique_ptr<Tokenizer>& tokenizer, const std::vector<int32_t>& tokens) {
     return tokenizer->Decode(tokens);
 }
 
-std::vector<std::string> decode_tensor(std::unique_ptr<Tokenizer>& tokenizer, custom::Tensor& tokens) {
-    std::array<size_t, 5> tokens_shape = tokens.shape;
-    int batch_size = tokens.shape[0];
-    size_t batch_stride = tokens.strides[0];
-    std::vector<int32_t> tokens_data = std::vector<int32_t>(tokens.get_data<int32_t>(),
-        tokens.get_data<int32_t>() + tokens.nelem());
+std::vector<std::string> decode_tensor(std::unique_ptr<Tokenizer>& tokenizer, at::Tensor& tokens) {
+    auto cpu_tokens = tokens.to(torch::kCPU).contiguous();
+    HOST_ASSERT(dtype_of(cpu_tokens) == c10::ScalarType::Int, "decode_tensor expects INT32 tokens");
+
+    int batch_size = 1;
+    int64_t batch_stride = cpu_tokens.size(0);
+    if (cpu_tokens.dim() == 2) {
+        batch_size = static_cast<int>(cpu_tokens.size(0));
+        batch_stride = cpu_tokens.size(1);
+    } else {
+        HOST_ASSERT(cpu_tokens.dim() == 1, "decode_tensor expects 1D or 2D tokens");
+    }
+
+    const int32_t* tokens_ptr = cpu_tokens.data_ptr<int32_t>();
+    std::vector<int32_t> tokens_data(tokens_ptr, tokens_ptr + cpu_tokens.numel());
     std::vector<std::string> out_tokens;
     for (int batch_ind = 0; batch_ind < batch_size; batch_ind++) {        
         std::vector<int32_t> batch_slice = std::vector<int32_t>(
@@ -132,7 +142,7 @@ std::vector<std::string> decode_tensor(std::unique_ptr<Tokenizer>& tokenizer, cu
     return out_tokens;
 }
 
-std::variant<std::vector<std::string>, custom::Tensor> apply_chat_template(
+std::variant<std::vector<std::string>, at::Tensor> apply_chat_template(
     TokenizerShell& tokenizer_shell,
     std::vector<nlohmann::ordered_json> chat, 
     StreamPool& streams,
@@ -153,7 +163,7 @@ std::variant<std::vector<std::string>, custom::Tensor> apply_chat_template(
         ));
     }
     if (tokenize) {
-        custom::Tensor tokens = encode_batch_tensor(tokenizer_shell, templated_inputs, "right", streams);
+        at::Tensor tokens = encode_batch_tensor(tokenizer_shell, templated_inputs, "right", streams);
         return tokens;
     }
     else {

@@ -53,7 +53,7 @@ class All2AllContext {
         uint32_t hidden_scale_dim;
         uint32_t in_elemsize;
         uint32_t out_elemsize;
-        TensorDType out_dtype;
+        c10::ScalarType out_dtype;
         uint32_t scale_elemsize; 
         uint32_t num_experts;
         uint32_t num_experts_per_token;
@@ -74,7 +74,7 @@ class All2AllContext {
             std::optional<uint32_t> hidden_scale_dim,
             size_t in_elemsize,
             size_t out_elemsize,
-            TensorDType out_dtype,
+            c10::ScalarType out_dtype,
             std::optional<size_t> scale_elemsize,
             uint32_t max_num_tokens,
             uint32_t max_recv_tokens,
@@ -270,7 +270,7 @@ class All2AllContext {
         void combine_recv (
             uint32_t num_tokens, //
             uint32_t num_recv_tokens,
-            TensorDType expert_dtype,
+            c10::ScalarType expert_dtype,
             uint8_t * out_tokens_ptr,
             size_t out_tokens_stride,
             uint32_t * indices_ptr,

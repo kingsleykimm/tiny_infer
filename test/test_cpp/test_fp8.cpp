@@ -41,7 +41,6 @@
 #include <tiny_infer/utils/utils.h>
 
 using test_utils::check_tensor_close;
-using test_utils::from_torch_tensor;
 using test_utils::inspect_tensor;
 using test_utils::shape_to_string;
 using test_utils::calc_diff;
@@ -371,13 +370,10 @@ bool test_fp8_normal(int64_t M, int64_t N, int64_t K, float atol, float rtol, bo
     torch::Tensor A_fp8 = torch::empty({M, K}, torch::TensorOptions().dtype(torch::kFloat8_e4m3fn).device(device));
     torch::Tensor sfa = torch::empty({M, num_scale_blocks}, torch::TensorOptions().dtype(torch::kFloat32).device(device));
     
-    custom::Tensor A_bf16_custom = from_torch_tensor(A_bf16);
-    A_bf16_custom.dtype = TensorDType::BF16;
-    custom::Tensor A_fp8_custom = from_torch_tensor(A_fp8);
-    A_fp8_custom.dtype = TensorDType::FP8;
-    custom::Tensor sfa_custom_temp = from_torch_tensor(sfa);
-    sfa_custom_temp.dtype = TensorDType::FP32;
-    std::optional<custom::Tensor> sfa_opt;
+    at::Tensor A_bf16_custom = (A_bf16);
+    at::Tensor A_fp8_custom = (A_fp8);
+    at::Tensor sfa_custom_temp = (sfa);
+    std::optional<at::Tensor> sfa_opt;
     sfa_opt.emplace(std::move(sfa_custom_temp));
     
     tiny_infer::kernels::cast(A_bf16_custom, A_fp8_custom, sfa_opt, stream);
@@ -400,31 +396,21 @@ bool test_fp8_normal(int64_t M, int64_t N, int64_t K, float atol, float rtol, bo
     }
 
     // Build custom tensors
-    custom::Tensor A_custom = from_torch_tensor(A_fp8);
-    A_custom.dtype = TensorDType::FP8;
-    A_custom.major = Major::K;
+    at::Tensor A_custom = (A_fp8);
 
-    custom::Tensor sfa_custom = from_torch_tensor(sfa);
-    sfa_custom.dtype = TensorDType::FP32;
-    sfa_custom.major = sfa_major;
+    at::Tensor sfa_custom = (sfa);
 
-    custom::Tensor B_custom = from_torch_tensor(B_fp8);
-    B_custom.dtype = TensorDType::FP8;
-    B_custom.major = Major::K;
+    at::Tensor B_custom = (B_fp8);
 
 
-    custom::Tensor sfb_custom = from_torch_tensor(sfb);
-    sfb_custom.dtype = TensorDType::FP32;
-    sfb_custom.major = Major::K;
+    at::Tensor sfb_custom = (sfb);
 
     torch::Tensor D_torch = torch::empty({M, N}, bf16_options);
-    custom::Tensor D_custom = from_torch_tensor(D_torch);
-    D_custom.dtype = TensorDType::BF16;
-    D_custom.major = Major::K;
+    at::Tensor D_custom = (D_torch);
 
     // Call the API
-    std::pair<custom::Tensor&, custom::Tensor&> act = {A_custom, sfa_custom};
-    std::pair<custom::Tensor&, custom::Tensor&> weight = {B_custom, sfb_custom};
+    std::pair<at::Tensor&, at::Tensor&> act = {A_custom, sfa_custom};
+    std::pair<at::Tensor&, at::Tensor&> weight = {B_custom, sfb_custom};
     GemmType type = GemmType::Normal;
     std::string compiled_dims = "";
 
@@ -507,13 +493,10 @@ bool test_fp8_grouped_contiguous(int64_t M, int64_t N, int64_t K, int num_groups
     torch::Tensor A_fp8 = torch::empty({total_M, K}, torch::TensorOptions().dtype(torch::kFloat8_e4m3fn).device(device));
     torch::Tensor sfa = torch::empty({total_M, num_scale_blocks}, torch::TensorOptions().dtype(torch::kFloat32).device(device));
     
-    custom::Tensor A_bf16_custom = from_torch_tensor(A_bf16);
-    A_bf16_custom.dtype = TensorDType::BF16;
-    custom::Tensor A_fp8_custom = from_torch_tensor(A_fp8);
-    A_fp8_custom.dtype = TensorDType::FP8;
-    custom::Tensor sfa_custom_temp = from_torch_tensor(sfa);
-    sfa_custom_temp.dtype = TensorDType::FP32;
-    std::optional<custom::Tensor> sfa_opt;
+    at::Tensor A_bf16_custom = (A_bf16);
+    at::Tensor A_fp8_custom = (A_fp8);
+    at::Tensor sfa_custom_temp = (sfa);
+    std::optional<at::Tensor> sfa_opt;
     sfa_opt.emplace(std::move(sfa_custom_temp));
     
     tiny_infer::kernels::cast(A_bf16_custom, A_fp8_custom, sfa_opt, stream);
@@ -547,40 +530,30 @@ bool test_fp8_grouped_contiguous(int64_t M, int64_t N, int64_t K, int num_groups
 
 
     // Build custom tensors
-    custom::Tensor A_custom = from_torch_tensor(A_fp8);
-    A_custom.dtype = TensorDType::FP8;
-    A_custom.major = Major::K;
+    at::Tensor A_custom = (A_fp8);
 
-    custom::Tensor sfa_custom = from_torch_tensor(sfa);
-    sfa_custom.dtype = TensorDType::FP32;
-    sfa_custom.major = sfa_major;
+    at::Tensor sfa_custom = (sfa);
 
     torch::Tensor B_fp8_3d = B_fp8.reshape({num_groups, N, K});
-    custom::Tensor B_custom = from_torch_tensor(B_fp8_3d);
-    B_custom.dtype = TensorDType::FP8;
-    B_custom.major = Major::K;
+    at::Tensor B_custom = (B_fp8_3d);
 
-    custom::Tensor sfb_custom = from_torch_tensor(sfb);
-    sfb_custom.dtype = TensorDType::FP32;
-    sfb_custom.major = Major::K;
+    at::Tensor sfb_custom = (sfb);
 
     torch::Tensor D_torch = torch::empty({total_M, N}, bf16_options);
-    custom::Tensor D_custom = from_torch_tensor(D_torch);
-    D_custom.dtype = TensorDType::BF16;
-    D_custom.major = Major::K;
+    at::Tensor D_custom = (D_torch);
 
     int *grouped_layout = grouped_layout_tensor.data_ptr<int>();
 
     // Call the API
-    std::pair<custom::Tensor&, custom::Tensor&> act = {A_custom, sfa_custom};
-    std::pair<custom::Tensor&, custom::Tensor&> weight = {B_custom, sfb_custom};
+    std::pair<at::Tensor&, at::Tensor&> act = {A_custom, sfa_custom};
+    std::pair<at::Tensor&, at::Tensor&> weight = {B_custom, sfb_custom};
     GemmType type = GemmType::MGroupedContiguous;
     std::string compiled_dims = "";
     if (verbose) {
-      std::cout << "A_fp8 shape: " << A_custom.shape_to_string() << "\n";
-      std::cout << "B_fp8 shape: " << B_custom.shape_to_string() << "\n";
-      std::cout << "sfa shape: " << sfa_custom.shape_to_string()<< "\n";
-      std::cout << "sfb shape: " << sfb_custom.shape_to_string() << "\n";
+      std::cout << "A_fp8 shape: " << c10::str(A_custom.sizes()) << "\n";
+      std::cout << "B_fp8 shape: " << c10::str(B_custom.sizes()) << "\n";
+      std::cout << "sfa shape: " << c10::str(sfa_custom.sizes()) << "\n";
+      std::cout << "sfb shape: " << c10::str(sfb_custom.sizes()) << "\n";
       std::cout << "Valid rows: " << valid_row_count << " / " << total_M << "\n";
     }
 
@@ -685,13 +658,10 @@ bool test_fp8_grouped_masked(int64_t M, int64_t N, int64_t K, int num_groups, fl
     torch::Tensor A_fp8_2d = A_fp8.reshape({num_groups * max_M, K});
     torch::Tensor sfa_2d = sfa.reshape({num_groups * max_M, num_scale_blocks});
     
-    custom::Tensor A_bf16_custom = from_torch_tensor(A_bf16_2d);
-    A_bf16_custom.dtype = TensorDType::BF16;
-    custom::Tensor A_fp8_custom = from_torch_tensor(A_fp8_2d);
-    A_fp8_custom.dtype = TensorDType::FP8;
-    custom::Tensor sfa_custom_temp = from_torch_tensor(sfa_2d);
-    sfa_custom_temp.dtype = TensorDType::FP32;
-    std::optional<custom::Tensor> sfa_opt;
+    at::Tensor A_bf16_custom = (A_bf16_2d);
+    at::Tensor A_fp8_custom = (A_fp8_2d);
+    at::Tensor sfa_custom_temp = (sfa_2d);
+    std::optional<at::Tensor> sfa_opt;
     sfa_opt.emplace(std::move(sfa_custom_temp));
     
     tiny_infer::kernels::cast(A_bf16_custom, A_fp8_custom, sfa_opt, stream);
@@ -710,41 +680,31 @@ bool test_fp8_grouped_masked(int64_t M, int64_t N, int64_t K, int num_groups, fl
     auto reference = torch::empty({num_groups, max_M, N}, bf16_options);
     reference = torch::einsum("gmk,gnk->gmn", {A_bf16, B_bf16});
     // Build custom tensors
-    custom::Tensor A_custom = from_torch_tensor(A_fp8);
-    A_custom.dtype = TensorDType::FP8;
-    A_custom.major = Major::K;
+    at::Tensor A_custom = (A_fp8);
 
-    custom::Tensor sfa_custom = from_torch_tensor(sfa);
-    sfa_custom.dtype = TensorDType::FP32;
-    sfa_custom.major = sfa_major;
+    at::Tensor sfa_custom = (sfa);
 
     torch::Tensor B_fp8_3d = B_fp8.reshape({num_groups, N, K});
-    custom::Tensor B_custom = from_torch_tensor(B_fp8_3d);
-    B_custom.dtype = TensorDType::FP8;
-    B_custom.major = Major::K;
+    at::Tensor B_custom = (B_fp8_3d);
 
-    custom::Tensor sfb_custom = from_torch_tensor(sfb);
-    sfb_custom.dtype = TensorDType::FP32;
-    sfb_custom.major = Major::K;
+    at::Tensor sfb_custom = (sfb);
 
     torch::Tensor D_torch = torch::empty({num_groups, max_M, N}, bf16_options);
-    custom::Tensor D_custom = from_torch_tensor(D_torch);
-    D_custom.dtype = TensorDType::BF16;
-    D_custom.major = Major::K;
+    at::Tensor D_custom = (D_torch);
 
 
     // Call the API
-    std::pair<custom::Tensor&, custom::Tensor&> act = {A_custom, sfa_custom};
-    std::pair<custom::Tensor&, custom::Tensor&> weight = {B_custom, sfb_custom};
+    std::pair<at::Tensor&, at::Tensor&> act = {A_custom, sfa_custom};
+    std::pair<at::Tensor&, at::Tensor&> weight = {B_custom, sfb_custom};
     GemmType type = GemmType::MGroupedMasked;
     std::string compiled_dims = "";
 
 
     if (verbose) {
-      std::cout << "A_fp8 shape: " << A_custom.shape_to_string() << "\n";
-      std::cout << "B_fp8 shape: " << B_custom.shape_to_string() << "\n";
-      std::cout << "sfa shape: " << sfa_custom.shape_to_string() << "\n";
-      std::cout << "sfb shape: " << sfb_custom.shape_to_string() << "\n";
+      std::cout << "A_fp8 shape: " << c10::str(A_custom.sizes()) << "\n";
+      std::cout << "B_fp8 shape: " << c10::str(B_custom.sizes()) << "\n";
+      std::cout << "sfa shape: " << c10::str(sfa_custom.sizes()) << "\n";
+      std::cout << "sfb shape: " << c10::str(sfb_custom.sizes()) << "\n";
       std::cout << "grouped_layout shape: " << shape_to_string(grouped_layout_tensor.sizes().vec()) << "\n";
     }
 
@@ -822,15 +782,12 @@ bool test_fp8_cast(int64_t M, int64_t K, float atol, float rtol, bool verbose) {
     torch::Tensor scale_tensor = torch::zeros({M, num_scale_blocks}, torch::TensorOptions().dtype(torch::kFloat32).device(device));
 
     // Build custom tensors for cast() API
-    custom::Tensor inp_custom = from_torch_tensor(input_bf16);
-    inp_custom.dtype = TensorDType::BF16;
+    at::Tensor inp_custom = (input_bf16);
 
-    custom::Tensor out_custom = from_torch_tensor(output_fp8);
-    out_custom.dtype = TensorDType::FP8;
+    at::Tensor out_custom = (output_fp8);
 
-    std::optional<custom::Tensor> scale_custom_opt;
-    custom::Tensor scale_custom = from_torch_tensor(scale_tensor);
-    scale_custom.dtype = TensorDType::FP32;
+    std::optional<at::Tensor> scale_custom_opt;
+    at::Tensor scale_custom = (scale_tensor);
     scale_custom_opt.emplace(std::move(scale_custom));
 
     // Run GPU cast kernel
@@ -921,14 +878,11 @@ bool test_fused_silu_mul_quant(int64_t M, int64_t K, float atol, float rtol, boo
     torch::Tensor scale_tensor = torch::zeros({M, num_scale_blocks}, torch::TensorOptions().dtype(torch::kFloat32).device(device));
 
     // Build custom tensors
-    custom::Tensor gemm_out_custom = from_torch_tensor(gemm_out_bf16);
-    gemm_out_custom.dtype = TensorDType::BF16;
+    at::Tensor gemm_out_custom = (gemm_out_bf16);
 
-    custom::Tensor swiglu_out_custom = from_torch_tensor(swiglu_fp8);
-    swiglu_out_custom.dtype = TensorDType::FP8;
+    at::Tensor swiglu_out_custom = (swiglu_fp8);
 
-    custom::Tensor scale_custom = from_torch_tensor(scale_tensor);
-    scale_custom.dtype = TensorDType::FP32;
+    at::Tensor scale_custom = (scale_tensor);
 
     // Run the fused kernel
     auto start = std::chrono::high_resolution_clock::now();

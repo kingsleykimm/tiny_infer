@@ -116,18 +116,18 @@ static void __instantiate_kernel() {{
 };
 
 inline void sm90_bf16_gdn_recurrent(
-    custom::Tensor& q,          // [batch, seq_len, num_k_heads, shape_v]
-    custom::Tensor& k,
-    custom::Tensor& v,
-    custom::Tensor& state,     // [batch, num_v_heads, shape_k, shape_v] hidden state
-    custom::Tensor & final_state,
-    custom::Tensor& out,       // [batch, num_v_heads, shape_v] output
-    std::optional<custom::Tensor> & gate, // [batch, seq_len, num_v_heads] gating values
-    custom::Tensor& beta,
+    at::Tensor& q,          // [batch, seq_len, num_k_heads, shape_v]
+    at::Tensor& k,
+    at::Tensor& v,
+    at::Tensor& state,     // [batch, num_v_heads, shape_k, shape_v] hidden state
+    at::Tensor & final_state,
+    at::Tensor& out,       // [batch, num_v_heads, shape_v] output
+    std::optional<at::Tensor> & gate, // [batch, seq_len, num_v_heads] gating values
+    at::Tensor& beta,
     const std::string& compiled_dims,
     cudaStream_t stream,
-    std::optional<custom::Tensor>& cu_seqlens,
-    std::optional<custom::Tensor>& num_accepted_tokens,
+    std::optional<at::Tensor>& cu_seqlens,
+    std::optional<at::Tensor>& num_accepted_tokens,
     bool is_initial_state = false,
     bool store_step_state = false,
     bool is_qk_norm = false
@@ -135,12 +135,12 @@ inline void sm90_bf16_gdn_recurrent(
     bool is_var_len = cu_seqlens.has_value();
     if (is_var_len) {
         // Variable length: tensors are (total_seq_len, num_heads, head_dim)
-        HOST_ASSERT(q.ndim == 3 && k.ndim == 3 && v.ndim == 3,
+        HOST_ASSERT(q.dim() == 3 && k.dim() == 3 && v.dim() == 3,
             "Variable length expects 3D tensors (total_seq, heads, dim)");
-        HOST_ASSERT(state.ndim == 4, "State should be 4D (batch, heads, v_dim, k_dim)");
+        HOST_ASSERT(state.dim() == 4, "State should be 4D (batch, heads, v_dim, k_dim)");
 
-        custom::Tensor& cu_seqlens_tensor = cu_seqlens.value();
-        HOST_ASSERT(cu_seqlens_tensor.ndim == 1, "cu_seqlens must be a 1D tensor");
+        at::Tensor& cu_seqlens_tensor = cu_seqlens.value();
+        HOST_ASSERT(cu_seqlens_tensor.dim() == 1, "cu_seqlens must be a 1D tensor");
         
         const uint32_t batch_size = static_cast<uint32_t>(cu_seqlens_tensor.size(0) - 1);
         const uint32_t total_seq_len = static_cast<uint32_t>(q.size(0));
@@ -180,7 +180,7 @@ inline void sm90_bf16_gdn_recurrent(
         launch_config.num_multicast = 1;
 
         // cu_seqlens is already on device as a tensor
-        int* d_cu_seqlens = cu_seqlens_tensor.get_data<int>();
+        int* d_cu_seqlens = cu_seqlens_tensor.data_ptr<int>();
 
         // Build Args
         SM90_BF16_GDN_Recurrent_Runtime::Args args;
@@ -204,10 +204,10 @@ inline void sm90_bf16_gdn_recurrent(
         args.v_tensor_map = v_tensor_map;
         args.state_tensor_map = state_tensor_map;
         args.final_state_tensor_map = final_state_tensor_map;
-        args.out = out.get_data<__nv_bfloat16>();
-        args.beta = beta.get_data<__nv_bfloat16>();
-        args.gate = gate.has_value() ? gate->get_data<__nv_bfloat16>() : nullptr;
-        args.num_accepted_tokens = num_accepted_tokens.has_value() ? num_accepted_tokens->get_data<int>() : nullptr;
+        args.out = out.data_ptr<__nv_bfloat16>();
+        args.beta = beta.data_ptr<__nv_bfloat16>();
+        args.gate = gate.has_value() ? gate->data_ptr<__nv_bfloat16>() : nullptr;
+        args.num_accepted_tokens = num_accepted_tokens.has_value() ? num_accepted_tokens->data_ptr<int>() : nullptr;
         args.batch_size = static_cast<int>(batch_size);
         args.cu_seqlens = d_cu_seqlens;
         args.compiled_dims = compiled_dims;
@@ -220,9 +220,9 @@ inline void sm90_bf16_gdn_recurrent(
     }
     else {
         // Fixed length: tensors are (batch, seq_len, num_heads, head_dim)
-        HOST_ASSERT(q.ndim == 4 && k.ndim == 4 && v.ndim == 4,
+        HOST_ASSERT(q.dim() == 4 && k.dim() == 4 && v.dim() == 4,
             "Fixed length expects 4D tensors (batch, seq, heads, dim)");
-        HOST_ASSERT(state.ndim == 4, "State should be 4D (batch, heads, k_dim, v_dim)");
+        HOST_ASSERT(state.dim() == 4, "State should be 4D (batch, heads, k_dim, v_dim)");
 
         const uint32_t batch_size = static_cast<uint32_t>(q.size(0));
         const uint32_t seq_len = static_cast<uint32_t>(q.size(1));
@@ -294,10 +294,10 @@ inline void sm90_bf16_gdn_recurrent(
         args.v_tensor_map = v_tensor_map;
         args.state_tensor_map = state_tensor_map;
         args.final_state_tensor_map = final_state_tensor_map;
-        args.out = out.get_data<__nv_bfloat16>();
-        args.beta = beta.get_data<__nv_bfloat16>();
-        args.gate = gate.has_value() ? gate->get_data<__nv_bfloat16>() : nullptr;
-        args.num_accepted_tokens = num_accepted_tokens.has_value() ? num_accepted_tokens->get_data<int>() : nullptr;
+        args.out = out.data_ptr<__nv_bfloat16>();
+        args.beta = beta.data_ptr<__nv_bfloat16>();
+        args.gate = gate.has_value() ? gate->data_ptr<__nv_bfloat16>() : nullptr;
+        args.num_accepted_tokens = num_accepted_tokens.has_value() ? num_accepted_tokens->data_ptr<int>() : nullptr;
         args.batch_size = static_cast<int>(batch_size);
         args.cu_seqlens = nullptr;
         args.compiled_dims = compiled_dims;

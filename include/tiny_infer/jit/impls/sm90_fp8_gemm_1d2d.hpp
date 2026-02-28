@@ -69,8 +69,8 @@ class SM90_FP8_GEMM1D2D_Runtime : LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime> {
 };
 
 // when calling any of these methods, it is assumed sfa and sfb are row-major
-inline void sm90_fp8_gemm_1d2d(custom::Tensor& A, custom::Tensor& B, custom::Tensor& sfa, custom::Tensor & sfb,
-custom::Tensor& D, const std::string& compiled_dims, cudaStream_t& stream) {
+inline void sm90_fp8_gemm_1d2d(at::Tensor& A, at::Tensor& B, at::Tensor& sfa, at::Tensor & sfb,
+at::Tensor& D, const std::string& compiled_dims, cudaStream_t& stream) {
     
     // for grouped gemms:
     // the expert weight will always have the shape (groups, N, K)
@@ -85,22 +85,22 @@ custom::Tensor& D, const std::string& compiled_dims, cudaStream_t& stream) {
         GemmType::Normal, 
         M, N, K, 
         1,
-        A.major, B.major, D.major,
-        A.dtype, D.dtype, 
+        major_of(A), major_of(B), major_of(D),
+        dtype_of(A), dtype_of(D), 
         device_prop->get_num_sms());
     
     
-    size_t non_contig_A_stride = A.major == Major::K ? A.stride(-2) : A.stride(-1);
-    size_t non_contig_B_stride = B.major == Major::K ? B.stride(-2) : B.stride(-1);
+    size_t non_contig_A_stride = major_of(A) == Major::K ? A.stride(-2) : A.stride(-1);
+    size_t non_contig_B_stride = major_of(B) == Major::K ? B.stride(-2) : B.stride(-1);
     // Major::K is a misnomer here, but it should be interpreted as row-major
-    size_t non_contig_D_stride = D.major == Major::K ? D.stride(-2) : D.stride(-1);
-    CUtensorMap a_tensor_map = make_tma_a_desc(A, A.major, 1, gemm_config.block_m, gemm_config.block_k, 
+    size_t non_contig_D_stride = major_of(D) == Major::K ? D.stride(-2) : D.stride(-1);
+    CUtensorMap a_tensor_map = make_tma_a_desc(A, major_of(A), 1, gemm_config.block_m, gemm_config.block_k, 
         non_contig_A_stride, gemm_config.smem_config.swizzle_a_mode, ti_align(gemm_config.block_k, 64));
-    CUtensorMap b_tensor_map = make_tma_b_desc(B, B.major, 1, gemm_config.block_n, gemm_config.block_k,
+    CUtensorMap b_tensor_map = make_tma_b_desc(B, major_of(B), 1, gemm_config.block_n, gemm_config.block_k,
          non_contig_B_stride, gemm_config.smem_config.swizzle_b_mode, ti_align(gemm_config.block_k, 64));
-    CUtensorMap d_tensor_map = make_tma_d_desc(D, D.major, 1, gemm_config.block_m, gemm_config.block_n,
+    CUtensorMap d_tensor_map = make_tma_d_desc(D, major_of(D), 1, gemm_config.block_m, gemm_config.block_n,
          non_contig_D_stride, gemm_config.smem_config.swizzle_cd_mode, ti_align(gemm_config.block_n, 64));
-    CUtensorMap sfa_tensor_map = make_tma_sf_desc(sfa, sfa.major, 1, M, K, gemm_config.block_m, gemm_config.block_k);
+    CUtensorMap sfa_tensor_map = make_tma_sf_desc(sfa, major_of(sfa), 1, M, K, gemm_config.block_m, gemm_config.block_k);
     LaunchConfig launch_config = {
         dim3(gemm_config.num_math_threads + gemm_config.num_tma_threads, 1, 1),
         dim3(gemm_config.num_sms),
@@ -113,9 +113,9 @@ custom::Tensor& D, const std::string& compiled_dims, cudaStream_t& stream) {
         1,
         M, N, K,
         compiled_dims,
-        sfb.major,
+        major_of(sfb),
         a_tensor_map, b_tensor_map, d_tensor_map, sfa_tensor_map,
-        sfb.get_data<float>(), nullptr, 
+        sfb.data_ptr<float>(), nullptr, 
         gemm_config, GemmType::Normal,
         launch_config,
     };
@@ -126,8 +126,8 @@ custom::Tensor& D, const std::string& compiled_dims, cudaStream_t& stream) {
 }
 
 // for moe implementations, it is more efficient to use a permute operation to group ALL the tokens across ALL sequences under groups
-inline void sm90_fp8_grouped_gemm_1d2d_contiguous(custom::Tensor& A, custom::Tensor& B, custom::Tensor& sfa, custom::Tensor& sfb,
-    custom::Tensor& D, std::string compiled_dims, int * grouped_layout, cudaStream_t&  stream) {
+inline void sm90_fp8_grouped_gemm_1d2d_contiguous(at::Tensor& A, at::Tensor& B, at::Tensor& sfa, at::Tensor& sfb,
+    at::Tensor& D, std::string compiled_dims, int * grouped_layout, cudaStream_t&  stream) {
     HOST_ASSERT(grouped_layout != nullptr, "Need a group layout for grouped cases");
     uint32_t M = A.size(0); // == (batch_size * max_seq_length)
     uint32_t N = B.size(-2);
@@ -141,23 +141,23 @@ inline void sm90_fp8_grouped_gemm_1d2d_contiguous(custom::Tensor& A, custom::Ten
         GemmType::MGroupedContiguous, 
         M, N, K, 
         1, // num_groups is already included
-        A.major, B.major, D.major,
-        A.dtype, D.dtype, 
+        major_of(A), major_of(B), major_of(D),
+        dtype_of(A), dtype_of(D), 
         device_prop->get_num_sms());
     
-    size_t non_contig_A_stride = A.major == Major::K ? A.stride(0) : A.stride(1);
+    size_t non_contig_A_stride = major_of(A) == Major::K ? A.stride(0) : A.stride(1);
     // B is 3D (num_groups, N, K): stride(-2) = stride(1) = K gives the row stride,
     // NOT stride(0) = N*K which is the group stride and would cause illegal TMA addresses
     // Major::K is a misnomer here, but it should be interpreted as row-major
-    size_t non_contig_B_stride = B.major == Major::K ? B.stride(-2) : B.stride(-1);
-    size_t non_contig_D_stride = D.major == Major::K ? D.stride(-2) : D.stride(-1);
-    CUtensorMap a_tensor_map = make_tma_a_desc(A, A.major, 1, gemm_config.block_m, gemm_config.block_k,
+    size_t non_contig_B_stride = major_of(B) == Major::K ? B.stride(-2) : B.stride(-1);
+    size_t non_contig_D_stride = major_of(D) == Major::K ? D.stride(-2) : D.stride(-1);
+    CUtensorMap a_tensor_map = make_tma_a_desc(A, major_of(A), 1, gemm_config.block_m, gemm_config.block_k,
         non_contig_A_stride, gemm_config.smem_config.swizzle_a_mode, ti_align(gemm_config.block_k, 64));
-    CUtensorMap b_tensor_map = make_tma_b_desc(B, B.major, num_groups, gemm_config.block_n, gemm_config.block_k,
+    CUtensorMap b_tensor_map = make_tma_b_desc(B, major_of(B), num_groups, gemm_config.block_n, gemm_config.block_k,
             non_contig_B_stride, gemm_config.smem_config.swizzle_b_mode, ti_align(gemm_config.block_k, 64));
-    CUtensorMap d_tensor_map = make_tma_d_desc(D, D.major, 1, gemm_config.block_m, gemm_config.block_n,
+    CUtensorMap d_tensor_map = make_tma_d_desc(D, major_of(D), 1, gemm_config.block_m, gemm_config.block_n,
             non_contig_D_stride, gemm_config.smem_config.swizzle_cd_mode, ti_align(gemm_config.block_n, 64));    
-    CUtensorMap sfa_tensor_map = make_tma_sf_desc(sfa, sfa.major, 1, M, K, gemm_config.block_m, gemm_config.block_k);
+    CUtensorMap sfa_tensor_map = make_tma_sf_desc(sfa, major_of(sfa), 1, M, K, gemm_config.block_m, gemm_config.block_k);
     // uint32_t num_blocks = ti_ceil_div(M, gemm_config.block_m) * ti_ceil_div(N, gemm_config.block_n);
     // num_blocks = ti_align(num_blocks, gemm_config.num_tma_multicast);
     LaunchConfig launch_config = {
@@ -172,9 +172,9 @@ inline void sm90_fp8_grouped_gemm_1d2d_contiguous(custom::Tensor& A, custom::Ten
         1,
         M, N, aligned_k,
         compiled_dims,
-        sfb.major,
+        major_of(sfb),
         a_tensor_map, b_tensor_map, d_tensor_map, sfa_tensor_map,
-        sfb.get_data<float>(), grouped_layout, 
+        sfb.data_ptr<float>(), grouped_layout, 
         gemm_config, GemmType::MGroupedContiguous,
         launch_config
     };
@@ -183,8 +183,8 @@ inline void sm90_fp8_grouped_gemm_1d2d_contiguous(custom::Tensor& A, custom::Ten
     std::shared_ptr<KernelRuntime> runtime = compiler->build("sm90_fp8_grouped_gemm_1d2d_contiguous", code);
     LaunchRuntime<SM90_FP8_GEMM1D2D_Runtime>::launch(runtime, args);
 }
-inline void sm90_fp8_grouped_gemm_1d2d_masked(custom::Tensor& A, custom::Tensor& B, custom::Tensor& sfa, custom::Tensor& sfb,
-    custom::Tensor& D, std::string compiled_dims, int * grouped_layout, cudaStream_t& stream) {
+inline void sm90_fp8_grouped_gemm_1d2d_masked(at::Tensor& A, at::Tensor& B, at::Tensor& sfa, at::Tensor& sfb,
+    at::Tensor& D, std::string compiled_dims, int * grouped_layout, cudaStream_t& stream) {
         // input is (num_groups, max_m, k)
         // B is (num_groups, n, k)
         // D is (num_groups, max_m, n)
@@ -200,18 +200,18 @@ inline void sm90_fp8_grouped_gemm_1d2d_masked(custom::Tensor& A, custom::Tensor&
             GemmType::MGroupedMasked, 
             M, N, K, 
             num_groups,
-            A.major, B.major, D.major,
-            A.dtype, D.dtype, 
+            major_of(A), major_of(B), major_of(D),
+            dtype_of(A), dtype_of(D), 
             device_prop->get_num_sms());
         
         
-        CUtensorMap a_tensor_map = make_tma_a_desc_3d(A, A.major, num_groups, gemm_config.block_m, gemm_config.block_k,
+        CUtensorMap a_tensor_map = make_tma_a_desc_3d(A, major_of(A), num_groups, gemm_config.block_m, gemm_config.block_k,
             gemm_config.smem_config.swizzle_a_mode, ti_align(gemm_config.block_k, 64));
-        CUtensorMap b_tensor_map = make_tma_b_desc_3d(B, B.major, num_groups, gemm_config.block_n, gemm_config.block_k,
+        CUtensorMap b_tensor_map = make_tma_b_desc_3d(B, major_of(B), num_groups, gemm_config.block_n, gemm_config.block_k,
                 gemm_config.smem_config.swizzle_b_mode, ti_align(gemm_config.block_k, 64));
-        CUtensorMap d_tensor_map = make_tma_d_desc_3d(D, D.major, num_groups, gemm_config.block_m, gemm_config.block_n,
+        CUtensorMap d_tensor_map = make_tma_d_desc_3d(D, major_of(D), num_groups, gemm_config.block_m, gemm_config.block_n,
              gemm_config.smem_config.swizzle_cd_mode, ti_align(gemm_config.block_n, 64));    
-        CUtensorMap sfa_tensor_map = make_tma_sf_desc(sfa, sfa.major, num_groups, M, K, gemm_config.block_m, gemm_config.block_k);
+        CUtensorMap sfa_tensor_map = make_tma_sf_desc(sfa, major_of(sfa), num_groups, M, K, gemm_config.block_m, gemm_config.block_k);
 
         LaunchConfig launch_config = {
             dim3(gemm_config.num_math_threads + gemm_config.num_tma_threads, 1, 1),
@@ -225,9 +225,9 @@ inline void sm90_fp8_grouped_gemm_1d2d_masked(custom::Tensor& A, custom::Tensor&
             num_groups,
             M, N, aligned_k,
             compiled_dims,
-            sfb.major,
+            major_of(sfb),
             a_tensor_map, b_tensor_map, d_tensor_map, sfa_tensor_map,
-            sfb.get_data<float>(), grouped_layout, 
+            sfb.data_ptr<float>(), grouped_layout, 
             gemm_config, GemmType::MGroupedMasked,
             launch_config
         };

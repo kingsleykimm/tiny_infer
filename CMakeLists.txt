@@ -198,18 +198,35 @@ else()
 endif()
 
 option(USE_CUTLASS "Enable CUTLASS kernels" ON)
-# option(CUTLASS_FETCH "Download CUTLASS automatically when CUTLASS_ROOT is not provided" ON)
-# set(CUTLASS_FETCH ON)
-set(CUTLASS_ROOT ${CMAKE_BINARY_DIR}/_deps/cutlass-src)
+option(CUTLASS_FETCH "Download CUTLASS automatically when CUTLASS_ROOT is not provided" ON)
+set(CUTLASS_ROOT "" CACHE PATH "Path to an existing CUTLASS checkout (leave empty to auto-fetch)")
 set(CUTLASS_TAG "v4.2.0" CACHE STRING "Cutlass git tag or branch to fetch when CUTLASS_FETCH=ON")
 
 if(USE_CUTLASS)
+    set(_cutlass_use_fetch FALSE)
     if(CUTLASS_ROOT)
-        if(NOT EXISTS "${CUTLASS_ROOT}/include/cutlass/cutlass.h")
-            message(FATAL_ERROR "CUTLASS_ROOT (${CUTLASS_ROOT}) does not contain include/cutlass/cutlass.h")
+        if(IS_ABSOLUTE "${CUTLASS_ROOT}")
+            set(_cutlass_root_path "${CUTLASS_ROOT}")
+        else()
+            get_filename_component(_cutlass_root_path "${CUTLASS_ROOT}" ABSOLUTE BASE_DIR "${CMAKE_BINARY_DIR}")
         endif()
-        set(_cutlass_dir "${CUTLASS_ROOT}")
-        message(STATUS "Using CUTLASS from CUTLASS_ROOT=${CUTLASS_ROOT}")
+
+        if(EXISTS "${_cutlass_root_path}/include/cutlass/cutlass.h")
+            set(_cutlass_dir "${_cutlass_root_path}")
+        elseif(CUTLASS_FETCH)
+            message(WARNING "CUTLASS_ROOT (${_cutlass_root_path}) is invalid, falling back to FetchContent into ${CMAKE_BINARY_DIR}/_deps")
+            set(_cutlass_use_fetch TRUE)
+        else()
+            message(FATAL_ERROR "CUTLASS_ROOT (${_cutlass_root_path}) does not contain include/cutlass/cutlass.h")
+        endif()
+    elseif(CUTLASS_FETCH)
+        set(_cutlass_use_fetch TRUE)
+    else()
+        message(FATAL_ERROR "USE_CUTLASS is ON but CUTLASS_ROOT is empty and CUTLASS_FETCH is OFF")
+    endif()
+
+    if(NOT _cutlass_use_fetch)
+        message(STATUS "Using CUTLASS from CUTLASS_ROOT=${_cutlass_dir}")
 
         # Copy CUTE/CUTLASS headers into include/tiny_infer/ for JIT compilation
         set(JIT_INCLUDE_DIR "${CMAKE_SOURCE_DIR}/include")
@@ -221,11 +238,9 @@ if(USE_CUTLASS)
             file(COPY "${_cutlass_dir}/include/cute" DESTINATION "${JIT_INCLUDE_DIR}")
             file(COPY "${_cutlass_dir}/include/cutlass" DESTINATION "${JIT_INCLUDE_DIR}")
         endif()
-    elseif(CUTLASS_FETCH)
+    else()
         include(FetchContent)
-        
-        set(_cutlass_cache_dir "${CMAKE_BINARY_DIR}/_deps/cutlass-src")
-        
+
         set(CUTLASS_ENABLE_HEADERS_ONLY ON CACHE BOOL "" FORCE)
         set(CUTLASS_ENABLE_LIBRARY OFF CACHE BOOL "" FORCE)
         set(CUTLASS_ENABLE_TOOLS OFF CACHE BOOL "" FORCE)
@@ -255,8 +270,6 @@ if(USE_CUTLASS)
             file(COPY "${_cutlass_dir}/include/cute" DESTINATION "${JIT_INCLUDE_DIR}")
             file(COPY "${_cutlass_dir}/include/cutlass" DESTINATION "${JIT_INCLUDE_DIR}")
         endif()
-    else()
-        message(FATAL_ERROR "USE_CUTLASS is ON but CUTLASS_ROOT is empty and CUTLASS_FETCH is OFF")
     endif()
 
     set(CUTLASS_INCLUDE_DIRS
@@ -359,7 +372,7 @@ if(NOT DEFINED TORCH_VARIANT)
 endif()
 
 # Collect library sources from src/tiny_infer/
-file(GLOB_RECURSE TINY_INFER_SOURCES 
+file(GLOB_RECURSE TINY_INFER_SOURCES CONFIGURE_DEPENDS
     src/*.cu 
     src/*.cpp
 )
@@ -375,13 +388,17 @@ FetchContent_MakeAvailable(fmt)
 
 # minja - lightweight Jinja2 template engine for HuggingFace chat templates
 # (minja brings nlohmann_json as a dependency)
-# Disable minja tests and examples to avoid __cxa_call_terminate linker errors
-set(MINJA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(MINJA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+# Disable minja tests/examples so configure does not require extra Python deps (e.g., aiofiles)
+set(MINJA_TEST_ENABLED OFF CACHE BOOL "" FORCE)
+set(MINJA_EXAMPLE_ENABLED OFF CACHE BOOL "" FORCE)
+set(MINJA_FUZZTEST_ENABLED OFF CACHE BOOL "" FORCE)
+set(MINJA_USE_VENV OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
     minja
     GIT_REPOSITORY https://github.com/google/minja.git
     GIT_TAG main
+    GIT_SHALLOW TRUE
+    UPDATE_DISCONNECTED TRUE
 )
 FetchContent_GetProperties(minja)
 if(NOT minja_POPULATED)
@@ -419,10 +436,10 @@ endif()
 # )
 
 # Collect test sources
-file(GLOB TEST_CPP "test/*.cpp")
-file(GLOB TEST_CU "test/*.cu")
-file(GLOB TEST_CPP_SUBDIR "test/test_cpp/*.cpp")
-file(GLOB TEST_CU_SUBDIR "test/test_cpp/*.cu")
+file(GLOB TEST_CPP CONFIGURE_DEPENDS "test/*.cpp")
+file(GLOB TEST_CU CONFIGURE_DEPENDS "test/*.cu")
+file(GLOB TEST_CPP_SUBDIR CONFIGURE_DEPENDS "test/test_cpp/*.cpp")
+file(GLOB TEST_CU_SUBDIR CONFIGURE_DEPENDS "test/test_cpp/*.cu")
 set(TEST_SOURCES ${TEST_CPP} ${TEST_CU} ${TEST_CPP_SUBDIR} ${TEST_CU_SUBDIR})
 
 # Create test executables

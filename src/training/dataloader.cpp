@@ -30,7 +30,7 @@ void DataLoader::load_file(std::string& data_path, int eos_token_id) {
     printf("Version: %d, Bytes per token: %d, Total tokens: %d, Vocab size: %d\n", version, bytes_per_token, total_tokens, vocab_size);
     file.seekg(1024); // skip to the data section
     // we need to keep track of length as well, in order to pad
-    std::vector<custom::Tensor> sequences = std::vector<custom::Tensor>();
+    std::vector<at::Tensor> sequences = std::vector<at::Tensor>();
     std::vector<int32_t> sequence = std::vector<int32_t>();
     while (true) {
         if (file.eof()) break;
@@ -40,15 +40,12 @@ void DataLoader::load_file(std::string& data_path, int eos_token_id) {
         // printf("Token: %d, \n", token);
         if (token == eos_token_id) {
             printf("EOS token found\n");
-            custom::Tensor input_ids;
-            input_ids.ndim = 1;
-            input_ids.device = 0; // load onto cpu first
-            input_ids.rank = 0; // (this will be for Multi-GPU later)
-            input_ids.dtype = TensorDType::INT32;
-            input_ids.shape[0] = sequence.size();
-            input_ids.strides[0] = 1;
-            input_ids.data = (std::byte *) malloc (sizeof(int32_t) * sequence.size());
-            memcpy(input_ids.data, sequence.data(), sequence.size() * sizeof(int32_t));
+            auto opts = torch::TensorOptions().dtype(torch::kInt32).device(torch::kCPU);
+            at::Tensor input_ids = torch::from_blob(
+                sequence.data(),
+                {static_cast<int64_t>(sequence.size())},
+                opts
+            ).clone();
             this->sequences.push_back(std::move(input_ids));
             sequence.clear();
         }
@@ -63,13 +60,13 @@ void DataLoader::shuffle(std::mt19937 seed) {
     std::shuffle(this->sequences.begin(), this->sequences.end(), seed);
 }
 
-custom::Tensor DataLoader::load_batch(int batch_size, bool move_to_device) {
+at::Tensor DataLoader::load_batch(int batch_size, bool move_to_device) {
     // return concatenated tensor with shape (batch_size, sequence_length)
     // pad with 0 to max_length for current batch_size
-    custom::Tensor batch;
+    at::Tensor batch;
     int max_length = 0;
     for (int i = this->iter_index; i < std::min(this->iter_index + batch_size, (int)this->sequences.size()); ++i) {
-        max_length = std::max(max_length, (int)this->sequences[i].nelem());
+        max_length = std::max(max_length, static_cast<int>(this->sequences[i].numel()));
     }
-    return custom::Tensor();
+    return at::Tensor();
 }

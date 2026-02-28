@@ -232,20 +232,20 @@ inline void fused_silu_mul_quant(__nv_bfloat16 *gemm_out, __nv_fp8_e4m3 *swiglu_
   CUDA_SYNC_DEBUG();
 }
 
-inline void cast_(custom::Tensor &inp, custom::Tensor &out, std::optional<custom::Tensor> &scale, cudaStream_t stream) {
+inline void cast_(at::Tensor &inp, at::Tensor &out, std::optional<at::Tensor> &scale, cudaStream_t stream) {
   NvtxRange range("cast");
-  if (inp.dtype == out.dtype) {
+  if (dtype_of(inp) == dtype_of(out)) {
     printf("inp and out are the same dtype\n");
     out = std::move(inp);
     return;
   }
-  HOST_ASSERT(inp.ndim == out.ndim, "cast.cu: cast input and output must have matching dimensions");
-  for (int i = 0; i < inp.ndim; ++i) {
-    HOST_ASSERT(inp.shape[i] == out.shape[i], "cast.cu: cast input and output must have matching sizes");
+  HOST_ASSERT(inp.dim() == out.dim(), "cast.cu: cast input and output must have matching dimensions");
+  for (int i = 0; i < inp.dim(); ++i) {
+    HOST_ASSERT(inp.size(i) == out.size(i), "cast.cu: cast input and output must have matching sizes");
   }
 
   const int block_size = 128;
-  size_t nelem = inp.nelem();
+  size_t nelem = inp.numel();
 
   // Get number of SMs for grid limiting
   int num_sms = device_prop->get_num_sms();
@@ -259,24 +259,24 @@ inline void cast_(custom::Tensor &inp, custom::Tensor &out, std::optional<custom
   dim3 grid(grid_size);
   dim3 block(block_size);
 
-  if (inp.dtype == TensorDType::BF16 && out.dtype == TensorDType::FP32) {
-    cast_bf16_to_f32(inp.get_data<__nv_bfloat16>(), out.get_data<float>(), nelem, grid, block, stream);
+  if (dtype_of(inp) == c10::ScalarType::BFloat16 && dtype_of(out) == c10::ScalarType::Float) {
+    cast_bf16_to_f32(inp.data_ptr<__nv_bfloat16>(), out.data_ptr<float>(), nelem, grid, block, stream);
     CUDA_SYNC_DEBUG();
-  } else if (inp.dtype == TensorDType::FP32 && out.dtype == TensorDType::BF16) {
-    cast_f32_to_bf16(inp.get_data<float>(), out.get_data<__nv_bfloat16>(), nelem, grid, block, stream);
+  } else if (dtype_of(inp) == c10::ScalarType::Float && dtype_of(out) == c10::ScalarType::BFloat16) {
+    cast_f32_to_bf16(inp.data_ptr<float>(), out.data_ptr<__nv_bfloat16>(), nelem, grid, block, stream);
     CUDA_SYNC_DEBUG();
-  } else if (inp.dtype == TensorDType::BF16 && out.dtype == TensorDType::FP8) {
+  } else if (dtype_of(inp) == c10::ScalarType::BFloat16 && dtype_of(out) == c10::ScalarType::Float8_e4m3fn) {
     HOST_ASSERT(scale.has_value(), "cast.cu, bf16 to fp8 requires an additional scale tensor to be passed in");
-    HOST_ASSERT(scale->dtype == TensorDType::FP32, "cast.cu: scale tensor for fp8 must be fp32");
+    HOST_ASSERT(dtype_of(*scale) == c10::ScalarType::Float, "cast.cu: scale tensor for fp8 must be fp32");
     size_t num_rows = 1;
-    for (int i = 0; i < inp.ndim - 1; i++) {
-      num_rows *= inp.shape[i];
+    for (int i = 0; i < inp.dim() - 1; i++) {
+      num_rows *= inp.size(i);
     }
-    cast_bf16_to_fp8_blkscaled(inp.get_data<__nv_bfloat16>(), out.get_data<__nv_fp8_e4m3>(), scale->get_data<float>(),
+    cast_bf16_to_fp8_blkscaled(inp.data_ptr<__nv_bfloat16>(), out.data_ptr<__nv_fp8_e4m3>(), scale->data_ptr<float>(),
                                num_rows, inp.size(-1), stream);
     CUDA_SYNC_DEBUG();
   } else {
-    printf("inp dtype: %d, out dtype: %d\n", static_cast<int>(inp.dtype), static_cast<int>(out.dtype));
+    printf("inp dtype: %d, out dtype: %d\n", static_cast<int>(dtype_of(inp)), static_cast<int>(dtype_of(out)));
     HOST_ERROR("cast.cu: Unsupported cast operation");
   }
   CUDA_CHECK(cudaGetLastError());

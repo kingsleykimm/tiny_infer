@@ -68,29 +68,29 @@ static void __instantiate_kernel() {{
 };
 
 inline void sm90_bf16_chunked_seq_state_update(
-    custom::Tensor& k, // (batch_size, seq_len, num_k_heads, k_head_dim) or (total_seq_len, num_k_heads, k_head_dim)
-    custom::Tensor& u,
-    custom::Tensor& w, 
-    custom::Tensor& state,
-    custom::Tensor& final_state,
-    std::optional<custom::Tensor>& gate,
+    at::Tensor& k, // (batch_size, seq_len, num_k_heads, k_head_dim) or (total_seq_len, num_k_heads, k_head_dim)
+    at::Tensor& u,
+    at::Tensor& w, 
+    at::Tensor& state,
+    at::Tensor& final_state,
+    std::optional<at::Tensor>& gate,
     bool is_initial_state,
     bool output_final_state,
     const std::string& compiled_dims,
     cudaStream_t stream,
-    std::optional<custom::Tensor>& cu_seqlens,
+    std::optional<at::Tensor>& cu_seqlens,
     const uint32_t chunk_size = 64
 ) {
-    HOST_ASSERT(!gate.has_value() || gate.value().major == Major::MN, "Gate must be in MN major");
+    HOST_ASSERT(!gate.has_value() || major_of(gate.value()) == Major::MN, "Gate must be in MN major");
     bool is_var_len = cu_seqlens.has_value();
     bool use_gate = gate.has_value();
     if (is_var_len) {
         // Variable length sequences: tensors are (total_seq_len, num_heads, head_dim)
-        HOST_ASSERT(k.ndim == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
-        HOST_ASSERT(state.ndim == 4, "Varlen expects state tensor to have shape (total_chunks, num_v_heads, shape_v, shape_k)");
+        HOST_ASSERT(k.dim() == 3, "Variable length expects 3D tensors (total_seq, heads, dim)");
+        HOST_ASSERT(state.dim() == 4, "Varlen expects state tensor to have shape (total_chunks, num_v_heads, shape_v, shape_k)");
         
-        custom::Tensor& cu_seqlens_tensor = cu_seqlens.value();
-        HOST_ASSERT(cu_seqlens_tensor.ndim == 1, "cu_seqlens must be a 1D tensor");
+        at::Tensor& cu_seqlens_tensor = cu_seqlens.value();
+        HOST_ASSERT(cu_seqlens_tensor.dim() == 1, "cu_seqlens must be a 1D tensor");
         
         const uint32_t batch_size = static_cast<uint32_t>(cu_seqlens_tensor.size(0) - 1);
         const uint32_t total_seq_len = static_cast<uint32_t>(k.size(0));
@@ -101,7 +101,7 @@ inline void sm90_bf16_chunked_seq_state_update(
 
         // Convert cu_seqlens tensor to std::vector for prepare_cu_chunks
         std::vector<int> cu_seqlens_vec(batch_size + 1);
-        CUDA_CHECK(cudaMemcpy(cu_seqlens_vec.data(), cu_seqlens_tensor.get_data<int>(), 
+        CUDA_CHECK(cudaMemcpy(cu_seqlens_vec.data(), cu_seqlens_tensor.data_ptr<int>(), 
                              (batch_size + 1) * sizeof(int), cudaMemcpyDeviceToHost));
 
         // Prepare chunk indices for varlen scheduling
@@ -155,7 +155,7 @@ inline void sm90_bf16_chunked_seq_state_update(
             cu_chunks.size() * sizeof(int), cudaMemcpyHostToDevice, stream));
         
         // cu_seqlens is already on device as a tensor
-        int* d_cu_seqlens = cu_seqlens_tensor.get_data<int>();
+        int* d_cu_seqlens = cu_seqlens_tensor.data_ptr<int>();
 
         // Build Args struct
         SM90_BF16_GDN_State_Passing_Runtime::Args args;
@@ -189,8 +189,8 @@ inline void sm90_bf16_chunked_seq_state_update(
         args.is_initial_state = is_initial_state;
         args.output_final_state = output_final_state;
         args.cu_chunks = d_cu_chunks;
-        args.U_ptr = u.get_data<__nv_bfloat16>();
-        args.gate_ptr = gate.has_value() ? gate.value().get_data<float>() : nullptr;
+        args.U_ptr = u.data_ptr<__nv_bfloat16>();
+        args.gate_ptr = gate.has_value() ? gate.value().data_ptr<float>() : nullptr;
         args.gate_stride = gate.has_value() ? gate.value().size(0) : 0;
 
         // Generate, build, and launch kernel
@@ -205,7 +205,7 @@ inline void sm90_bf16_chunked_seq_state_update(
     else {
         // Fixed length sequences: tensors are (batch_size, seq_len, num_heads, head_dim)
         // state shape is (batch_size, num_chunks, num_v_heads, shape_v, block_k)
-        HOST_ASSERT(k.ndim == 4, "Fixed length expects 4D tensors (batch, seq, heads, dim)");
+        HOST_ASSERT(k.dim() == 4, "Fixed length expects 4D tensors (batch, seq, heads, dim)");
         const uint32_t batch_size = static_cast<uint32_t>(k.size(0));
         const uint32_t seq_len = static_cast<uint32_t>(k.size(1));
         const uint32_t num_k_heads = static_cast<uint32_t>(k.size(2));
@@ -215,7 +215,7 @@ inline void sm90_bf16_chunked_seq_state_update(
         uint32_t num_chunks = ti_ceil_div(seq_len, chunk_size);
 
         // if (!is_initial_state) {
-        //     state = custom::zeros({batch_size, num_chunks, num_v_heads, v_head_dim, k_head_dim}, k.dtype, k.device, stream);
+        //     state = custom::zeros({batch_size, num_chunks, num_v_heads, v_head_dim, k_head_dim}, dtype_of(k), to_int_device(k), stream);
         // }
 
         // Get kernel configuration from heuristics
@@ -287,7 +287,7 @@ inline void sm90_bf16_chunked_seq_state_update(
         args.output_final_state = output_final_state;
         args.cu_chunks = nullptr;
         args.U_ptr = nullptr;
-        args.gate_ptr = gate.has_value() ? gate.value().get_data<float>() : nullptr;
+        args.gate_ptr = gate.has_value() ? gate.value().data_ptr<float>() : nullptr;
         args.gate_stride = gate.has_value() ? gate.value().size(1) : 0;
 
         // Generate, build, and launch kernel

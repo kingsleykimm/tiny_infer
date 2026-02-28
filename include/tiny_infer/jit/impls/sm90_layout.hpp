@@ -91,18 +91,18 @@ class SM90_Transpose_BF16_Runtime : LaunchRuntime<SM90_Transpose_BF16_Runtime> {
 
 
 // when calling any of these methods, it is assumed sfa and sfb are row-major
-inline void sm90_transpose_sf(custom::Tensor& sf, custom::Tensor& transposed_sf, cudaStream_t& stream) {
+inline void sm90_transpose_sf(at::Tensor& sf, at::Tensor& transposed_sf, cudaStream_t& stream) {
     // determine num_threads ,block_mn, sf_k
-    // HOST_ASSERT(sf.ndim < 3, "scale factor ndim should be less than 2 for GEMMs");
-    HOST_ASSERT(sf.ndim == 2 || sf.ndim == 3, "scale factor ndim should be 2 or 3 for GEMMs");
-    (sf.ndim == 2) ? custom::unsqueeze(sf, 0) : void();
+    // HOST_ASSERT(sf.dim() < 3, "scale factor ndim should be less than 2 for GEMMs");
+    HOST_ASSERT(sf.dim() == 2 || sf.dim() == 3, "scale factor ndim should be 2 or 3 for GEMMs");
+    (sf.dim() == 2) ? custom::unsqueeze(sf, 0) : void();
 
     size_t num_groups = sf.size(0);
     size_t mn = sf.size(1);
     size_t k = sf.size(2);
     // determine BLOCK_MN with a small heuristic search based off of mn size
     const auto [block_mn, num_threads, smem_size] = get_transpose_config(mn, k);
-    const size_t aligned_mn = ti_align(mn, 16 / get_type_size(sf.dtype));
+    const size_t aligned_mn = ti_align(mn, 16 / get_type_size(dtype_of(sf)));
     LaunchConfig launch_config = {
         dim3(num_threads), dim3(ti_ceil_div(mn, block_mn), num_groups),
         stream, smem_size, 1
@@ -111,8 +111,8 @@ inline void sm90_transpose_sf(custom::Tensor& sf, custom::Tensor& transposed_sf,
         static_cast<uint32_t>(num_threads),
         (uint32_t)block_mn ,
         static_cast<uint32_t>(k),
-        sf.get_data<float>(),
-        transposed_sf.get_data<float>(),
+        sf.data_ptr<float>(),
+        transposed_sf.data_ptr<float>(),
         mn,
         aligned_mn,
         stream,
@@ -133,7 +133,7 @@ inline void sm90_transpose_bf16(
     cudaStream_t& stream
 )
 {
-    const auto [block_mn, num_threads, smem_size] = get_transpose_config(mn, k, TensorDType::BF16);
+    const auto [block_mn, num_threads, smem_size] = get_transpose_config(mn, k, c10::ScalarType::BFloat16);
     const size_t aligned_mn = ti_align(mn, alignment / 2);
     LaunchConfig launch_config = {
         dim3(num_threads), dim3(ti_ceil_div(mn, block_mn), num_groups),

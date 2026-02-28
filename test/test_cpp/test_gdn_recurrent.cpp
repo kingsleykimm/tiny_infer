@@ -29,7 +29,6 @@
 #include <tiny_infer/utils/utils.h>
 
 using test_utils::check_tensor_close;
-using test_utils::from_torch_tensor;
 using test_utils::inspect_tensor;
 using test_utils::shape_to_string;
 
@@ -383,19 +382,19 @@ bool test_padded_mode(const GDNTestShape& shape, const TestConfig& config) {
                                               config.test_step_state);
 
     // Create custom tensors
-    custom::Tensor q_custom = from_torch_tensor(Q);
-    custom::Tensor k_custom = from_torch_tensor(K);
-    custom::Tensor v_custom = from_torch_tensor(V);
-    custom::Tensor init_state_custom = from_torch_tensor(init_state);
-    custom::Tensor final_state_custom = from_torch_tensor(final_state_kernel);
-    custom::Tensor out_custom = from_torch_tensor(out);
-    custom::Tensor beta_custom = from_torch_tensor(beta);
+    at::Tensor q_custom = (Q);
+    at::Tensor k_custom = (K);
+    at::Tensor v_custom = (V);
+    at::Tensor init_state_custom = (init_state);
+    at::Tensor final_state_custom = (final_state_kernel);
+    at::Tensor out_custom = (out);
+    at::Tensor beta_custom = (beta);
 
     // Run kernel
     auto start = std::chrono::high_resolution_clock::now();
-    std::optional<custom::Tensor> cu_seqlens_opt = std::nullopt;  // empty for padded
-    std::optional<custom::Tensor> gate_opt = std::nullopt;  // no gate for now
-    std::optional<custom::Tensor> num_accepted_tokens_opt = std::nullopt;  // not used in this test
+    std::optional<at::Tensor> cu_seqlens_opt = std::nullopt;  // empty for padded
+    std::optional<at::Tensor> gate_opt = std::nullopt;  // no gate for now
+    std::optional<at::Tensor> num_accepted_tokens_opt = std::nullopt;  // not used in this test
     
     tiny_infer::jit::bf16_gdn_recurrent(
         q_custom, k_custom, v_custom, init_state_custom, final_state_custom, out_custom, gate_opt, beta_custom,
@@ -556,26 +555,26 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
                                               config.test_step_state);
 
     // Create custom tensors
-    custom::Tensor q_custom = from_torch_tensor(Q);
-    custom::Tensor k_custom = from_torch_tensor(K);
-    custom::Tensor v_custom = from_torch_tensor(V);
-    custom::Tensor init_state_custom = from_torch_tensor(init_state);
-    custom::Tensor final_state_custom = from_torch_tensor(final_state_kernel);
-    custom::Tensor out_custom = from_torch_tensor(out);
-    custom::Tensor beta_custom = from_torch_tensor(beta);
+    at::Tensor q_custom = (Q);
+    at::Tensor k_custom = (K);
+    at::Tensor v_custom = (V);
+    at::Tensor init_state_custom = (init_state);
+    at::Tensor final_state_custom = (final_state_kernel);
+    at::Tensor out_custom = (out);
+    at::Tensor beta_custom = (beta);
 
     // Run kernel
     auto start = std::chrono::high_resolution_clock::now();
     
     // Create cu_seqlens tensor on device
     torch::Tensor cu_seqlens_torch = torch::tensor(cu_seqlens, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
-    custom::Tensor cu_seqlens_custom = from_torch_tensor(cu_seqlens_torch);
-    std::optional<custom::Tensor> cu_seqlens_opt;
+    at::Tensor cu_seqlens_custom = (cu_seqlens_torch);
+    std::optional<at::Tensor> cu_seqlens_opt;
 
     cu_seqlens_opt.emplace(std::move(cu_seqlens_custom));
     
-    std::optional<custom::Tensor> gate_opt = std::nullopt;  // no gate for now
-    std::optional<custom::Tensor> num_accepted_tokens_opt = std::nullopt;  // not used in this test
+    std::optional<at::Tensor> gate_opt = std::nullopt;  // no gate for now
+    std::optional<at::Tensor> num_accepted_tokens_opt = std::nullopt;  // not used in this test
 
     tiny_infer::jit::bf16_gdn_recurrent(
         q_custom, k_custom, v_custom, init_state_custom, final_state_custom, out_custom, gate_opt, beta_custom,

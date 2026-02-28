@@ -2,19 +2,17 @@
 #include <tiny_infer/kernels_api.h>
 #include <cuda_runtime_api.h>
 
-custom::Tensor MLP::forward(custom::Tensor & input, std::optional<custom::Tensor>& residual, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, cudaStream_t stream) {
-    assert (input.device == this->device);
+at::Tensor MLP::forward(at::Tensor & input, std::optional<at::Tensor>& residual, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, cudaStream_t stream) {
+    assert (to_int_device(input) == this->device);
     // put reference to entire swiglu kernel call, or non-fused matmuls + kernel
-    custom::Tensor output = custom::empty({
-        input.shape[0], input.shape[1], this->up_proj.out_dim
-    }, input.dtype, input.device);
-    std::optional<custom::Tensor> null_residual = std::nullopt;
+    at::Tensor output = custom::empty({
+        input.size(0), input.size(1), this->up_proj.out_dim
+    }, dtype_of(input), to_int_device(input));
+    std::optional<at::Tensor> null_residual = std::nullopt;
     tiny_infer::kernels::swiglu(input, this->gate_proj.weight.storage, this->up_proj.weight.storage, output, null_residual, stream);
     output = this->down_proj.forward(output, residual, handle, workspace, workspace_size, stream);
-    output.name = this->name + "_mlp_output";
     // CUDA_CHECK(cudaGetLastError());
     // CUDA_CHECK(cudaStreamSynchronize(stream));
     // output is in model dtype here
     return std::move(output);
 }
-

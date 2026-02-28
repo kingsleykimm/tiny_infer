@@ -28,7 +28,6 @@
 
 using test_utils::check_tensor_close;
 using test_utils::shape_to_string;
-using test_utils::from_torch_tensor;
 
 struct HelperTestConfig {
     bool verbose = false;
@@ -150,12 +149,12 @@ bool test_cumsum_headfirst_fixed_length(const HelperTestConfig& config) {
         torch::Tensor ref_output = chunk_local_cumsum_reference(g, chunk_size);
 
         // Kernel output
-        auto g_custom = test_utils::from_torch_tensor(g);
+        auto g_custom = (g);
         cudaStream_t stream;
         CUDA_CHECK(cudaStreamCreate(&stream));
 
         tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch_headfirst<float>(
-            g.data_ptr<float>(), g_custom.get_data<float>(), batch_size, seq_len, num_heads, nullptr, nullptr, 0, stream);
+            g.data_ptr<float>(), g_custom.data_ptr<float>(), batch_size, seq_len, num_heads, nullptr, nullptr, 0, stream);
         CUDA_CHECK(cudaStreamSynchronize(stream));
 
         bool passed = check_tensor_close<float>(ref_output, g_custom, config.atol, config.rtol);
@@ -342,13 +341,13 @@ bool test_cumsum_seqfirst_fixed_length(const HelperTestConfig& config) {
         torch::Tensor g_seqfirst = to_seqfirst_layout(g_headfirst, batch_size, seq_len, num_heads);
 
         // Kernel output in headfirst layout: (total_seq, num_heads)
-        auto g_custom = test_utils::from_torch_tensor(g_seqfirst);
+        auto g_custom = (g_seqfirst);
 
         cudaStream_t stream;
         CUDA_CHECK(cudaStreamCreate(&stream));
 
-        std::optional<custom::Tensor> cu_seqlens = std::nullopt;
-        std::optional<custom::Tensor> chunk_indices_opt = std::nullopt;
+        std::optional<at::Tensor> cu_seqlens = std::nullopt;
+        std::optional<at::Tensor> chunk_indices_opt = std::nullopt;
 
         tiny_infer::kernels::chunk_local_cumsum<float>(
             g_custom, g_custom,
@@ -419,10 +418,10 @@ bool test_cumsum_seqfirst_varlen(const HelperTestConfig& config) {
         cudaStream_t stream;
         CUDA_CHECK(cudaStreamCreate(&stream));
 
-        auto g_custom = test_utils::from_torch_tensor(g_seqfirst);
+        auto g_custom = (g_seqfirst);
 
         tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch_seqfirst<float>(
-            g_custom.get_data<float>(), g_custom.get_data<float>(),
+            g_custom.data_ptr<float>(), g_custom.data_ptr<float>(),
             batch_size, total_tokens, num_heads,
             d_cu_seqlens, d_chunk_indices, num_chunks, stream);
         CUDA_CHECK(cudaStreamSynchronize(stream));
@@ -491,14 +490,14 @@ bool test_cumsum_seqfirst_partial_chunks(const HelperTestConfig& config) {
         CUDA_CHECK(cudaMemcpy(d_cu_seqlens, cu_seqlens.data(), cu_seqlens.size() * sizeof(int), cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_chunk_indices, chunk_indices.data(), chunk_indices.size() * sizeof(int), cudaMemcpyHostToDevice));
 
-        auto g_custom = test_utils::from_torch_tensor(g_seqfirst);
+        auto g_custom = (g_seqfirst);
 
         cudaStream_t stream;
         CUDA_CHECK(cudaStreamCreate(&stream));
 
         tiny_infer::kernels::gdn_helpers_impl::chunk_local_cumsum_kernel_launch_seqfirst<float>(
-            g_custom.get_data<float>(),
-            g_custom.get_data<float>(),
+            g_custom.data_ptr<float>(),
+            g_custom.data_ptr<float>(),
             batch_size, total_tokens, num_heads,
             d_cu_seqlens, d_chunk_indices, num_chunks,
             stream

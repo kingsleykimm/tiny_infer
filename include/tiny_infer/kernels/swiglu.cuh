@@ -570,46 +570,46 @@ void swiglu(int b, int m, int n, int k, TA *A, TB *B1, TB *B2, TC *C, Alpha alph
   // printf("gridDims: %d, %d, %d\n", gridDims.x, gridDims.y, gridDims.z);
 }
 
-inline void swiglu(custom::Tensor &input, custom::Tensor &gate_weight, custom::Tensor &linear_weight,
-                   custom::Tensor &output, std::optional<custom::Tensor> &residual, cudaStream_t stream) {
+inline void swiglu(at::Tensor &input, at::Tensor &gate_weight, at::Tensor &linear_weight,
+                   at::Tensor &output, std::optional<at::Tensor> &residual, cudaStream_t stream) {
 
-  HOST_ASSERT(input.dtype == TensorDType::BF16 && gate_weight.dtype == TensorDType::BF16 &&
-                  linear_weight.dtype == TensorDType::BF16,
+  HOST_ASSERT(dtype_of(input) == c10::ScalarType::BFloat16 && dtype_of(gate_weight) == c10::ScalarType::BFloat16 &&
+                  dtype_of(linear_weight) == c10::ScalarType::BFloat16,
               "swiglu.cu: swiglu expects input and weights use BF16 dtype");
-  HOST_ASSERT(aligned_128_check(input.get_data<cute::bfloat16_t>()),
+  HOST_ASSERT(aligned_128_check(input.data_ptr<cute::bfloat16_t>()),
               "swiglu.cu: swiglu input tensor must be 16-byte aligned");
-  HOST_ASSERT(aligned_128_check(gate_weight.get_data<cute::bfloat16_t>()),
+  HOST_ASSERT(aligned_128_check(gate_weight.data_ptr<cute::bfloat16_t>()),
               "swiglu.cu: swiglu gate_weight tensor must be 16-byte aligned");
-  HOST_ASSERT(aligned_128_check(linear_weight.get_data<cute::bfloat16_t>()),
+  HOST_ASSERT(aligned_128_check(linear_weight.data_ptr<cute::bfloat16_t>()),
               "swiglu.cu: swiglu linear_weight tensor must be 16-byte aligned");
-  HOST_ASSERT(aligned_128_check(output.get_data<cute::bfloat16_t>()),
+  HOST_ASSERT(aligned_128_check(output.data_ptr<cute::bfloat16_t>()),
               "swiglu.cu: swiglu output tensor must be 16-byte aligned");
-  int B = input.shape[0];
-  int S = input.shape[1];
-  int D_IN = input.shape[2];
-  int D_OUT = gate_weight.shape[0];
+  int B = input.size(0);
+  int S = input.size(1);
+  int D_IN = input.size(2);
+  int D_OUT = gate_weight.size(0);
 
   float alpha = 1.0f;
   float beta = 0.0f;
   void *residual_ptr = nullptr;
   if (residual.has_value()) {
-    if (residual->dtype == TensorDType::FP32) {
-      residual_ptr = residual->get_data<float>();
-    } else if (residual->dtype == TensorDType::BF16) {
-      residual_ptr = residual->get_data<cute::bfloat16_t>();
+    if (dtype_of(*residual) == c10::ScalarType::Float) {
+      residual_ptr = residual->data_ptr<float>();
+    } else if (dtype_of(*residual) == c10::ScalarType::BFloat16) {
+      residual_ptr = residual->data_ptr<cute::bfloat16_t>();
     } else {
       HOST_ERROR("swiglu.cu: swiglu residual tensor must be FP32 or BF16 dtype");
     }
   }
-  if (output.dtype == TensorDType::FP32) {
+  if (dtype_of(output) == c10::ScalarType::Float) {
     swiglu<cute::bfloat16_t, cute::bfloat16_t, float, float, float>(
-        B, S, D_OUT, D_IN, input.get_data<cute::bfloat16_t>(), gate_weight.get_data<cute::bfloat16_t>(),
-        linear_weight.get_data<cute::bfloat16_t>(), output.get_data<float>(), alpha, beta, stream,
+        B, S, D_OUT, D_IN, input.data_ptr<cute::bfloat16_t>(), gate_weight.data_ptr<cute::bfloat16_t>(),
+        linear_weight.data_ptr<cute::bfloat16_t>(), output.data_ptr<float>(), alpha, beta, stream,
         reinterpret_cast<float *>(residual_ptr));
-  } else if (output.dtype == TensorDType::BF16) {
+  } else if (dtype_of(output) == c10::ScalarType::BFloat16) {
     swiglu<cute::bfloat16_t, cute::bfloat16_t, cute::bfloat16_t, float, float>(
-        B, S, D_OUT, D_IN, input.get_data<cute::bfloat16_t>(), gate_weight.get_data<cute::bfloat16_t>(),
-        linear_weight.get_data<cute::bfloat16_t>(), output.get_data<cute::bfloat16_t>(), alpha, beta, stream,
+        B, S, D_OUT, D_IN, input.data_ptr<cute::bfloat16_t>(), gate_weight.data_ptr<cute::bfloat16_t>(),
+        linear_weight.data_ptr<cute::bfloat16_t>(), output.data_ptr<cute::bfloat16_t>(), alpha, beta, stream,
         reinterpret_cast<cute::bfloat16_t *>(residual_ptr));
   } else {
     HOST_ERROR("swiglu.cu: swiglu output tensor must be FP32 or BF16 dtype");

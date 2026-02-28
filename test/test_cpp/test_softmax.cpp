@@ -26,10 +26,10 @@ void test_softmax_last_dim_fp32() {
         torch::Tensor expected = torch::softmax(A, -1);
 
         std::vector<size_t> dims = test_utils::to_size_t_dims(shape);
-        custom::Tensor myT(dims, static_cast<int>(shape.size()),
+        at::Tensor myT(dims, static_cast<int>(shape.size()),
                    reinterpret_cast<std::byte *>(A.data_ptr<float>()),
                    /*owns_memory=*/false, /*device=*/0, /*rank=*/0,
-                   TensorDType::FP32);
+                   c10::ScalarType::Float);
         tiny_infer::kernels::softmax(myT, -1, NULL);
         CUDA_CHECK(cudaGetLastError());
         CUDA_CHECK(cudaDeviceSynchronize());
@@ -57,9 +57,9 @@ void test_softmax_last_dim_fp32() {
 //     at::IntArrayRef shape_ref(shape_vec);
 //     torch::Tensor inp = torch::normal(0, 1, shape_ref, std::nullopt, options);
 //     torch::Tensor expected = torch::softmax(inp, -1).clone().to(torch::kFloat32);
-//     custom::Tensor test = custom::from_torch_tensor(inp);
-//     custom::Tensor out = custom::empty({test.shape[0], test.shape[1]}, TensorDType::INT32, test.device);
-//     custom::Tensor seen_tokens = custom::full({test.shape[0], test.shape[1]}, false, -1);
+//     at::Tensor test = (inp);
+//     at::Tensor out = custom::empty({test.shape[0], test.shape[1]}, c10::ScalarType::Int, test.device);
+//     at::Tensor seen_tokens = custom::full({test.shape[0], test.shape[1]}, false, -1);
 //     vocab_softmax(test, out, seen_tokens, std::nullopt, 1.0f, false, 20, 0.0f, 1.0f, nullptr);
 //     test_utils::inspect_tensor(out, 10);
 // }
@@ -71,10 +71,10 @@ void test_softmax_last_dim_fp32() {
 //     torch::Tensor inp = torch::normal(0, 1, shape_ref, std::nullopt, options);
 //     test_utils::inspect_tensor(inp, 32);
 //     torch::Tensor expected = torch::softmax(inp, -1).clone().to(torch::kFloat32);
-//     custom::Tensor test = custom::from_torch_tensor(inp);
+//     at::Tensor test = (inp);
 //     torch::Tensor argmax_expected = torch::argmax(expected, -1).clone().to(torch::kInt32);
-//     custom::Tensor out = custom::empty({test.shape[0], test.shape[1]}, TensorDType::INT32, test.device);
-//     custom::Tensor seen_tokens = custom::full({test.shape[0], test.shape[1]}, false, -1);
+//     at::Tensor out = custom::empty({test.shape[0], test.shape[1]}, c10::ScalarType::Int, test.device);
+//     at::Tensor seen_tokens = custom::full({test.shape[0], test.shape[1]}, false, -1);
 //     vocab_softmax(test, out, seen_tokens, std::nullopt, 1.0f, false, 20, 0.8f, 1.0f, nullptr);
 //     test_utils::inspect_tensor(out, 10);
 // }
@@ -98,9 +98,9 @@ void test_softmax_last_dim_bf16() {
         std::vector<size_t> dims = test_utils::to_size_t_dims(shape);
         auto *data_ptr =
             reinterpret_cast<__nv_bfloat16 *>(A.data_ptr<c10::BFloat16>());
-        custom::Tensor myT(dims, static_cast<int>(shape.size()),
+        at::Tensor myT(dims, static_cast<int>(shape.size()),
                    reinterpret_cast<std::byte *>(data_ptr), false, 0, 0,
-                   TensorDType::BF16);
+                   c10::ScalarType::BFloat16);
         myT.to(0);
 
         tiny_infer::kernels::softmax(myT, -1, NULL);

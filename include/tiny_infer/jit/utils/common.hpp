@@ -118,18 +118,18 @@ inline int get_compiled_dim(const std::string& compiled_dims, char dim, int dim_
 }
 
 
-static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
+static CUtensorMapDataType convert_to_cudtype(c10::ScalarType dtype) {
 
     switch (dtype) {
-    case TensorDType::FP32:
+    case c10::ScalarType::Float:
       return CU_TENSOR_MAP_DATA_TYPE_FLOAT32;
-    case TensorDType::FP16:
+    case c10::ScalarType::Half:
       return CU_TENSOR_MAP_DATA_TYPE_FLOAT16;
-    case TensorDType::BF16:
+    case c10::ScalarType::BFloat16:
       return CU_TENSOR_MAP_DATA_TYPE_BFLOAT16;
-    case TensorDType::INT32:
+    case c10::ScalarType::Int:
       return CU_TENSOR_MAP_DATA_TYPE_INT32;
-    case TensorDType::FP8:
+    case c10::ScalarType::Float8_e4m3fn:
       return CU_TENSOR_MAP_DATA_TYPE_UINT8;
     default:
       HOST_ERROR("Unsupported dtype => CuTensorMap conversion");
@@ -173,14 +173,14 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
     return std::make_pair(inner, outer);
   }
   
-  static CUtensorMap make_tma_2d_desc(custom::Tensor &t,
+  static CUtensorMap make_tma_2d_desc(at::Tensor &t,
                                       size_t  gmem_inner_dim, // faster dimension
                                       size_t gmem_outer_dim, size_t gmem_outer_stride,
                                       size_t smem_inner_dim, // faster dimension
                                       size_t smem_outer_dim, const int &swizzle_size, const int& l2_promotion_size, CUtensorMapFloatOOBfill_enum fill_mode = CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE) {
-    HOST_ASSERT(t.get_data<void>() != nullptr, "Tensor data is null");
+    HOST_ASSERT(t.data_ptr<void>() != nullptr, "Tensor data is null");
     CUtensorMap map;
-    size_t type_size = get_type_size(t.dtype);
+    size_t type_size = get_type_size(dtype_of(t));
     if (swizzle_size > 0) { // nonzero swizzle side
       // if there is a nonzero swizzling chunk, then TMA's box chunk (smem dims)
       // must match the size of the swizzling atom, since TMA applies the
@@ -204,16 +204,16 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
     // set element strides to (1, 1) for dense striding
     const cuuint32_t elem_strides[2] = {1, 1};
     CUDA_CHECK(cuTensorMapEncodeTiled(
-        &map, convert_to_cudtype(t.dtype), 2, t.get_data<void>(), gmem_dims, gmem_strides, smem_dims, elem_strides,
+        &map, convert_to_cudtype(dtype_of(t)), 2, t.data_ptr<void>(), gmem_dims, gmem_strides, smem_dims, elem_strides,
         CU_TENSOR_MAP_INTERLEAVE_NONE, swizzle_type, getCuL2PromotionSize(l2_promotion_size), fill_mode));
     return map;
   }
   
-  static CUtensorMap make_tma_3d_desc(custom::Tensor &t, size_t gmem_dim_0, size_t gmem_dim_1, size_t gmem_dim_2,
+  static CUtensorMap make_tma_3d_desc(at::Tensor &t, size_t gmem_dim_0, size_t gmem_dim_1, size_t gmem_dim_2,
                                       size_t gmem_stride_1, size_t gmem_stride_2, size_t smem_dim_0, size_t smem_dim_1,
                                       size_t smem_dim_2, const int &swizzle_size, const int& l2_promotion_size) {
-    HOST_ASSERT(t.get_data<void>() != nullptr, "Tensor data is null");
-    size_t type_size = get_type_size(t.dtype);
+    HOST_ASSERT(t.data_ptr<void>() != nullptr, "Tensor data is null");
+    size_t type_size = get_type_size(dtype_of(t));
     if (swizzle_size > 0) {
       smem_dim_0 = swizzle_size / type_size;
     }
@@ -232,15 +232,15 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
              gmem_stride_1, gmem_stride_2, swizzle_size, type_size);
   }
     CUDA_CHECK(cuTensorMapEncodeTiled(
-        &map, convert_to_cudtype(t.dtype), 3, t.get_data<void>(), gmem_dims, gmem_strides, smem_dims, elem_strides,
+        &map, convert_to_cudtype(dtype_of(t)), 3, t.data_ptr<void>(), gmem_dims, gmem_strides, smem_dims, elem_strides,
         CU_TENSOR_MAP_INTERLEAVE_NONE, swizzle_type, getCuL2PromotionSize(l2_promotion_size), CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE));
     return map;
   }
-  static CUtensorMap make_tma_4d_desc(custom::Tensor &t, size_t gmem_dim_0, size_t gmem_dim_1, size_t gmem_dim_2, size_t gmem_dim_3,
+  static CUtensorMap make_tma_4d_desc(at::Tensor &t, size_t gmem_dim_0, size_t gmem_dim_1, size_t gmem_dim_2, size_t gmem_dim_3,
                                       size_t gmem_stride_1, size_t gmem_stride_2, size_t gmem_stride_3, size_t smem_dim_0, size_t smem_dim_1,
                                       size_t smem_dim_2, size_t smem_dim_3,const int &swizzle_size, const int& l2_promotion_size) {
-    HOST_ASSERT(t.get_data<void>() != nullptr, "Tensor data is null");
-    size_t type_size = get_type_size(t.dtype);
+    HOST_ASSERT(t.data_ptr<void>() != nullptr, "Tensor data is null");
+    size_t type_size = get_type_size(dtype_of(t));
     if (swizzle_size > 0) {
       smem_dim_0 = swizzle_size / type_size;
     }
@@ -260,12 +260,12 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
              gmem_stride_1, gmem_stride_2, gmem_stride_3, swizzle_size, type_size);
   }
     CUDA_CHECK(cuTensorMapEncodeTiled(
-        &map, convert_to_cudtype(t.dtype), 4, t.get_data<void>(), gmem_dims, gmem_strides, smem_dims, elem_strides,
+        &map, convert_to_cudtype(dtype_of(t)), 4, t.data_ptr<void>(), gmem_dims, gmem_strides, smem_dims, elem_strides,
         CU_TENSOR_MAP_INTERLEAVE_NONE, swizzle_type, getCuL2PromotionSize(l2_promotion_size), CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE));
     return map;
   }
   
-  static CUtensorMap make_tma_a_desc(custom::Tensor &t, Major major, uint32_t num_groups, uint32_t block_m, uint32_t block_k,
+  static CUtensorMap make_tma_a_desc(at::Tensor &t, Major major, uint32_t num_groups, uint32_t block_m, uint32_t block_k,
                                      uint32_t outer_stride, const int &swizzle_size, const int& l2_promotion_size) {
     uint32_t global_m = t.size(-2);
     uint32_t global_k = t.size(-1);
@@ -275,7 +275,7 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
                             swizzle_size, l2_promotion_size);
   }
 
-  static CUtensorMap make_tma_a_desc_3d(custom::Tensor& t, Major major, uint32_t num_groups, uint32_t block_m, uint32_t block_k,
+  static CUtensorMap make_tma_a_desc_3d(at::Tensor& t, Major major, uint32_t num_groups, uint32_t block_m, uint32_t block_k,
                         const int& swizzle_size, const int l2_promotion_size) {
     uint32_t global_m = t.size(-2);
     uint32_t global_k = t.size(-1);
@@ -287,7 +287,7 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
     outer_stride, batch_stride, smem_inner_dim, smem_outer_dim, 1, swizzle_size, l2_promotion_size);
   }
 
-  static CUtensorMap make_tma_b_desc_3d(custom::Tensor& t, Major major, uint32_t num_groups, uint32_t block_n, uint32_t block_k,
+  static CUtensorMap make_tma_b_desc_3d(at::Tensor& t, Major major, uint32_t num_groups, uint32_t block_n, uint32_t block_k,
                         const int& swizzle_size, const int l2_promotion_size) {
     uint32_t global_n = t.size(-2);
     uint32_t global_k = t.size(-1);
@@ -299,7 +299,7 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
     outer_stride, batch_stride, smem_inner_dim, smem_outer_dim, 1, swizzle_size, l2_promotion_size);
   }
 
-  static CUtensorMap make_tma_d_desc_3d(custom::Tensor& t, Major major, uint32_t num_groups, uint32_t block_m, uint32_t block_n,
+  static CUtensorMap make_tma_d_desc_3d(at::Tensor& t, Major major, uint32_t num_groups, uint32_t block_m, uint32_t block_n,
                         const int& swizzle_size, const int l2_promotion_size) {
     uint32_t global_m = t.size(-2);
     uint32_t global_n = t.size(-1);
@@ -311,17 +311,17 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
     outer_stride, batch_stride, smem_inner_dim, smem_outer_dim, 1, swizzle_size, l2_promotion_size);
     }
 
-  // static CUtensorMap make_tma_batch_a_desc(custom::Tensor& t, Major major, int batch_size, int num_groups, int block_m, int block_k, int outer_stride, const int& swizzle_size) {
+  // static CUtensorMap make_tma_batch_a_desc(at::Tensor& t, Major major, int batch_size, int num_groups, int block_m, int block_k, int outer_stride, const int& swizzle_size) {
   //     // outer stride is always the outermost stride, for batched we can assume that the stride_1 is fixed by majorness
-  //     int global_m = t.shape[1];
-  //     int global_k = t.shape[2];
+  //     int global_m = t.size(1);
+  //     int global_k = t.size(2);
   //     auto [gmem_inner_dim, gmem_outer_dim] = get_inner_outer_dims(major, global_m, global_k);
   //     auto [smem_inner_dim, smem_outer_dim] = get_inner_outer_dims(major, block_m, block_k);
   //     return make_tma_3d_desc(t, gmem_inner_dim, gmem_outer_dim * num_groups, batch_size, 
   //       gmem_inner_dim, outer_stride, smem_inner_dim, smem_outer_dim, smem_inner_dim * smem_outer_dim, swizzle_size);
   // }
   
-  static CUtensorMap make_tma_b_desc(custom::Tensor &t, Major major, uint32_t num_groups, uint32_t block_n, uint32_t block_k,
+  static CUtensorMap make_tma_b_desc(at::Tensor &t, Major major, uint32_t num_groups, uint32_t block_n, uint32_t block_k,
                                      uint32_t outer_stride, const int &swizzle_size,const int& l2_promotion_size) {
     uint32_t global_n = t.size(-2);
     uint32_t global_k = t.size(-1);
@@ -333,7 +333,7 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
 
   
   
-  static CUtensorMap make_tma_d_desc(custom::Tensor &t, Major major, uint32_t num_groups, uint32_t block_m, uint32_t block_n,
+  static CUtensorMap make_tma_d_desc(at::Tensor &t, Major major, uint32_t num_groups, uint32_t block_m, uint32_t block_n,
                                      uint32_t outer_stride, const int &swizzle_size, const int& l2_promotion_size) {
     uint32_t global_m = t.size(-2);
     uint32_t global_n = t.size(-1);
@@ -346,7 +346,7 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
   
   
   // scale factor tma descriptor (mostly for A)
-  static CUtensorMap make_tma_sf_desc(custom::Tensor &t, Major major, int num_groups, int global_mn, int global_k, int block_mn, int block_k) {
+  static CUtensorMap make_tma_sf_desc(at::Tensor &t, Major major, int num_groups, int global_mn, int global_k, int block_mn, int block_k) {
     if (major != Major::MN) {
       HOST_ERROR("Tma_sf_desc should be always in MN major");
     }
@@ -364,12 +364,12 @@ static CUtensorMapDataType convert_to_cudtype(TensorDType dtype) {
     // since global_mn is the inner_dimension, and TMA requires Gmem addresses to
     // be 16 byte aligned furthermore the size of the data transfer must also be a
     // multiple of 16 bytes
-    uint32_t num_elements = 16 / get_type_size(t.dtype);
+    uint32_t num_elements = 16 / get_type_size(dtype_of(t));
     uint32_t aligned_global_mn = ti_align(global_mn, (int)num_elements);
     // global_k is already in scale-block units (K/block_k for FP32, K/(block_k/4) for NVFP4)
     // so we should NOT divide by block_k again
     return make_tma_2d_desc(t, aligned_global_mn,
-                            ti_ceil_div(global_k, block_k) * (t.dtype == TensorDType::FP32 ? 1 : 4) * num_groups, // already in k_blocks, just multiply by num_groups
+                            ti_ceil_div(global_k, block_k) * (dtype_of(t) == c10::ScalarType::Float ? 1 : 4) * num_groups, // already in k_blocks, just multiply by num_groups
                             aligned_global_mn, block_mn, 1, 0, 0);
   }
 

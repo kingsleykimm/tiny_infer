@@ -6,7 +6,7 @@
 struct Block {
     int device = -1;
     std::string name;
-    TensorDType dtype;
+    c10::ScalarType dtype = torch::kFloat32;
     void print();
     explicit Block()  = default;
     void to(int device);

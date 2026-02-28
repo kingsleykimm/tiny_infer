@@ -74,8 +74,8 @@
 //     // gate_weights has shape (num_experts, intermediate_size, hidden_size)
 //     // up_weights has shape (num_experts, intermeidate_size, hidden_size)
 
-//     custom::Tensor gate_up_weight = custom::concat({&gate_weights.storage, &up_weights.storage}, 1, nullptr);
-//     custom::Tensor gate_up_scales = custom::concat({&gate_scales.storage, &up_scales.storage}, 1, nullptr);
+//     at::Tensor gate_up_weight = custom::concat({&gate_weights.storage, &up_weights.storage}, 1, nullptr);
+//     at::Tensor gate_up_scales = custom::concat({&gate_scales.storage, &up_scales.storage}, 1, nullptr);
 
 //     process_fp8_weight(gate_up_weight, gate_up_scales, stream);
 //     // all the 
@@ -93,15 +93,15 @@
 // // taking inspiration from vllm, we set up prepare and finalize methods that act as teh entrypoint and exitpoint of the moe kernel
 
 // FP8MoE::prepare(
-//     custom::Tensor& a1,
-//     custom::Tensor& topk_weights,
-//     custom::Tensor& topk_ids,
+//     at::Tensor& a1,
+//     at::Tensor& topk_weights,
+//     at::Tensor& topk_ids,
 //     int num_experts,
 //     torch::Tensor& expert_map
 // ) {
 
 //     // 
-//     custom::Tensor a1q, a1q_scale = // quantize kernel
+//     at::Tensor a1q, a1q_scale = // quantize kernel
 
 //     // all2all distribution here
 

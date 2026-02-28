@@ -31,7 +31,7 @@ constexpr uint GGML_MEM_ALIGN = 16;
 class Model {
     public:
         std::string model_type;
-        TensorDType dtype;
+        c10::ScalarType dtype = torch::kFloat32;
         std::vector<custom::Weight> weights;
         int device;
         virtual void print() = 0;
@@ -77,12 +77,12 @@ inline std::string load_string_from_file(const std::string& model_path) {
 }
 
 // for deepgemm api methods, modifie sin place
-inline void process_fp8_weight(custom::Tensor & weight,
-custom::Tensor & scales, cudaStream_t& stream, std::tuple<int, int> quant_block_shape = {128, 128}, bool use_e8m0 = false
+inline void process_fp8_weight(at::Tensor & weight,
+at::Tensor & scales, cudaStream_t& stream, std::tuple<int, int> quant_block_shape = {128, 128}, bool use_e8m0 = false
 ) {
-    HOST_ASSERT(weight.dtype == TensorDType::FP8, "Weight must be of type FP8");
-    HOST_ASSERT(scales.dtype == TensorDType::FP32, "Scales must be of type FP32");
+    HOST_ASSERT(dtype_of(weight) == c10::ScalarType::Float8_e4m3fn, "Weight must be of type FP8");
+    HOST_ASSERT(dtype_of(scales) == c10::ScalarType::Float, "Scales must be of type FP32");
     // weight can actually be 3D
-    custom::Tensor transposed_scales = custom::empty_like(scales);
+    at::Tensor transposed_scales = custom::empty_like(scales);
     tiny_infer::kernels::transpose_sf(scales, scales, stream);
 }

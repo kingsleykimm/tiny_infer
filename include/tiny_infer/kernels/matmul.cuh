@@ -48,17 +48,17 @@ cudaError_t cutlass_matmul(input_t *A, input_t *B, output_t *C, int lda, int ldb
 }
 
 // host side code
-void cutlass_matmul(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C, custom::Tensor &D, void *alpha,
+void cutlass_matmul(at::Tensor &A, at::Tensor &B, at::Tensor &C, at::Tensor &D, void *alpha,
                     void *beta) {
 
-  HOST_ASSERT(A.dtype == B.dtype && C.dtype == D.dtype,
+  HOST_ASSERT(dtype_of(A) == dtype_of(B) && dtype_of(C) == dtype_of(D),
               "matmul.cu: cutlass_matmul expects matching input/output dtypes");
-  HOST_ASSERT(A.device == B.device && B.device == C.device && C.device == D.device,
+  HOST_ASSERT(to_int_device(A) == to_int_device(B) && to_int_device(B) == to_int_device(C) && to_int_device(C) == to_int_device(D),
               "matmul.cu: cutlass_matmul tensors must live on the same device");
 
-  int m = A.shape[A.ndim - 2];
-  int k = A.shape[A.ndim - 1];
-  int n = B.shape[A.ndim - 1];
+  int m = A.size(A.dim() - 2);
+  int k = A.size(A.dim() - 1);
+  int n = B.size(A.dim() - 1);
 
   int lda = k;
   int ldb = n;
@@ -66,28 +66,28 @@ void cutlass_matmul(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C, cus
   long int batch_stride_A = m * k;
   long int batch_stride_B = k * n;
   long int batch_stride_C = m * n;
-  int batch_size = A.shape[0];
+  int batch_size = A.size(0);
 
   // Dispatch based on input and output dtypes
-  if (A.dtype == TensorDType::FP32 && C.dtype == TensorDType::FP32) {
-    cutlass_matmul<float, float, float>((float *)A.data, (float *)B.data, (float *)C.data, lda, ldb, ldc,
+  if (dtype_of(A) == c10::ScalarType::Float && dtype_of(C) == c10::ScalarType::Float) {
+    cutlass_matmul<float, float, float>((float *)A.data_ptr(), (float *)B.data_ptr(), (float *)C.data_ptr(), lda, ldb, ldc,
                                         *(float *)alpha, *(float *)beta, m, n, k, batch_size, batch_stride_A,
                                         batch_stride_B, batch_stride_C);
-  } else if (A.dtype == TensorDType::FP16 && C.dtype == TensorDType::FP16) {
-    cutlass_matmul<__half, float, __half>((__half *)A.data, (__half *)B.data, (__half *)C.data, lda, ldb, ldc,
+  } else if (dtype_of(A) == c10::ScalarType::Half && dtype_of(C) == c10::ScalarType::Half) {
+    cutlass_matmul<__half, float, __half>((__half *)A.data_ptr(), (__half *)B.data_ptr(), (__half *)C.data_ptr(), lda, ldb, ldc,
                                           *(__half *)alpha, *(__half *)beta, m, n, k, batch_size, batch_stride_A,
                                           batch_stride_B, batch_stride_C);
-  } else if (A.dtype == TensorDType::BF16 && C.dtype == TensorDType::BF16) {
-    cutlass_matmul<__nv_bfloat16, float, __nv_bfloat16>((__nv_bfloat16 *)A.data, (__nv_bfloat16 *)B.data,
-                                                        (__nv_bfloat16 *)C.data, lda, ldb, ldc, *(__nv_bfloat16 *)alpha,
+  } else if (dtype_of(A) == c10::ScalarType::BFloat16 && dtype_of(C) == c10::ScalarType::BFloat16) {
+    cutlass_matmul<__nv_bfloat16, float, __nv_bfloat16>((__nv_bfloat16 *)A.data_ptr(), (__nv_bfloat16 *)B.data_ptr(),
+                                                        (__nv_bfloat16 *)C.data_ptr(), lda, ldb, ldc, *(__nv_bfloat16 *)alpha,
                                                         *(__nv_bfloat16 *)beta, m, n, k, batch_size, batch_stride_A,
                                                         batch_stride_B, batch_stride_C);
-  } else if (A.dtype == TensorDType::FP16 && C.dtype == TensorDType::FP32) {
-    cutlass_matmul<__half, float, float>((__half *)A.data, (__half *)B.data, (float *)C.data, lda, ldb, ldc,
+  } else if (dtype_of(A) == c10::ScalarType::Half && dtype_of(C) == c10::ScalarType::Float) {
+    cutlass_matmul<__half, float, float>((__half *)A.data_ptr(), (__half *)B.data_ptr(), (float *)C.data_ptr(), lda, ldb, ldc,
                                          *(float *)alpha, *(float *)beta, m, n, k, batch_size, batch_stride_A,
                                          batch_stride_B, batch_stride_C);
-  } else if (A.dtype == TensorDType::BF16 && C.dtype == TensorDType::FP32) {
-    cutlass_matmul<__nv_bfloat16, float, float>((__nv_bfloat16 *)A.data, (__nv_bfloat16 *)B.data, (float *)C.data, lda,
+  } else if (dtype_of(A) == c10::ScalarType::BFloat16 && dtype_of(C) == c10::ScalarType::Float) {
+    cutlass_matmul<__nv_bfloat16, float, float>((__nv_bfloat16 *)A.data_ptr(), (__nv_bfloat16 *)B.data_ptr(), (float *)C.data_ptr(), lda,
                                                 ldb, ldc, *(float *)alpha, *(float *)beta, m, n, k, batch_size,
                                                 batch_stride_A, batch_stride_B, batch_stride_C);
   } else {
@@ -107,13 +107,13 @@ void matmul_cublaslt(cublasLtHandle_t handle, const I_Type *A, const I_Type *B, 
                      size_t workspace_size) {
 
   // all matrices are tensors that are assumed to be stored in tensor mode, so I
-  // am going to rewire them access tensor.data in order to perform operations
+  // am going to rewire them access tensor.data_ptr() in order to perform operations
   // check alignment
   if ((uintptr_t)A % 16 != 0 || (uintptr_t)B % 16 != 0 || (uintptr_t)C % 16 != 0 || (uintptr_t)D % 16 != 0) {
     printf("Error: Input / Output tensors are not aligned to 16 bytes");
     exit(1);
   }
-  // convert TensorDTypes to CUDA_D_types
+  // convert scalar types to CUDA data types
   cudaDataType_t input_type = toCudaDType<I_Type>();
   cudaDataType_t output_type = toCudaDType<O_Type>();
   // cudaDataType_t bias_type = toCudaDType<C_Type>();
@@ -450,57 +450,57 @@ void matmul(cublasLtHandle_t handle, const __nv_bfloat16 *A, const __nv_bfloat16
 
 // something to be careful about here - the C type and bias must always match
 
-inline void matmul(cublasLtHandle_t handle, custom::Tensor &A, custom::Tensor &B, std::optional<custom::Tensor> &C,
-                   custom::Tensor &D, void *alpha, void *beta, void *bias, cudaStream_t stream, bool rowMajorA,
+inline void matmul(cublasLtHandle_t handle, at::Tensor &A, at::Tensor &B, std::optional<at::Tensor> &C,
+                   at::Tensor &D, void *alpha, void *beta, void *bias, cudaStream_t stream, bool rowMajorA,
                    bool rowMajorB, bool transA, bool transB, int m, int n, int k, int batch_size_A, int batch_size_B,
                    std::byte *workspace, size_t workspace_size) {
   float zero = 0.0f;
   beta = (C.has_value()) ? beta : &zero;
-  if (A.dtype == TensorDType::FP32) {
-    matmul_cublaslt<float, float>(handle, A.get_data<float>(), B.get_data<float>(),
-                                  C.has_value() ? C->get_data<float>() : nullptr, D.get_data<float>(), alpha, beta,
+  if (dtype_of(A) == c10::ScalarType::Float) {
+    matmul_cublaslt<float, float>(handle, A.data_ptr<float>(), B.data_ptr<float>(),
+                                  C.has_value() ? C->data_ptr<float>() : nullptr, D.data_ptr<float>(), alpha, beta,
                                   bias, stream, rowMajorA, rowMajorB, transA, transB, m, n, k, batch_size_A,
                                   batch_size_B, workspace, workspace_size);
-  } else if (A.dtype == TensorDType::BF16) {
-    if (D.dtype == TensorDType::BF16) {
+  } else if (dtype_of(A) == c10::ScalarType::BFloat16) {
+    if (dtype_of(D) == c10::ScalarType::BFloat16) {
       matmul_cublaslt<__nv_bfloat16, __nv_bfloat16>(
-          handle, A.get_data<__nv_bfloat16>(), B.get_data<__nv_bfloat16>(),
-          C.has_value() ? C->get_data<__nv_bfloat16>() : nullptr, D.get_data<__nv_bfloat16>(), alpha, beta, bias,
+          handle, A.data_ptr<__nv_bfloat16>(), B.data_ptr<__nv_bfloat16>(),
+          C.has_value() ? C->data_ptr<__nv_bfloat16>() : nullptr, D.data_ptr<__nv_bfloat16>(), alpha, beta, bias,
           stream, rowMajorA, rowMajorB, transA, transB, m, n, k, batch_size_A, batch_size_B, workspace, workspace_size);
-    } else if (D.dtype == TensorDType::FP32) {
-      matmul_cublaslt<float, __nv_bfloat16>(handle, A.get_data<__nv_bfloat16>(), B.get_data<__nv_bfloat16>(),
-                                            C.has_value() ? C->get_data<float>() : nullptr, D.get_data<float>(), alpha,
+    } else if (dtype_of(D) == c10::ScalarType::Float) {
+      matmul_cublaslt<float, __nv_bfloat16>(handle, A.data_ptr<__nv_bfloat16>(), B.data_ptr<__nv_bfloat16>(),
+                                            C.has_value() ? C->data_ptr<float>() : nullptr, D.data_ptr<float>(), alpha,
                                             beta, bias, stream, rowMajorA, rowMajorB, transA, transB, m, n, k,
                                             batch_size_A, batch_size_B, workspace, workspace_size);
     }
-  } else if (A.dtype == TensorDType::FP16) {
-    if (D.dtype == TensorDType::FP16) {
-      matmul_cublaslt<__half, __half>(handle, A.get_data<__half>(), B.get_data<__half>(),
-                                      C.has_value() ? C->get_data<__half>() : nullptr, D.get_data<__half>(), alpha,
+  } else if (dtype_of(A) == c10::ScalarType::Half) {
+    if (dtype_of(D) == c10::ScalarType::Half) {
+      matmul_cublaslt<__half, __half>(handle, A.data_ptr<__half>(), B.data_ptr<__half>(),
+                                      C.has_value() ? C->data_ptr<__half>() : nullptr, D.data_ptr<__half>(), alpha,
                                       beta, bias, stream, rowMajorA, rowMajorB, transA, transB, m, n, k, batch_size_A,
                                       batch_size_B, workspace, workspace_size);
     }
-  } else if (D.dtype == TensorDType::FP32) {
-    matmul_cublaslt<float, __half>(handle, A.get_data<__half>(), B.get_data<__half>(),
-                                   C.has_value() ? C->get_data<float>() : nullptr, D.get_data<float>(), alpha, beta,
+  } else if (dtype_of(D) == c10::ScalarType::Float) {
+    matmul_cublaslt<float, __half>(handle, A.data_ptr<__half>(), B.data_ptr<__half>(),
+                                   C.has_value() ? C->data_ptr<float>() : nullptr, D.data_ptr<float>(), alpha, beta,
                                    bias, stream, rowMajorA, rowMajorB, transA, transB, m, n, k, batch_size_A,
                                    batch_size_B, workspace, workspace_size);
   }
 }
 
-inline void quantized_matmul(cublasLtHandle_t handle, custom::Tensor &A, custom::Tensor &B, custom::Tensor &A_scale,
-                             custom::Tensor &B_scale, std::optional<custom::Tensor> &C, custom::Tensor &D, void *alpha,
+inline void quantized_matmul(cublasLtHandle_t handle, at::Tensor &A, at::Tensor &B, at::Tensor &A_scale,
+                             at::Tensor &B_scale, std::optional<at::Tensor> &C, at::Tensor &D, void *alpha,
                              void *beta, void *bias, cudaStream_t stream, bool rowMajorA, bool rowMajorB, bool transA,
                              bool transB, int m, int n, int k, int batch_size_A, int batch_size_B, std::byte *workspace,
                              size_t workspace_size) {
   float zero = 0.0f;
   beta = (C.has_value()) ? beta : &zero;
-  if (A.dtype == TensorDType::FP8) {
-    if (B.dtype == TensorDType::FP8) {
+  if (dtype_of(A) == c10::ScalarType::Float8_e4m3fn) {
+    if (dtype_of(B) == c10::ScalarType::Float8_e4m3fn) {
       cublaslt_lower_precision<__nv_fp8_e4m3, float, __nv_bfloat16>(
-          handle, A.get_data<__nv_fp8_e4m3>(), A_scale.get_data<float>(), B.get_data<__nv_fp8_e4m3>(),
-          B_scale.get_data<float>(), C.has_value() ? C->get_data<__nv_bfloat16>() : nullptr,
-          D.get_data<__nv_bfloat16>(), alpha, beta, bias, stream, rowMajorA, rowMajorB, transA, transB, m, n, k,
+          handle, A.data_ptr<__nv_fp8_e4m3>(), A_scale.data_ptr<float>(), B.data_ptr<__nv_fp8_e4m3>(),
+          B_scale.data_ptr<float>(), C.has_value() ? C->data_ptr<__nv_bfloat16>() : nullptr,
+          D.data_ptr<__nv_bfloat16>(), alpha, beta, bias, stream, rowMajorA, rowMajorB, transA, transB, m, n, k,
           batch_size_A, batch_size_B, workspace, workspace_size);
     }
   }

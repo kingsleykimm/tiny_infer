@@ -26,7 +26,8 @@ const char* RESET = "\033[0m";
 } // namespace
 
 template<typename TensorType, typename ScalarType>
-bool test_repeat_interleave(const std::vector<int64_t>& shape, int dim, size_t num_repeats, int device, torch::ScalarType torch_dtype, TensorDType tensor_dtype) {
+bool test_repeat_interleave(const std::vector<int64_t>& shape, int dim, size_t num_repeats, int device, torch::ScalarType torch_dtype, c10::ScalarType tensor_dtype) {
+    (void)tensor_dtype;
     torch::TensorOptions options;
     if (device < 0) {
         options = torch::TensorOptions().device(torch::kCPU).dtype(torch_dtype);
@@ -39,14 +40,8 @@ bool test_repeat_interleave(const std::vector<int64_t>& shape, int dim, size_t n
         options = torch::TensorOptions().device(torch::kCUDA).dtype(torch_dtype);
     }
     torch::Tensor t = torch::rand(shape, options);
-    // shape conversion
-    std::vector<size_t> conv_shape(shape.begin(), shape.end());
-    custom::Tensor myT(conv_shape,
-               reinterpret_cast<void *>(t.data_ptr<TensorType>()),
-               false,
-               device,
-               tensor_dtype);
-    custom::Tensor repeated = custom::repeat_interleave(myT, dim, num_repeats);
+    at::Tensor myT = t;
+    at::Tensor repeated = custom::repeat_interleave(myT, dim, num_repeats);
     torch::Tensor expected_repeated = torch::repeat_interleave(t, num_repeats, dim);
     return test_utils::check_tensor_close<ScalarType>(expected_repeated, repeated, 1e-04f, 1e-02f);
 }
@@ -66,14 +61,14 @@ void test_repeat_interleave_fp32() {
             repeat_interleave_num_repeats[i],
             -1,
             torch::kFloat32,
-            TensorDType::FP32);
+            c10::ScalarType::Float);
         bool cuda_pass = test_repeat_interleave<float, float>(
             repeat_interleave_shapes[i],
             repeat_interleave_dims[i],
             repeat_interleave_num_repeats[i],
             0,
             torch::kFloat32,
-            TensorDType::FP32);
+            c10::ScalarType::Float);
         if (cuda_pass & cpu_pass) {
             printf("%sFP32 tests passed!%s\n", GREEN, RESET);
         }
@@ -98,14 +93,14 @@ void test_repeat_interleave_bf16() {
             repeat_interleave_num_repeats[i],
             0,
             torch::kBFloat16,
-            TensorDType::BF16);
+            c10::ScalarType::BFloat16);
         bool cpu_pass = test_repeat_interleave<at::BFloat16, at::BFloat16>(
             repeat_interleave_shapes[i],
             repeat_interleave_dims[i],
             repeat_interleave_num_repeats[i],
             -1,
             torch::kBFloat16,
-            TensorDType::BF16);
+            c10::ScalarType::BFloat16);
         if (cuda_pass & cpu_pass) {
             printf("%sBF16 tests passed!%s\n", GREEN, RESET);
         }
@@ -126,8 +121,8 @@ void test_stack_fp32(StreamPool& streams) {
 
     for (auto shape : shapes) {
         for (int device : devices) {
-            std::vector<custom::Tensor*> tensor_list;
-            std::vector<custom::Tensor> temp_tensor_list;
+            std::vector<at::Tensor*> tensor_list;
+            std::vector<at::Tensor> temp_tensor_list;
             std::vector<torch::Tensor> torch_tensor_list;
             torch::TensorOptions options;
             std::vector<int64_t> shape_vec(shape.begin(), shape.end());
@@ -140,7 +135,7 @@ void test_stack_fp32(StreamPool& streams) {
             }
             for (int i = 0; i < stack_size; i++) {
                 torch::Tensor t = torch::rand(at_shape, options);
-                custom::Tensor t_custom = custom::from_torch_tensor(t);
+                at::Tensor t_custom = (t);
                 torch_tensor_list.push_back(t);
                 temp_tensor_list.push_back(custom::deepcopy(t_custom));
             }
@@ -148,7 +143,7 @@ void test_stack_fp32(StreamPool& streams) {
             for (int i = 0; i < temp_tensor_list.size(); i++) {
                 tensor_list.push_back(&temp_tensor_list[i]);
             }
-            custom::Tensor stacked = custom::stack(tensor_list, 3, streams);
+            at::Tensor stacked = custom::stack(tensor_list, 3, streams);
             torch::Tensor stacked_torch = torch::stack(torch_tensor_list, 3);
             test_utils::check_tensor_close<float>(stacked_torch, stacked, 1e-04f, 1e-02f);
         }
@@ -165,8 +160,8 @@ void test_stack_bf16(StreamPool& streams) {
 
     for (auto shape : shapes) {
         for (int device : devices) {
-            std::vector<custom::Tensor*> tensor_list;
-            std::vector<custom::Tensor> temp_tensor_list;
+            std::vector<at::Tensor*> tensor_list;
+            std::vector<at::Tensor> temp_tensor_list;
             std::vector<torch::Tensor> torch_tensor_list;
             torch::TensorOptions options;
             std::vector<int64_t> shape_vec(shape.begin(), shape.end());
@@ -179,7 +174,7 @@ void test_stack_bf16(StreamPool& streams) {
             }
             for (int i = 0; i < stack_size; i++) {
                 torch::Tensor t = torch::rand(at_shape, options);
-                custom::Tensor t_custom = custom::from_torch_tensor(t);
+                at::Tensor t_custom = (t);
                 torch_tensor_list.push_back(t);
                 temp_tensor_list.push_back(custom::deepcopy(t_custom));
             }
@@ -187,7 +182,7 @@ void test_stack_bf16(StreamPool& streams) {
             for (int i = 0; i < temp_tensor_list.size(); i++) {
                 tensor_list.push_back(&temp_tensor_list[i]);
             }
-            custom::Tensor stacked = custom::stack(tensor_list, 3, streams);
+            at::Tensor stacked = custom::stack(tensor_list, 3, streams);
             torch::Tensor stacked_torch = torch::stack(torch_tensor_list, 3);
             test_utils::check_tensor_close<__nv_bfloat16>(stacked_torch, stacked, 1e-02f, 1e-02f);
         }
@@ -205,8 +200,8 @@ void test_concat_fp32(StreamPool& streams) {
     const std::vector<int> devices = {-1, 0};
 
     for (int device : devices) {
-        std::vector<custom::Tensor*> tensor_list;
-        std::vector<custom::Tensor> temp_tensor_list;
+        std::vector<at::Tensor*> tensor_list;
+        std::vector<at::Tensor> temp_tensor_list;
         std::vector<torch::Tensor> torch_tensor_list;
         torch::TensorOptions options;
         if (device < 0) {
@@ -219,7 +214,7 @@ void test_concat_fp32(StreamPool& streams) {
             std::vector<int64_t> shape_vec(shape.begin(), shape.end());
             at::IntArrayRef at_shape(shape_vec);
             torch::Tensor t = torch::rand(at_shape, options);
-            custom::Tensor t_custom = custom::from_torch_tensor(t);
+            at::Tensor t_custom = (t);
             torch_tensor_list.push_back(t);
             temp_tensor_list.push_back(custom::deepcopy(t_custom));
         }
@@ -227,7 +222,7 @@ void test_concat_fp32(StreamPool& streams) {
             tensor_list.push_back(&temp_tensor_list[i]);
         }
 
-        custom::Tensor concatenated = custom::concat(tensor_list, 1, streams);
+        at::Tensor concatenated = custom::concat(tensor_list, 1, streams);
         torch::Tensor concatenated_torch = torch::cat(torch_tensor_list, 1);
         test_utils::check_tensor_close<float>(concatenated_torch, concatenated, 1e-04f, 1e-02f);
     }       
@@ -242,9 +237,9 @@ void test_concat_bf16(StreamPool& streams) {
     const std::vector<int> devices = {-1, 0};
 
     for (int device : devices) {
-        std::vector<custom::Tensor*> tensor_list;
+        std::vector<at::Tensor*> tensor_list;
         std::vector<torch::Tensor> torch_tensor_list;
-        std::vector<custom::Tensor> temp_tensor_list;
+        std::vector<at::Tensor> temp_tensor_list;
         torch::TensorOptions options;
         if (device < 0) {
             options = torch::TensorOptions().device(torch::kCPU).dtype(torch::kBFloat16);
@@ -256,7 +251,7 @@ void test_concat_bf16(StreamPool& streams) {
             std::vector<int64_t> shape_vec(shape.begin(), shape.end());
             at::IntArrayRef at_shape(shape_vec);
             torch::Tensor t = torch::rand(at_shape, options);
-            custom::Tensor t_custom = custom::from_torch_tensor(t);
+            at::Tensor t_custom = (t);
             torch_tensor_list.push_back(t);
             temp_tensor_list.push_back(custom::deepcopy(t_custom));
         }
@@ -264,7 +259,7 @@ void test_concat_bf16(StreamPool& streams) {
             tensor_list.push_back(&temp_tensor_list[i]);
         }
 
-        custom::Tensor concatenated = custom::concat(tensor_list, 1, streams);
+        at::Tensor concatenated = custom::concat(tensor_list, 1, streams);
         torch::Tensor concatenated_torch = torch::cat(torch_tensor_list, 1);
         test_utils::check_tensor_close<__nv_bfloat16>(concatenated_torch, concatenated, 1e-04f, 1e-02f);
     }       
@@ -278,8 +273,8 @@ void test_pad_sequence() {
     const std::vector<int> devices = {-1, 0};
     StreamPool streams = StreamPool(10, 1);
     for (int device : devices) {
-        std::vector<custom::Tensor*> tensor_list;
-        std::vector<custom::Tensor> temp_tensor_list;
+        std::vector<at::Tensor*> tensor_list;
+        std::vector<at::Tensor> temp_tensor_list;
         std::vector<torch::Tensor> torch_tensor_list;
         torch::TensorOptions options;
         if (device < 0) {
@@ -290,14 +285,14 @@ void test_pad_sequence() {
         }
         for (auto shape : shapes) {
             torch::Tensor t = torch::arange(shape, options);
-            custom::Tensor t_custom = custom::from_torch_tensor(t);
+            at::Tensor t_custom = (t);
             torch_tensor_list.push_back(t);
             temp_tensor_list.push_back(custom::deepcopy(t_custom));
         }
         for (int i = 0; i < temp_tensor_list.size(); i++) {
             tensor_list.push_back(&temp_tensor_list[i]);
         }
-        custom::Tensor padded = custom::pad_sequence<int32_t>(tensor_list, true, int32_t(0), "right", streams);
+        at::Tensor padded = custom::pad_sequence<int32_t>(tensor_list, true, int32_t(0), "right", streams);
         torch::Tensor padded_torch = torch::pad_sequence(torch_tensor_list, true, int32_t(0), "right");
         test_utils::check_tensor_close<int32_t>(padded_torch, padded, 0.0f, 0.0f);
     }
@@ -308,9 +303,9 @@ void simple_test_add() {
     torch::Tensor t1 = torch::rand({2, 3, 8, 64}, options);
     torch::Tensor t2 = torch::rand({2, 3, 8, 64}, options);
     torch::Tensor t3 = t1 + t2;
-    custom::Tensor t1_custom = custom::from_torch_tensor(t1);
-    custom::Tensor t2_custom = custom::from_torch_tensor(t2);
-    custom::Tensor t3_custom = t1_custom + t2_custom;
+    at::Tensor t1_custom = (t1);
+    at::Tensor t2_custom = (t2);
+    at::Tensor t3_custom = t1_custom + t2_custom;
 
     test_utils::check_tensor_close<float>(t3, t3_custom, 1e-04f, 1e-02f);
 
@@ -318,9 +313,9 @@ void simple_test_add() {
     torch::Tensor t1_bf = torch::rand({2, 3, 8, 64}, options_bf);
     torch::Tensor t2_bf = torch::rand({2, 3, 8, 64}, options_bf);
     torch::Tensor t3_bf = t1_bf + t2_bf;
-    custom::Tensor t1_bf_custom = custom::from_torch_tensor(t1_bf);
-    custom::Tensor t2_bf_custom = custom::from_torch_tensor(t2_bf);
-    custom::Tensor t3_bf_custom = t1_bf_custom + t2_bf_custom;
+    at::Tensor t1_bf_custom = (t1_bf);
+    at::Tensor t2_bf_custom = (t2_bf);
+    at::Tensor t3_bf_custom = t1_bf_custom + t2_bf_custom;
     test_utils::check_tensor_close<__nv_bfloat16>(t3_bf, t3_bf_custom, 1e-04f, 1e-02f);
 }
 

@@ -44,7 +44,7 @@ struct Attention : Block {
         post_attention_norm.print();
         printf("num_heads: %zu, num_kv_heads: %zu, is_gqa: %s, layer_ind: %d\n", this->num_heads, this->num_kv_heads, this->is_gqa ? "true" : "false", this->layer_ind);
     }
-    custom::Tensor forward(custom::Tensor & input, std::shared_ptr<CacheLayer> cache_layer, size_t head_dim, float rope_theta, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, StreamPool& streams);
+    at::Tensor forward(at::Tensor & input, std::shared_ptr<CacheLayer> cache_layer, size_t head_dim, float rope_theta, cublasLtContext* handle, std::byte* workspace, size_t workspace_size, StreamPool& streams);
     explicit Attention()  = default;
     explicit Attention(
         Linear& q_proj, Linear& k_proj, Linear& v_proj, Linear& o_proj, MLP& mlp, RMSNorm& input_ln, RMSNorm& post_attn_ln, bool is_gqa, bool use_graph,

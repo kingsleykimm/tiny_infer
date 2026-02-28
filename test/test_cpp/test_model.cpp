@@ -1,7 +1,4 @@
-
-#ifndef TORCH_H
 #include <torch/torch.h>
-#endif
 #include "test_utils.h"
 #include <tiny_infer/model/model.h>
 #include <tiny_infer/training/tokenizer.h>
@@ -17,19 +14,10 @@ std::unique_ptr<Qwen2Model> test_model_loader() {
     return model;
 }
 
-torch::Tensor torch_embedding_test(custom::Tensor & embedding_tensor, custom::Tensor & tokens) {
-    std::vector<int64_t> embedding_shape(embedding_tensor.shape.begin(), embedding_tensor.shape.begin() + embedding_tensor.ndim);
-    std::vector<int64_t> tokens_shape(tokens.shape.begin(), tokens.shape.begin() + tokens.ndim);
-    at::IntArrayRef embedding_shape_ref(embedding_shape);
-    at::IntArrayRef tokens_shape_ref(tokens_shape);
-    torch::TensorOptions embedding_options = torch::TensorOptions().dtype(torch::kBFloat16).device(torch::kCUDA);
-    torch::TensorOptions token_options = torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA);
-    printf("embedding shape: %zu, %zu\n", embedding_tensor.shape[0], embedding_tensor.shape[1]);
-    printf("tokens shape: %zu, %zu\n", tokens.shape[0], tokens.shape[1]);
-    torch::Tensor torch_embedding = torch::from_blob(embedding_tensor.get_data<__nv_bfloat16>(), embedding_shape_ref, embedding_options);
-    torch::Tensor torch_tokens = torch::from_blob(tokens.get_data<int32_t>(), tokens_shape_ref, token_options);
-    printf("tensors created\n");
-    torch::Tensor torch_output = torch::embedding(torch_embedding, torch_tokens);
+torch::Tensor torch_embedding_test(const at::Tensor& embedding_tensor, const at::Tensor& tokens) {
+    printf("embedding shape: %ld, %ld\n", embedding_tensor.size(0), embedding_tensor.size(1));
+    printf("tokens shape: %ld, %ld\n", tokens.size(0), tokens.size(1));
+    torch::Tensor torch_output = torch::embedding(embedding_tensor, tokens);
     printf("embedding output created\n");
     return torch_output;
 }
@@ -50,11 +38,11 @@ void test_embedding() {
     }
     printf("\n");
 
-    custom::Tensor input = custom::empty({1, tokens.size()}, TensorDType::INT32, -1);
-    memcpy(input.data, tokens.data(), tokens.size() * sizeof(int32_t));
-    input.to(0);
+    at::Tensor input = torch::tensor(tokens, torch::TensorOptions().dtype(torch::kInt32))
+                           .unsqueeze(0)
+                           .to(torch::kCUDA);
     printf("Custom embed forward\n");
-    custom::Tensor output = model->embed_tokens.forward(input);
+    at::Tensor output = model->embed_tokens.forward(input);
     CUDA_CHECK(cudaDeviceSynchronize());
     printf("Torch embed forward\n");
     torch::Tensor torch_output = torch_embedding_test(model->embed_tokens.weight.storage, input);
@@ -84,7 +72,7 @@ void test_tokenizer() {
     }
     printf("\n");
 
-    custom::Tensor tokenized_inputs = std::get<custom::Tensor>(apply_chat_template(tokenizer_shell, 
+    at::Tensor tokenized_inputs = std::get<at::Tensor>(apply_chat_template(tokenizer_shell, 
         chats, streams, true, true));
     test_utils::inspect_tensor(tokenized_inputs, 72);
     // std::vector<std::string> decoded_inputs = decode_tensor(tokenizer_shell.tokenizer, tokenized_inputs);
@@ -104,14 +92,14 @@ void test_model_forward() {
     StreamPool streams = StreamPool(30, 1);
     CUDA_CHECK(cudaMalloc(&cublaslt_workspace, cublaslt_workspace_size));
     CUBLAS_CHECK(cublasLtCreate(&handle));
-    custom::Tensor input = custom::empty({1, 512}, TensorDType::INT32, -1);
+    at::Tensor input = custom::empty({1, 512}, c10::ScalarType::Int, -1);
     for (int i = 0; i < 512; i++) {
         input.index_put({0, i}, i);
     }
     input = input.to(0);
-    printf("Input device: %d", input.device);
+    printf("Input device: %d", to_int_device(input));
     printf("forward starting \n");
-    custom::Tensor output = model->forward(input, std::nullopt, handle, cublaslt_workspace, cublaslt_workspace_size, streams);
+    at::Tensor output = model->forward(input, std::nullopt, handle, cublaslt_workspace, cublaslt_workspace_size, streams);
     printf("forward finished \n");
 }
 

@@ -217,25 +217,25 @@ inline void RoPE_impl(T *A, float rope_theta, size_t batch_size, size_t num_head
   }
 }
 
-inline void RoPE(custom::Tensor &A, float rope_theta, bool interleaved, int seq_ind, cudaStream_t stream) {
-  size_t batch_size = A.shape[0];
-  size_t num_heads = A.shape[1];
-  size_t seq_len = A.shape[2];
-  size_t head_dim = A.shape[3];
+inline void RoPE(at::Tensor &A, float rope_theta, bool interleaved, int seq_ind, cudaStream_t stream) {
+  size_t batch_size = A.size(0);
+  size_t num_heads = A.size(1);
+  size_t seq_len = A.size(2);
+  size_t head_dim = A.size(3);
 
-  if (A.dtype == TensorDType::FP32) {
+  if (dtype_of(A) == c10::ScalarType::Float) {
     if (interleaved) {
-      RoPE_interleaved_impl<float>(A.get_data<float>(), rope_theta, batch_size, num_heads, seq_len, head_dim, seq_ind,
+      RoPE_interleaved_impl<float>(A.data_ptr<float>(), rope_theta, batch_size, num_heads, seq_len, head_dim, seq_ind,
                                    stream);
     } else {
-      RoPE_impl<float>(A.get_data<float>(), rope_theta, batch_size, num_heads, seq_len, head_dim, seq_ind, stream);
+      RoPE_impl<float>(A.data_ptr<float>(), rope_theta, batch_size, num_heads, seq_len, head_dim, seq_ind, stream);
     }
-  } else if (A.dtype == TensorDType::BF16) {
+  } else if (dtype_of(A) == c10::ScalarType::BFloat16) {
     if (interleaved) {
-      RoPE_interleaved_impl<__nv_bfloat16>(A.get_data<__nv_bfloat16>(), rope_theta, batch_size, num_heads, seq_len,
+      RoPE_interleaved_impl<__nv_bfloat16>(A.data_ptr<__nv_bfloat16>(), rope_theta, batch_size, num_heads, seq_len,
                                            head_dim, seq_ind, stream);
     } else {
-      RoPE_impl<__nv_bfloat16>(A.get_data<__nv_bfloat16>(), rope_theta, batch_size, num_heads, seq_len, head_dim,
+      RoPE_impl<__nv_bfloat16>(A.data_ptr<__nv_bfloat16>(), rope_theta, batch_size, num_heads, seq_len, head_dim,
                                seq_ind, stream);
     }
   } else {

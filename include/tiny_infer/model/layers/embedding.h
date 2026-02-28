@@ -6,13 +6,14 @@
 struct Embedding : Block {
     custom::Weight weight;
     void print() {
-        printf("%s\n, shape: %s, dtype: %s\n", this->name.c_str(), this->weight.storage.shape_to_string().c_str(), type_to_string(this->dtype).c_str());
+        printf("%s\n, shape: %s, dtype: %s\n", this->name.c_str(),
+            c10::str(this->weight.storage.sizes()).c_str(), c10::toString(this->dtype));
     }
-    custom::Tensor forward(custom::Tensor & input, cudaStream_t stream = nullptr);
+    at::Tensor forward(at::Tensor & input, cudaStream_t stream = nullptr);
     explicit Embedding()  = default;
-    explicit Embedding(custom::Tensor& weight)  : weight(std::move(weight)) {
-        this->device = this->weight.storage.device;
-        this->dtype = this->weight.storage.dtype;
+    explicit Embedding(at::Tensor& weight)  : weight(std::move(weight)) {
+        this->device = to_int_device(this->weight.storage);
+        this->dtype = this->weight.storage.scalar_type();
     }
     void to (int device) {
         this->weight.to(device);

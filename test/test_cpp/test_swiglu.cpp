@@ -18,7 +18,7 @@ struct TestResult {
 template <typename TorchScalar, typename TensorScalar>
 TestResult run_swiglu_case(const std::vector<int64_t>& shape, const std::vector<int64_t>& weight_shape,
                            torch::ScalarType torch_dtype,
-                           TensorDType tensor_dtype) {
+                           c10::ScalarType tensor_dtype) {
     // shape is in format (B, M, K), weight_shape is in format (N, K)
     auto b = shape[0];
     auto m = shape[1];
@@ -42,12 +42,12 @@ TestResult run_swiglu_case(const std::vector<int64_t>& shape, const std::vector<
     // Now strides are (N, 1, M*N) which matches your dC = {1, m, m*n} after accounting for (M,N,B) indexing
 
 
-    custom::Tensor s_t = custom::from_torch_tensor(s);
-    custom::Tensor g_t = custom::from_torch_tensor(gate);
-    custom::Tensor o_t = custom::empty(out_shape, TensorDType::FP32, 0);
-    custom::Tensor weight = custom::from_torch_tensor(linear);
-    // std::optional<custom::Tensor> residual = custom::ones(out_shape, TensorDType::FP32, o_t.device);
-    std::optional<custom::Tensor> residual = std::nullopt;
+    at::Tensor s_t = (s);
+    at::Tensor g_t = (gate);
+    at::Tensor o_t = custom::empty(out_shape, c10::ScalarType::Float, 0);
+    at::Tensor weight = (linear);
+    // std::optional<at::Tensor> residual = custom::ones(out_shape, c10::ScalarType::Float, o_t.device);
+    std::optional<at::Tensor> residual = std::nullopt;
     tiny_infer::kernels::swiglu(s_t, g_t, weight, o_t, residual, NULL);
     const double atol = (torch_dtype == torch::kFloat32) ? 1e-4 : 1e-2;
     const double rtol = (torch_dtype == torch::kFloat32) ? 1e-4 : 1e-2;
@@ -71,7 +71,7 @@ void test_swiglu_fp32() {
         const auto& weight_shape = weight_shapes[i];
         const std::string shape_str = test_utils::shape_to_string(shape);
         printf("Running FP32 SwiGLU on shape %s\n", shape_str.c_str());
-        auto result = run_swiglu_case<float, float>(shape, weight_shape, torch::kFloat32, TensorDType::FP32);
+        auto result = run_swiglu_case<float, float>(shape, weight_shape, torch::kFloat32, c10::ScalarType::Float);
         if (result.pass) {
             printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
         } else {
@@ -98,7 +98,7 @@ void test_swiglu_bf16() {
         const auto& weight_shape = weight_shapes[i];
         const std::string shape_str = test_utils::shape_to_string(shape);
         printf("Running BF16 SwiGLU on shape %s\n", shape_str.c_str());
-        auto result = run_swiglu_case<c10::BFloat16, __nv_bfloat16>(shape, weight_shape, torch::kBFloat16, TensorDType::BF16);
+        auto result = run_swiglu_case<c10::BFloat16, __nv_bfloat16>(shape, weight_shape, torch::kBFloat16, c10::ScalarType::BFloat16);
         if (result.pass) {
             printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
         } else {

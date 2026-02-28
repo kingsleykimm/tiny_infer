@@ -426,20 +426,20 @@ void kernel_attention(TQ *Query, TK *Key, TV *Value, TO *Output, float *lse, int
   // CUDA_CHECK(cudaDeviceSynchronize());
 }
 
-inline void cutlass_attention_bf16_fp32(custom::Tensor &Query, custom::Tensor &Key, custom::Tensor &Value,
-                                        custom::Tensor &O, custom::Tensor &lse, cudaStream_t stream) {
-  int B = Query.shape[0];
-  int num_q_heads = Query.shape[1];
-  int num_k_heads = Key.shape[1];
-  int M = Query.shape[2];
-  int K = Query.shape[3];
-  int N = Key.shape[2];
-  HOST_ASSERT(Query.dtype == TensorDType::BF16 && Key.dtype == TensorDType::BF16 && Value.dtype == TensorDType::BF16 &&
-                  O.dtype == TensorDType::BF16 && lse.dtype == TensorDType::FP32,
+inline void cutlass_attention_bf16_fp32(at::Tensor &Query, at::Tensor &Key, at::Tensor &Value,
+                                        at::Tensor &O, at::Tensor &lse, cudaStream_t stream) {
+  int B = Query.size(0);
+  int num_q_heads = Query.size(1);
+  int num_k_heads = Key.size(1);
+  int M = Query.size(2);
+  int K = Query.size(3);
+  int N = Key.size(2);
+  HOST_ASSERT(dtype_of(Query) == c10::ScalarType::BFloat16 && dtype_of(Key) == c10::ScalarType::BFloat16 && dtype_of(Value) == c10::ScalarType::BFloat16 &&
+                  dtype_of(O) == c10::ScalarType::BFloat16 && dtype_of(lse) == c10::ScalarType::Float,
               "hopper_attention.cu: cutlass_attention_bf16_fp32 expects BF16 Q/K/V/O and FP32 lse tensors");
 
-  kernel_attention(Query.get_data<cute::bfloat16_t>(), Key.get_data<cute::bfloat16_t>(),
-                   Value.get_data<cute::bfloat16_t>(), O.get_data<cute::bfloat16_t>(), lse.get_data<float>(), B,
+  kernel_attention(Query.data_ptr<cute::bfloat16_t>(), Key.data_ptr<cute::bfloat16_t>(),
+                   Value.data_ptr<cute::bfloat16_t>(), O.data_ptr<cute::bfloat16_t>(), lse.data_ptr<float>(), B,
                    num_q_heads, num_k_heads, M, K, N, stream);
   CUDA_CHECK(cudaGetLastError());
 }

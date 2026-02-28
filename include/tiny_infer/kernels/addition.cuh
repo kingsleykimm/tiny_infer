@@ -83,44 +83,44 @@ inline void add_kernel_16bit(T *A, T *B, T *C, int N, dim3 grid, dim3 block, cud
 }
 
 // Unified API
-inline void add(custom::Tensor &A, custom::Tensor &B, custom::Tensor &C, cudaStream_t stream) {
+inline void add(at::Tensor &A, at::Tensor &B, at::Tensor &C, cudaStream_t stream) {
   NvtxRange range("add");
-  HOST_ASSERT(A.nelem() == B.nelem() && A.nelem() == C.nelem(),
+  HOST_ASSERT(A.numel() == B.numel() && A.numel() == C.numel(),
               "addition.cu: A, B, C must have the same number of elements");
-  HOST_ASSERT(A.nelem() % 2 == 0, "addition.cu: A.nelem() must be divisible by 2");
+  HOST_ASSERT(A.numel() % 2 == 0, "addition.cu: A.numel() must be divisible by 2");
 
   dim3 block(1024);
   dim3 grid;
 
-  if (A.dtype == TensorDType::FP32) {
-    if (A.nelem() % 4 == 0) {
-      grid = dim3(((A.nelem() / 4) + 1024 - 1) / 1024);
-    } else if (A.nelem() % 2 == 0) {
-      grid = dim3(((A.nelem() / 2) + 1024 - 1) / 1024);
+  if (dtype_of(A) == c10::ScalarType::Float) {
+    if (A.numel() % 4 == 0) {
+      grid = dim3(((A.numel() / 4) + 1024 - 1) / 1024);
+    } else if (A.numel() % 2 == 0) {
+      grid = dim3(((A.numel() / 2) + 1024 - 1) / 1024);
     }
-    add_kernel_f32(A.get_data<float>(), B.get_data<float>(), C.get_data<float>(), A.nelem(), grid, block, stream);
+    add_kernel_f32(A.data_ptr<float>(), B.data_ptr<float>(), C.data_ptr<float>(), A.numel(), grid, block, stream);
     CUDA_SYNC_DEBUG();
-  } else if (A.dtype == TensorDType::FP16) {
-    if (A.nelem() % 8 == 0) {
-      grid = dim3(((A.nelem() / 8) + 1024 - 1) / 1024);
-    } else if (A.nelem() % 4 == 0) {
-      grid = dim3(((A.nelem() / 4) + 1024 - 1) / 1024);
-    } else if (A.nelem() % 2 == 0) {
-      grid = dim3(((A.nelem() / 2) + 1024 - 1) / 1024);
+  } else if (dtype_of(A) == c10::ScalarType::Half) {
+    if (A.numel() % 8 == 0) {
+      grid = dim3(((A.numel() / 8) + 1024 - 1) / 1024);
+    } else if (A.numel() % 4 == 0) {
+      grid = dim3(((A.numel() / 4) + 1024 - 1) / 1024);
+    } else if (A.numel() % 2 == 0) {
+      grid = dim3(((A.numel() / 2) + 1024 - 1) / 1024);
     }
-    add_kernel_16bit<__half>(A.get_data<__half>(), B.get_data<__half>(), C.get_data<__half>(), A.nelem(), grid, block,
+    add_kernel_16bit<__half>(A.data_ptr<__half>(), B.data_ptr<__half>(), C.data_ptr<__half>(), A.numel(), grid, block,
                              stream);
     CUDA_SYNC_DEBUG();
-  } else if (A.dtype == TensorDType::BF16) {
-    if (A.nelem() % 8 == 0) {
-      grid = dim3(((A.nelem() / 8) + 1024 - 1) / 1024);
-    } else if (A.nelem() % 4 == 0) {
-      grid = dim3(((A.nelem() / 4) + 1024 - 1) / 1024);
-    } else if (A.nelem() % 2 == 0) {
-      grid = dim3(((A.nelem() / 2) + 1024 - 1) / 1024);
+  } else if (dtype_of(A) == c10::ScalarType::BFloat16) {
+    if (A.numel() % 8 == 0) {
+      grid = dim3(((A.numel() / 8) + 1024 - 1) / 1024);
+    } else if (A.numel() % 4 == 0) {
+      grid = dim3(((A.numel() / 4) + 1024 - 1) / 1024);
+    } else if (A.numel() % 2 == 0) {
+      grid = dim3(((A.numel() / 2) + 1024 - 1) / 1024);
     }
-    add_kernel_16bit<__nv_bfloat16>(A.get_data<__nv_bfloat16>(), B.get_data<__nv_bfloat16>(),
-                                    C.get_data<__nv_bfloat16>(), A.nelem(), grid, block, stream);
+    add_kernel_16bit<__nv_bfloat16>(A.data_ptr<__nv_bfloat16>(), B.data_ptr<__nv_bfloat16>(),
+                                    C.data_ptr<__nv_bfloat16>(), A.numel(), grid, block, stream);
     CUDA_SYNC_DEBUG();
   } else {
     HOST_ERROR("addition.cu: Unsupported data type");

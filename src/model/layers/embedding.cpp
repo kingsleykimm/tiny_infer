@@ -2,12 +2,11 @@
 #include <tiny_infer/kernels_api.h>
 #include <cuda_runtime_api.h>
 
-custom::Tensor Embedding::forward(custom::Tensor &input, cudaStream_t stream) {
-    assert (input.device == this->device);
+at::Tensor Embedding::forward(at::Tensor &input, cudaStream_t stream) {
+    assert (to_int_device(input) == this->device);
     // if we assume shape is (batch_size, seq_len)
-    size_t hidden_dim = this->weight.storage.shape[1];
-    custom::Tensor output = custom::empty({input.shape[0], input.shape[1], this->weight.storage.shape[1]}, this->weight.storage.dtype, this->weight.storage.device, stream);
-    output.name = this->name + "_embedding_output";
+    (void)this->weight.storage.size(1);
+    at::Tensor output = custom::empty({input.size(0), input.size(1), this->weight.storage.size(1)}, dtype_of(this->weight.storage), to_int_device(this->weight.storage), stream);
     tiny_infer::kernels::embed_tokens(input, output, this->weight.storage, stream);
     return std::move(output);
 }

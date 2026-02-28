@@ -44,7 +44,7 @@ torch::Tensor torch_rope_implementation(torch::Tensor q) {
 
 
 template<typename TorchType, typename ScalarType>
-bool run_rope_test(std::vector<int64_t> shape, int device, c10::ScalarType torch_dtype, TensorDType tensor_dtype){ 
+bool run_rope_test(std::vector<int64_t> shape, int device, c10::ScalarType torch_dtype, c10::ScalarType tensor_dtype){ 
     torch::TensorOptions options;
     if (device < 0) {
         options = torch::TensorOptions().device(torch::kCPU).dtype(torch_dtype);
@@ -55,7 +55,7 @@ bool run_rope_test(std::vector<int64_t> shape, int device, c10::ScalarType torch
 
     torch::Tensor A = torch::rand(shape, options);
     torch::Tensor expected = torch_rope_implementation(A);
-    custom::Tensor myA = custom::from_torch_tensor(A);
+    at::Tensor myA = (A);
     tiny_infer::kernels::RoPE(myA, rope_theta, false, -1, NULL);
     CUDA_CHECK(cudaDeviceSynchronize());
     // test_utils::inspect_tensor(expected, 96, 128);
@@ -71,7 +71,7 @@ void test_rope_fp32() {
     for (auto& shape : shapes) {
         const std::string shape_str = test_utils::shape_to_string(shape);
         printf("Running FP32 RoPE on shape %s\n", shape_str.c_str());
-        bool pass = run_rope_test<float, float>(shape, 0, torch::kFloat32, TensorDType::FP32);
+        bool pass = run_rope_test<float, float>(shape, 0, torch::kFloat32, c10::ScalarType::Float);
         if (pass) {
             printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
         } else {
@@ -91,7 +91,7 @@ void test_rope_bf16() {
     for (auto& shape : shapes) {
         const std::string shape_str = test_utils::shape_to_string(shape);
         printf("Running BF16 RoPE on shape %s\n", shape_str.c_str());
-        bool pass = run_rope_test<c10::BFloat16, __nv_bfloat16>(shape, 0, torch::kBFloat16, TensorDType::BF16);
+        bool pass = run_rope_test<c10::BFloat16, __nv_bfloat16>(shape, 0, torch::kBFloat16, c10::ScalarType::BFloat16);
         if (pass) {
             printf("\033[0;32m  shape %s passed\033[0m\n", shape_str.c_str());
         } else {

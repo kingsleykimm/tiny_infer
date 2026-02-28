@@ -78,9 +78,9 @@
 namespace tiny_infer {
 
 // Bring commonly used types to top level
-using data::custom::Tensor;
+using Tensor = at::Tensor;
 using data::custom::Weight;
-using data::TensorDType;
+using ScalarType = c10::ScalarType;
 using runtime::StreamPool;
 
 }  // namespace tiny_infer

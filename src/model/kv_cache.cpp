@@ -8,28 +8,23 @@ KVLayerVector::KVLayerVector(int max_batch_size, int max_position_embeddings,
   value_cache_vector.resize(max_position_embeddings);
 }
 
-void KVLayerVector::prefill_cache(custom::Tensor key_batch,
-                                  custom::Tensor value_batch,
+void KVLayerVector::prefill_cache(at::Tensor key_batch,
+                                  at::Tensor value_batch,
                                   int seq_dim,
                                   cudaStream_t k_stream,
                                   cudaStream_t v_stream) {
-  size_t batch_size = key_batch.shape[0];
+  size_t batch_size = key_batch.size(0);
   // Tensor shape is (batch_size, num_kv_heads, seq_len, head_dim), so seq_len is at index 2
-  size_t prefill_size = key_batch.shape[seq_dim];
+  size_t prefill_size = key_batch.size(seq_dim);
   HOST_ASSERT(batch_size == max_batch_size, "KV_cache.hpp: Batch size does not match max batch size");
   HOST_ASSERT(prefill_size < max_position_embeddings, "KV_cache.hpp: prefill size is greater than max_pos_embeddings");
 
-  std::vector<custom::IndexType> index_list;
-  for (int i = 0; i < seq_dim; i++) index_list.push_back(":");
-  // We'll set the last index to the current sequence position in the loop.
-  index_list.push_back(0);
-  std::vector<custom::Tensor *> cached_keys(prefill_size);
-  std::vector<custom::Tensor *> cached_values(prefill_size);
+  std::vector<at::Tensor *> cached_keys(prefill_size);
+  std::vector<at::Tensor *> cached_values(prefill_size);
   for (int t = 0; t < static_cast<int>(prefill_size); t++) {
-    // Index on dim 2 (seq_len) for shape (batch_size, num_kv_heads, seq_len, head_dim)
-    index_list.back() = t;
-    key_cache_vector[t] = key_batch[custom::Index(index_list)];  // (batch_size, num_kv_heads, head_dim)
-    value_cache_vector[t] = value_batch[custom::Index(index_list)];
+    // Extract one position along the sequence dimension.
+    key_cache_vector[t] = key_batch.select(seq_dim, t);
+    value_cache_vector[t] = value_batch.select(seq_dim, t);
     cached_keys[t] = &key_cache_vector[t];
     cached_values[t] = &value_cache_vector[t];
   }
@@ -39,13 +34,13 @@ void KVLayerVector::prefill_cache(custom::Tensor key_batch,
   prefill_stage = false;
 }
 
-void KVLayerVector::update_cache(custom::Tensor key_batch,
-                                 custom::Tensor value_batch,
+void KVLayerVector::update_cache(at::Tensor key_batch,
+                                 at::Tensor value_batch,
                                  int seq_dim,
                                  cudaStream_t k_stream,
                                  cudaStream_t v_stream) {
   HOST_ASSERT(!prefill_stage, "KV_cache.hpp, KVLayerTensor, update_cache: prefill_cache must be called before update_cache");
-  size_t batch_size = key_batch.shape[0];
+  size_t batch_size = key_batch.size(0);
   HOST_ASSERT(batch_size == max_batch_size, "KV_cache.hpp: Batch size does not match max batch size");
   HOST_ASSERT(seq_ind <= max_position_embeddings, "KV_cache.hpp, KVLayerTensor, update_cache: kv_cache is full");
 
@@ -53,8 +48,8 @@ void KVLayerVector::update_cache(custom::Tensor key_batch,
   value_cache_vector[seq_ind] = std::move(value_batch);
   // after cache is updated, increment the local sequence index tracker
   // then fetch all the cached KV tensors up to here, so that we return them
-  std::vector<custom::Tensor *> cached_keys(seq_ind + 1);
-  std::vector<custom::Tensor *> cached_values(seq_ind + 1);
+  std::vector<at::Tensor *> cached_keys(seq_ind + 1);
+  std::vector<at::Tensor *> cached_values(seq_ind + 1);
 #pragma omp parallel for
   for (int i = 0; i < seq_ind; i++) {
     cached_keys[i] = &key_cache_vector[i];
@@ -75,14 +70,14 @@ KVLayerTensor::KVLayerTensor(size_t max_batch_size,
               static_cast<int>(max_position_embeddings),
               prefill_stage) {}
 
-void KVLayerTensor::prefill_cache(custom::Tensor key_batch,
-                                  custom::Tensor value_batch,
+void KVLayerTensor::prefill_cache(at::Tensor key_batch,
+                                  at::Tensor value_batch,
                                   int seq_dim,
                                   cudaStream_t k_stream,
                                   cudaStream_t v_stream) {
-  size_t batch_size = key_batch.shape[0];
+  size_t batch_size = key_batch.size(0);
   // Tensor shape is (batch_size, num_kv_heads, seq_len, head_dim), so seq_len is at index 2
-  size_t prefill_size = key_batch.shape[seq_dim];
+  size_t prefill_size = key_batch.size(seq_dim);
   HOST_ASSERT(batch_size == max_batch_size, "KV_cache.hpp: Batch size does not match max batch size");
   key_cache = std::move(key_batch);
   value_cache = std::move(value_batch);
@@ -92,16 +87,16 @@ void KVLayerTensor::prefill_cache(custom::Tensor key_batch,
   // these don't need stream optimizations
 }
 
-void KVLayerTensor::update_cache(custom::Tensor key_batch,
-                                 custom::Tensor value_batch,
+void KVLayerTensor::update_cache(at::Tensor key_batch,
+                                 at::Tensor value_batch,
                                  int seq_dim,
                                  cudaStream_t k_stream,
                                  cudaStream_t v_stream) {
   HOST_ASSERT(!prefill_stage, "KV_cache.hpp, KVLayerTensor, update_cache: prefill_cache must be called before update_cache");
-  size_t batch_size = key_batch.shape[0];
+  size_t batch_size = key_batch.size(0);
   HOST_ASSERT(batch_size == max_batch_size, "KV_cache.hpp: Batch size does not match max batch size");
-  key_cache = custom::concat({&key_cache, &key_batch}, seq_dim, k_stream);
-  value_cache = custom::concat({&value_cache, &value_batch}, seq_dim, v_stream);
+  key_cache = custom::concat(std::vector<at::Tensor*>{&key_cache, &key_batch}, seq_dim, k_stream);
+  value_cache = custom::concat(std::vector<at::Tensor*>{&value_cache, &value_batch}, seq_dim, v_stream);
   seq_ind += 1;
 }
 
@@ -154,30 +149,30 @@ LinearAttentionLayer::LinearAttentionLayer(size_t shape_k, size_t shape_v, size_
   HOST_ASSERT(max_state_len >= spec_num_tokens, "LinearAttentionLayer.cpp: Max state length is less than spec num tokens");
 }
 
-std::pair<custom::Tensor *, custom::Tensor *> LinearAttentionLayer::initialize_cache(custom::Tensor conv_state, custom::Tensor recurrent_state, cudaStream_t conv_stream, cudaStream_t recurrent_stream) {
+std::pair<at::Tensor *, at::Tensor *> LinearAttentionLayer::initialize_cache(at::Tensor conv_state, at::Tensor recurrent_state, cudaStream_t conv_stream, cudaStream_t recurrent_stream) {
   // initialize the conv state and recurrent state tensors
   HOST_ASSERT(conv_state.size(-1) >= conv_kernel_dim, "LinearAttentionLayer.cpp: Conv state dimension is less than conv kernel dimension");
   HOST_ASSERT(recurrent_state.size(-1) == shape_v, "LinearAttentionLayer.cpp: Recurrent state dimension is not equal to shape_v");
   HOST_ASSERT(recurrent_state.size(1) == num_value_heads, "LinearAttentionLayer.cpp: Recurrent state dimension is not equal to num_value_heads");
-  this->conv_state = std::make_optional<custom::Tensor>(std::move(conv_state));
-  this->recurrent_state = std::make_optional<custom::Tensor>(std::move(recurrent_state));
+  this->conv_state = std::make_optional<at::Tensor>(std::move(conv_state));
+  this->recurrent_state = std::make_optional<at::Tensor>(std::move(recurrent_state));
   return std::make_pair(&this->conv_state.value(), &this->recurrent_state.value()); // return pointers to ensure permanence
 }
 
-void LinearAttentionLayer::update(custom::Tensor &conv_state, custom::Tensor &recurrent_state, InferenceMode inference_mode, int seq_dim, cudaStream_t conv_stream, cudaStream_t recurrent_stream) {
+void LinearAttentionLayer::update(at::Tensor &conv_state, at::Tensor &recurrent_state, InferenceMode inference_mode, int seq_dim, cudaStream_t conv_stream, cudaStream_t recurrent_stream) {
   // @TODO:  multiple issues here when doing spec verify, since the conv state and recurrent state are not per seq dim tensors, they are just standalone tensors
   // for spec verify only the final state is calculated in the recurrent kernel - this is an issue since we need to go back and truncate the conv state and recurrent state to the last accepted token
     // this means we edit thre recurrent kernel to calculate per token states and copy back
   // look into conv kernel on if they calculate per token states, for update case
   // and if not all the tokens are accepted in  we should make a method for qwen3nextdynamic cache that comes back and truncates the cache
   if (inference_mode == InferenceMode::Prefill) {
-    this->conv_state = std::make_optional<custom::Tensor>(std::move(conv_state));
-    this->recurrent_state = std::make_optional<custom::Tensor>(std::move(recurrent_state));
+    this->conv_state = std::make_optional<at::Tensor>(std::move(conv_state));
+    this->recurrent_state = std::make_optional<at::Tensor>(std::move(recurrent_state));
   }
   // during the spec verify stage, we are going to get num_draft_tokens more, but we don't need to append, since on the next decode stage we are going to modify the state in place by moving in the new token embeddings
   else if (inference_mode == InferenceMode::SpecVerify) {
-    this->conv_state = custom::concat({&this->conv_state.value(), &conv_state}, seq_dim, conv_stream);
-    this->recurrent_state = custom::concat({&this->recurrent_state.value(), &recurrent_state}, seq_dim, recurrent_stream);
+    this->conv_state = custom::concat(std::vector<at::Tensor*>{&this->conv_state.value(), &conv_state}, seq_dim, conv_stream);
+    this->recurrent_state = custom::concat(std::vector<at::Tensor*>{&this->recurrent_state.value(), &recurrent_state}, seq_dim, recurrent_stream);
   }
   else {
     HOST_ASSERT(false, "LinearAttentionLayer.cpp: Invalid inference mode");

@@ -38,7 +38,6 @@
 #include <tiny_infer/utils/utils.h>
 
 using test_utils::check_tensor_close;
-using test_utils::from_torch_tensor;
 using test_utils::shape_to_string;
 
 // Test configuration for different shapes
@@ -389,19 +388,19 @@ bool test_padded_mode(const ChunkedTestShape& shape, const TestConfig& config) {
         auto [ref_U, ref_W] = compute_u_w_reference(K, V, beta, shape.chunk_size, {}, gate_ref);
 
         // Create custom tensors - beta and gate start as (batch, seq_len, num_v_heads)
-        custom::Tensor k_custom = from_torch_tensor(K);
-        custom::Tensor v_custom = from_torch_tensor(V);
-        custom::Tensor u_custom = from_torch_tensor(U);
-        custom::Tensor w_custom = from_torch_tensor(W);
-        custom::Tensor beta_custom = from_torch_tensor(beta);
-        custom::Tensor gate_custom = from_torch_tensor(gate);
+        at::Tensor k_custom = (K);
+        at::Tensor v_custom = (V);
+        at::Tensor u_custom = (U);
+        at::Tensor w_custom = (W);
+        at::Tensor beta_custom = (beta);
+        at::Tensor gate_custom = (gate);
 
 
         // Transpose beta and gate in place to (batch, num_v_heads, seq_len) for TMA layout
-        custom::Tensor beta_custom_mn = tiny_infer::jit::transpose_to_mn_major(beta_custom, stream, 128);
-        std::optional<custom::Tensor> gate_opt;
+        at::Tensor beta_custom_mn = tiny_infer::jit::transpose_to_mn_major(beta_custom, stream, 128);
+        std::optional<at::Tensor> gate_opt;
         if (config.use_gate) {
-            custom::Tensor gate_custom_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
+            at::Tensor gate_custom_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
             gate_opt.emplace(std::move(gate_custom_mn));
         }
 
@@ -420,8 +419,8 @@ bool test_padded_mode(const ChunkedTestShape& shape, const TestConfig& config) {
         auto start = std::chrono::high_resolution_clock::now();
 
         // beta is (batch_size, num_v_heads, seq_len)
-        std::optional<custom::Tensor> cu_seqlens_opt = std::nullopt;
-        std::optional<custom::Tensor> chunk_indices_opt = std::nullopt;
+        std::optional<at::Tensor> cu_seqlens_opt = std::nullopt;
+        std::optional<at::Tensor> chunk_indices_opt = std::nullopt;
         sm90_bf16_compute_u_w(
             k_custom, v_custom, u_custom, w_custom, beta_custom_mn, gate_opt,
             "kvt",  // compiled_dims
@@ -535,10 +534,9 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
             cu_seqlens[b + 1] = static_cast<int>(total_tokens);
         }
 
-        auto cu_seqlens_tensor = custom::Tensor({cu_seqlens.size()}, cu_seqlens.data(), true, 0, TensorDType::INT32);
-        cu_seqlens_tensor.device = -1;
-        cu_seqlens_tensor = cu_seqlens_tensor.to(0);
-        std::optional<custom::Tensor> cu_seqlens_opt;
+        auto cu_seqlens_tensor =
+            torch::tensor(cu_seqlens, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
+        std::optional<at::Tensor> cu_seqlens_opt;
         cu_seqlens_opt.emplace(std::move(cu_seqlens_tensor));
 
         if (config.verbose) {
@@ -571,36 +569,37 @@ bool test_varlen_mode(const VarlenTestShape& shape, const TestConfig& config) {
         auto [ref_U, ref_W] = compute_u_w_reference(K, V, beta, shape.chunk_size, cu_seqlens, gate_ref);
 
         // Create custom tensors
-        custom::Tensor k_custom = from_torch_tensor(K);
-        custom::Tensor v_custom = from_torch_tensor(V);
-        custom::Tensor u_custom = from_torch_tensor(U);
-        custom::Tensor w_custom = from_torch_tensor(W);
-        custom::Tensor beta_custom = from_torch_tensor(beta);
-        custom::Tensor gate_custom = from_torch_tensor(gate);
-        std::optional<custom::Tensor> gate_opt = std::nullopt;
+        at::Tensor k_custom = (K);
+        at::Tensor v_custom = (V);
+        at::Tensor u_custom = (U);
+        at::Tensor w_custom = (W);
+        at::Tensor beta_custom = (beta);
+        at::Tensor gate_custom = (gate);
+        std::optional<at::Tensor> gate_opt = std::nullopt;
         
         if (config.use_gate) {
-            custom::Tensor gate_custom_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
+            at::Tensor gate_custom_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
             gate_opt.emplace(std::move(gate_custom_mn));
         }
-        custom::Tensor beta_custom_mn = tiny_infer::jit::transpose_to_mn_major(beta_custom, stream, 128);
+        at::Tensor beta_custom_mn = tiny_infer::jit::transpose_to_mn_major(beta_custom, stream, 128);
         CUDA_CHECK(cudaStreamSynchronize(stream));
         if (config.verbose) {
             std::cout << "K shape: " << shape_to_string(K.sizes().vec()) << "\n";
             std::cout << "V shape: " << shape_to_string(V.sizes().vec()) << "\n";
-            std::cout << "Beta^T shape: " << beta_custom_mn.shape_to_string() << "\n";
+            std::cout << "Beta^T shape: " << c10::str(beta_custom_mn.sizes()) << "\n";
             std::cout << "U shape: " << shape_to_string(U.sizes().vec()) << "\n";
             std::cout << "W shape: " << shape_to_string(W.sizes().vec()) << "\n";
             if (gate_opt.has_value()) {
-                std::cout << "Gate^T shape: " << gate_opt->shape_to_string() << "\n";
+                std::cout << "Gate^T shape: " << c10::str(gate_opt->sizes()) << "\n";
             }
         }
         // Run kernel
         auto start = std::chrono::high_resolution_clock::now();
 
         std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens, static_cast<int>(shape.chunk_size));
-        custom::Tensor d_chunk_indices = custom::Tensor({chunk_indices.size()}, chunk_indices.data(), true, 0, TensorDType::INT32, Major::K);
-        std::optional<custom::Tensor> chunk_indices_opt;
+        at::Tensor d_chunk_indices =
+            torch::tensor(chunk_indices, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
+        std::optional<at::Tensor> chunk_indices_opt;
         chunk_indices_opt.emplace(std::move(d_chunk_indices));
 
         sm90_bf16_compute_u_w(
@@ -659,10 +658,9 @@ bool test_varlen_partial_function(const VarlenPartialTestShape& shape, const Tes
             cu_seqlens[b + 1] = static_cast<int>(total_tokens);
         }
 
-        auto cu_seqlens_tensor = custom::Tensor({cu_seqlens.size()}, cu_seqlens.data(), true, 0, TensorDType::INT32);
-        cu_seqlens_tensor.device = -1;
-        cu_seqlens_tensor = cu_seqlens_tensor.to(0);
-        std::optional<custom::Tensor> cu_seqlens_opt;
+        auto cu_seqlens_tensor =
+            torch::tensor(cu_seqlens, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
+        std::optional<at::Tensor> cu_seqlens_opt;
         cu_seqlens_opt.emplace(std::move(cu_seqlens_tensor));
 
         if (config.verbose) {
@@ -688,34 +686,35 @@ bool test_varlen_partial_function(const VarlenPartialTestShape& shape, const Tes
             config.use_gate ? std::optional<torch::Tensor>(gate) : std::nullopt;
         auto [ref_U, ref_W] = compute_u_w_reference(K, V, beta, shape.chunk_size, cu_seqlens, gate_ref);
 
-        custom::Tensor k_custom = from_torch_tensor(K);
-        custom::Tensor v_custom = from_torch_tensor(V);
-        custom::Tensor u_custom = from_torch_tensor(U);
-        custom::Tensor w_custom = from_torch_tensor(W);
-        custom::Tensor beta_custom = from_torch_tensor(beta);
-        custom::Tensor gate_custom = from_torch_tensor(gate);
-        std::optional<custom::Tensor> gate_opt = std::nullopt;
+        at::Tensor k_custom = (K);
+        at::Tensor v_custom = (V);
+        at::Tensor u_custom = (U);
+        at::Tensor w_custom = (W);
+        at::Tensor beta_custom = (beta);
+        at::Tensor gate_custom = (gate);
+        std::optional<at::Tensor> gate_opt = std::nullopt;
 
-        custom::Tensor beta_custom_mn = tiny_infer::jit::transpose_to_mn_major(beta_custom, stream, 128);
+        at::Tensor beta_custom_mn = tiny_infer::jit::transpose_to_mn_major(beta_custom, stream, 128);
         if (config.use_gate) {
-            custom::Tensor gate_custom_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
+            at::Tensor gate_custom_mn = tiny_infer::jit::transpose_to_mn_major(gate_custom, stream, 128);
             gate_opt.emplace(std::move(gate_custom_mn));
         }
         CUDA_CHECK(cudaStreamSynchronize(stream));
         if (config.verbose) {
             std::cout << "K shape: " << shape_to_string(K.sizes().vec()) << "\n";
             std::cout << "V shape: " << shape_to_string(V.sizes().vec()) << "\n";
-            std::cout << "Beta^T shape: " << beta_custom_mn.shape_to_string() << "\n";
+            std::cout << "Beta^T shape: " << c10::str(beta_custom_mn.sizes()) << "\n";
             std::cout << "U shape: " << shape_to_string(U.sizes().vec()) << "\n";
             std::cout << "W shape: " << shape_to_string(W.sizes().vec()) << "\n";
             if (gate_opt.has_value()) {
-                std::cout << "Gate^T shape: " << gate_opt->shape_to_string() << "\n";
+                std::cout << "Gate^T shape: " << c10::str(gate_opt->sizes()) << "\n";
             }
         }
         auto start = std::chrono::high_resolution_clock::now();
         std::vector<int> chunk_indices = prepare_chunk_indices(cu_seqlens, static_cast<int>(shape.chunk_size));
-        custom::Tensor d_chunk_indices = custom::Tensor({chunk_indices.size()}, chunk_indices.data(), true, 0, TensorDType::INT32, Major::K);
-        std::optional<custom::Tensor> chunk_indices_opt;
+        at::Tensor d_chunk_indices =
+            torch::tensor(chunk_indices, torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA));
+        std::optional<at::Tensor> chunk_indices_opt;
         chunk_indices_opt.emplace(std::move(d_chunk_indices));
         sm90_bf16_compute_u_w(
             k_custom, v_custom, u_custom, w_custom, beta_custom_mn, gate_opt,

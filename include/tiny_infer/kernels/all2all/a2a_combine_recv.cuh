@@ -290,8 +290,8 @@ __global__ void __launch_bounds__(kNumThreads, 1)
   }
 }
 
-cudaError_t a2a_kernels::a2a_combine_recv(size_t num_blocks, size_t hidden_dim, size_t x_elemsize, TensorDType in_dtype,
-                                          TensorDType out_dtype, size_t num_experts, size_t num_experts_per_token,
+cudaError_t a2a_kernels::a2a_combine_recv(size_t num_blocks, size_t hidden_dim, size_t x_elemsize, c10::ScalarType in_dtype,
+                                          c10::ScalarType out_dtype, size_t num_experts, size_t num_experts_per_token,
                                           size_t rank, size_t node_size, size_t world_size, size_t num_tokens,
                                           int32_t *bound_m_ptr, int32_t *indices_ptr, size_t indices_stride,
                                           float *weights_ptr, size_t weights_stride, uint8_t *out_tokens_ptr,

@@ -33,7 +33,6 @@
 #include <tiny_infer/utils/utils.h>
 #include <tiny_infer/jit/api.hpp>
 using test_utils::check_tensor_close;
-using test_utils::from_torch_tensor;
 using test_utils::shape_to_string;
 
 // ============================================================================
@@ -643,24 +642,24 @@ bool test_channellast_fwd(const Conv1dTestShape& shape, const TestConfig& config
 
         auto input_clone = input.clone();
         // Create custom tensors
-        custom::Tensor input_c = from_torch_tensor(input_clone);
-        custom::Tensor weight_c = from_torch_tensor(weight);
+        at::Tensor input_c = (input_clone);
+        at::Tensor weight_c = (weight);
 
-        std::optional<custom::Tensor> bias_c = custom::Tensor();
-        bias_c = from_torch_tensor(bias);
+        std::optional<at::Tensor> bias_c = at::Tensor();
+        bias_c = (bias);
 
         torch::Tensor* init_ptr = config.test_initial_states ? &init_f32 : nullptr;
         torch::Tensor* final_ptr = config.test_final_states ? &final_f32 : nullptr;
 
-        std::optional<custom::Tensor> init_c = std::nullopt;
-        std::optional<custom::Tensor> final_c = std::nullopt;
-        std::optional<custom::Tensor> seq_idx_c = std::nullopt;
+        std::optional<at::Tensor> init_c = std::nullopt;
+        std::optional<at::Tensor> final_c = std::nullopt;
+        std::optional<at::Tensor> seq_idx_c = std::nullopt;
 
         if (config.test_initial_states) {
-            init_c = from_torch_tensor(initial_states);
+            init_c = (initial_states);
         }
         if (config.test_final_states) {
-            final_c = from_torch_tensor(final_states_kernel);
+            final_c = (final_states_kernel);
         }
         auto output_ref = conv1d_reference(
             input_f32, weight_f32, bias_f32, init_ptr, final_ptr, shape.width, shape.silu_activation
@@ -681,7 +680,7 @@ bool test_channellast_fwd(const Conv1dTestShape& shape, const TestConfig& config
         // Run kernel (returns output)
         auto start = std::chrono::high_resolution_clock::now();
 
-        custom::Tensor output_c = tiny_infer::jit::causal_conv1d_channellast_fwd(
+        at::Tensor output_c = tiny_infer::jit::causal_conv1d_channellast_fwd(
             input_c, weight_c, bias_c, init_c, final_c, seq_idx_c,
             shape.width, shape.silu_activation, stream);
 
@@ -767,12 +766,12 @@ bool test_varlen_fwd(const VarlenTestShape& shape, const TestConfig& config) {
 
             // Create custom tensors
         auto input_clone = input.clone();
-        custom::Tensor input_c = from_torch_tensor(input_clone);
-        custom::Tensor weight_c = from_torch_tensor(weight);
-        custom::Tensor cu_seqlens_c = from_torch_tensor(cu_seqlens_tensor);
+        at::Tensor input_c = (input_clone);
+        at::Tensor weight_c = (weight);
+        at::Tensor cu_seqlens_c = (cu_seqlens_tensor);
 
         auto bias_clone = bias.clone();
-        std::optional<custom::Tensor> bias_c = from_torch_tensor(bias_clone);
+        std::optional<at::Tensor> bias_c = (bias_clone);
         // Initial and final states
         torch::Tensor initial_states, final_states_ref, final_states_kernel;
         if (config.test_initial_states) {
@@ -782,17 +781,17 @@ bool test_varlen_fwd(const VarlenTestShape& shape, const TestConfig& config) {
             final_states_ref = torch::zeros({num_seqs, shape.width - 1, shape.dim}, bf16_opts);
             final_states_kernel = torch::zeros({num_seqs, shape.width - 1, shape.dim}, bf16_opts);
         }
-        std::optional<custom::Tensor> init_c = std::nullopt;
-        std::optional<custom::Tensor> final_c = std::nullopt;
+        std::optional<at::Tensor> init_c = std::nullopt;
+        std::optional<at::Tensor> final_c = std::nullopt;
 
         torch::Tensor initial_state_clone, final_states_kernel_clone;
         if (config.test_initial_states) {
             initial_state_clone = initial_states.clone();
-            init_c = from_torch_tensor(initial_state_clone);
+            init_c = (initial_state_clone);
         }
         if (config.test_final_states) {
             final_states_kernel_clone = final_states_kernel.clone();
-            final_c = from_torch_tensor(final_states_kernel_clone);
+            final_c = (final_states_kernel_clone);
         }
 
         // Compute reference
@@ -821,7 +820,7 @@ bool test_varlen_fwd(const VarlenTestShape& shape, const TestConfig& config) {
         // Run kernel (returns output)
         auto start = std::chrono::high_resolution_clock::now();
 
-        custom::Tensor output_c = tiny_infer::jit::causal_conv1d_varlen_fwd(
+        at::Tensor output_c = tiny_infer::jit::causal_conv1d_varlen_fwd(
             input_c, weight_c, bias_c, cu_seqlens_c, init_c, final_c,
             shape.width, shape.silu_activation, stream);
 
@@ -885,11 +884,11 @@ bool test_update(const UpdateTestShape& shape, const TestConfig& config) {
         torch::Tensor conv_state_kernel = conv_state_ref.clone();
         // Create custom tensors - all channel-last
         auto input_clone = input.clone();
-        custom::Tensor input_c = from_torch_tensor(input_clone);
-        custom::Tensor conv_state_c = from_torch_tensor(conv_state_kernel);
-        custom::Tensor weight_c = from_torch_tensor(weight);
+        at::Tensor input_c = (input_clone);
+        at::Tensor conv_state_c = (conv_state_kernel);
+        at::Tensor weight_c = (weight);
 
-        std::optional<custom::Tensor> bias_c = from_torch_tensor(bias);
+        std::optional<at::Tensor> bias_c = (bias);
 
         // Compute reference (fp32, modifies conv_state_f32 in place)
         auto input_f32 = input.to(torch::kFloat32);
@@ -911,13 +910,13 @@ bool test_update(const UpdateTestShape& shape, const TestConfig& config) {
             std::cout << "Weight shape: " << shape_to_string(weight.sizes().vec()) << "\n";
         }
 
-        std::optional<custom::Tensor> conv_state_indices_c = std::nullopt;
-        std::optional<custom::Tensor> cache_seqlens_c = std::nullopt;
+        std::optional<at::Tensor> conv_state_indices_c = std::nullopt;
+        std::optional<at::Tensor> cache_seqlens_c = std::nullopt;
 
         // Run kernel (returns output)
         auto start = std::chrono::high_resolution_clock::now();
-        std::optional<custom::Tensor> cu_seqlens_c = std::nullopt;
-        custom::Tensor output_c = custom::empty_like(input_c);
+        std::optional<at::Tensor> cu_seqlens_c = std::nullopt;
+        at::Tensor output_c = custom::empty_like(input_c);
         tiny_infer::jit::causal_conv1d_update(
             input_c, conv_state_c, weight_c, output_c, bias_c,
             conv_state_indices_c, cache_seqlens_c,
@@ -1013,20 +1012,23 @@ bool test_spec_decoding_update(const SpecDecodingTestShape& shape, const TestCon
 
         // Create custom tensors
         auto input_clone = input.clone();
-        custom::Tensor input_c = from_torch_tensor(input_clone);
-        custom::Tensor conv_state_c = from_torch_tensor(conv_state_kernel);
-        custom::Tensor weight_c = from_torch_tensor(weight);
+        at::Tensor input_c = (input_clone);
+        at::Tensor conv_state_c = (conv_state_kernel);
+        at::Tensor weight_c = (weight);
         auto bias_clone = bias.clone();
-        std::optional<custom::Tensor> bias_c = from_torch_tensor(bias_clone);
-        std::optional<custom::Tensor> conv_state_indices_c = std::nullopt;
-        std::optional<custom::Tensor> cache_seqlens_c = std::nullopt;
-        std::optional<custom::Tensor> num_accepted_c = from_torch_tensor(num_accepted_tensor);
-        std::optional<custom::Tensor> cu_seqlens_c = std::nullopt;
+        std::optional<at::Tensor> bias_c = (bias_clone);
+        std::optional<at::Tensor> conv_state_indices_c = std::nullopt;
+        std::optional<at::Tensor> cache_seqlens_c = std::nullopt;
+        std::optional<at::Tensor> num_accepted_c = (num_accepted_tensor);
+        std::optional<at::Tensor> cu_seqlens_c = std::nullopt;
 
         // Run kernel
         auto start = std::chrono::high_resolution_clock::now();
 
-        custom::Tensor output_c = custom::empty({static_cast<size_t>(shape.batch_size), 1, static_cast<size_t>(shape.dim)}, input_c.dtype, input_c.device);
+        at::Tensor output_c = custom::empty(
+            {static_cast<size_t>(shape.batch_size), 1, static_cast<size_t>(shape.dim)},
+            dtype_of(input_c),
+            to_int_device(input_c));
         tiny_infer::jit::causal_conv1d_update(
             input_c, conv_state_c, weight_c, output_c, bias_c,
             conv_state_indices_c, cache_seqlens_c,
@@ -1039,22 +1041,8 @@ bool test_spec_decoding_update(const SpecDecodingTestShape& shape, const TestCon
         auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
         std::cout << "Kernel execution time: " << duration.count() << " us\n";
 
-        // The kernel output is (batch, 1+max_accepted, dim) from empty_like(input),
-        // but only position 0 has the actual output. Create a view for comparison.
-        // We compare against output_ref which is (batch, 1, dim).
-        // Build a custom::Tensor view pointing to the first token of each batch.
-        custom::Tensor output_view;
-        output_view.data = output_c.data;
-        output_view.ndim = 3;
-        output_view.shape[0] = shape.batch_size;
-        output_view.shape[1] = 1;
-        output_view.shape[2] = shape.dim;
-        output_view.strides[0] = output_c.strides[0]; // batch stride spans full seqlen
-        output_view.strides[1] = output_c.strides[1]; // seq stride
-        output_view.strides[2] = output_c.strides[2]; // channel stride
-        output_view.dtype = output_c.dtype;
-        output_view.device = output_c.device;
-        output_view.owns_memory = false;
+        // Keep only the first accepted token per batch for comparison.
+        at::Tensor output_view = output_c.narrow(1, 0, 1);
 
         std::cout << "Checking Output (1 token per batch):\n";
         bool output_passed = check_tensor_close<__nv_bfloat16>(output_ref, output_view, config.atol, config.rtol);
@@ -1138,20 +1126,20 @@ bool test_varlen_update(const VarlenUpdateTestShape& shape, const TestConfig& co
         auto conv_state_ref_updated = conv_state_f32.to(torch::kBFloat16);
 
         // Create custom tensors
-        custom::Tensor input_c = from_torch_tensor(input.clone());
-        custom::Tensor conv_state_c = from_torch_tensor(conv_state_kernel);
-        custom::Tensor weight_c = from_torch_tensor(weight.clone());
-        custom::Tensor cu_seqlens_c = from_torch_tensor(cu_seqlens_tensor);
-        std::optional<custom::Tensor> bias_c = from_torch_tensor(bias);
-        std::optional<custom::Tensor> conv_state_indices_c = std::nullopt;
-        std::optional<custom::Tensor> cache_seqlens_c = std::nullopt;
-        std::optional<custom::Tensor> num_accepted_c = std::nullopt;
-        std::optional<custom::Tensor> cu_seqlens_opt_c = from_torch_tensor(cu_seqlens_tensor.clone());
+        at::Tensor input_c = (input.clone());
+        at::Tensor conv_state_c = (conv_state_kernel);
+        at::Tensor weight_c = (weight.clone());
+        at::Tensor cu_seqlens_c = (cu_seqlens_tensor);
+        std::optional<at::Tensor> bias_c = (bias);
+        std::optional<at::Tensor> conv_state_indices_c = std::nullopt;
+        std::optional<at::Tensor> cache_seqlens_c = std::nullopt;
+        std::optional<at::Tensor> num_accepted_c = std::nullopt;
+        std::optional<at::Tensor> cu_seqlens_opt_c = (cu_seqlens_tensor.clone());
 
         // Run kernel
         auto start = std::chrono::high_resolution_clock::now();
 
-        custom::Tensor output_c = custom::empty_like(input_c);
+        at::Tensor output_c = custom::empty_like(input_c);
         tiny_infer::jit::causal_conv1d_update(
             input_c, conv_state_c, weight_c, output_c, bias_c,
             conv_state_indices_c, cache_seqlens_c,

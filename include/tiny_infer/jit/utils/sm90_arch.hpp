@@ -49,7 +49,7 @@ struct SM90Arch {
 
   static bool is_block_legal(
     Major major_a, Major major_b,
-    TensorDType AB_type, TensorDType CD_type,
+    c10::ScalarType AB_type, c10::ScalarType CD_type,
     const uint32_t& block_m, const uint32_t& block_n, const uint32_t& block_k,
     const uint32_t& m, const uint32_t& n, const uint32_t & k
   ) {
@@ -65,12 +65,12 @@ struct SM90Arch {
   }
 
   // for Kernel pattern of 1D2D
-  static bool is_num_stages_legal(TensorDType& AB_type,
+  static bool is_num_stages_legal(c10::ScalarType& AB_type,
     const uint32_t & num_stages, const uint32_t & block_n, const uint32_t & block_k) {
     const uint32_t search_space = block_k / std::gcd(block_n, block_k);
     // first, we want to check if the compiler is going to unroll the dispatch_num_former_iters
     // when it does we check that num_stages <= 4 is to manage code size
-    if (search_space <= 4 && block_k % block_n != 0 && AB_type == TensorDType::FP8) {
+    if (search_space <= 4 && block_k % block_n != 0 && AB_type == c10::ScalarType::Float8_e4m3fn) {
       return num_stages <= 4;
     }
     return true;
@@ -98,9 +98,9 @@ struct SM90Arch {
 
   static bool should_minimize_sms() { return true; }
 
-  static bool should_cd_swizzle(TensorDType cd_type) {
+  static bool should_cd_swizzle(c10::ScalarType cd_type) {
     // multiple elements do not live in the same bank when FP32
-    return cd_type != TensorDType::FP32;
+    return cd_type != c10::ScalarType::Float;
   }
 
   // simple for now - in the future it can be changed with sharding across cluster dim
@@ -130,7 +130,7 @@ struct SM90Arch {
   }
 
   static int get_smem_cd_size(const uint32_t & block_m, const uint32_t & block_n,
-  TensorDType cd_type) {
+  c10::ScalarType cd_type) {
     // for TMA / GMMA swizzling : max swizzle mode is 128, with 8 row / column atoms
     return ti_align(
       block_m * block_n * get_type_size(cd_type), 1024

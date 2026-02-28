@@ -57,7 +57,7 @@ src/api/
 |------|--------|-------------|
 | `Tensor` | `data/tensor.h` | Core tensor class |
 | `Weight` | `data/tensor.h` | Weight with optional FP8 scale |
-| `TensorDType` | `data/tensor.h` | Data type enum (FP32, BF16, FP8, etc.) |
+| `c10::ScalarType` | `data/tensor.h` | Data type enum (FP32, BF16, FP8, etc.) |
 | `StreamPool` | `runtime/device.h` | CUDA stream management |
 | `KVCache` | `inference/cache.h` | KV cache for generation |
 | `TokenizerShell` | `data/tokenizer.h` | Tokenizer with chat template |
@@ -78,10 +78,10 @@ runtime::jit::fp8_gemm({act, act_scale}, {weight, weight_scale}, output, ...);
 
 #### Tensor Operations (`data/tensor.h`)
 ```cpp
-auto t = custom::empty({32, 128, 768}, TensorDType::BF16, 0);
-auto t = custom::zeros({32, 768}, TensorDType::FP32, 0);
+auto t = custom::empty({32, 128, 768}, c10::ScalarType::BFloat16, 0);
+auto t = custom::zeros({32, 768}, c10::ScalarType::Float, 0);
 auto t = custom::full({128}, 1.0f, 0);
-auto t = custom::from_torch_tensor(torch_tensor);
+auto t = (torch_tensor);
 auto slice = tensor[{0, Slice(0, 64), Ellipsis}];
 ```
 
@@ -129,7 +129,7 @@ PYBIND11_MODULE(tiny_infer, m) {
     ops.def("quantized_matmul", &quantized_matmul, ...);
 
     auto data = m.def_submodule("data");
-    py::class_<custom::Tensor>(data, "Tensor")
+    py::class_<at::Tensor>(data, "Tensor")
         .def("empty", &custom::empty)
         ...;
 

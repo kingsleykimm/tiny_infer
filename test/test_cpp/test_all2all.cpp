@@ -31,7 +31,6 @@
 #include <tiny_infer/utils/parallel.h>
 
 using test_utils::check_tensor_close;
-using test_utils::from_torch_tensor;
 using test_utils::shape_to_string;
 
 struct All2AllTestConfig {
@@ -40,7 +39,7 @@ struct All2AllTestConfig {
     uint32_t hidden_dim;
     uint32_t num_experts_per_token;
     uint32_t expert_padding;
-    TensorDType dtype;
+    c10::ScalarType dtype;
     bool verbose;
 };
 
@@ -122,15 +121,15 @@ bool test_dispatch(
             {(int64_t)num_local_experts}, i32_opts);
 
         // Convert to custom tensors
-        custom::Tensor dp_x = from_torch_tensor(dp_x_torch);
-        custom::Tensor indices = from_torch_tensor(indices_torch);
-        custom::Tensor weights = from_torch_tensor(weights_torch);
-        custom::Tensor out_expert_x = from_torch_tensor(expert_x_torch);
-        custom::Tensor out_expert_num_tokens = from_torch_tensor(expert_num_tokens_torch);
+        at::Tensor dp_x = (dp_x_torch);
+        at::Tensor indices = (indices_torch);
+        at::Tensor weights = (weights_torch);
+        at::Tensor out_expert_x = (expert_x_torch);
+        at::Tensor out_expert_num_tokens = (expert_num_tokens_torch);
 
-        std::optional<custom::Tensor> out_expert_x_scale = std::nullopt;
-        std::optional<custom::Tensor> dp_x_scale = std::nullopt;
-        std::optional<custom::Tensor> bound_m = std::nullopt;
+        std::optional<at::Tensor> out_expert_x_scale = std::nullopt;
+        std::optional<at::Tensor> dp_x_scale = std::nullopt;
+        std::optional<at::Tensor> bound_m = std::nullopt;
 
         // Call dispatch
         tiny_infer::kernels::a2a_dispatch(
@@ -222,11 +221,11 @@ bool test_combine(
             {(int64_t)config.num_tokens, (int64_t)config.hidden_dim}, bf16_opts);
 
         // Convert to custom tensors
-        custom::Tensor out_tokens = from_torch_tensor(out_tokens_torch);
-        custom::Tensor indices = from_torch_tensor(indices_torch);
-        custom::Tensor weights = from_torch_tensor(weights_torch);
-        custom::Tensor expert_y = from_torch_tensor(expert_y_torch);
-        std::optional<custom::Tensor> bound_m = std::nullopt;
+        at::Tensor out_tokens = (out_tokens_torch);
+        at::Tensor indices = (indices_torch);
+        at::Tensor weights = (weights_torch);
+        at::Tensor expert_y = (expert_y_torch);
+        std::optional<at::Tensor> bound_m = std::nullopt;
 
         // Call combine
         tiny_infer::kernels::a2a_combine(
@@ -368,9 +367,9 @@ int main(int argc, char** argv) {
     // Define test configurations
     std::vector<All2AllTestConfig> configs = {
         // num_experts, num_tokens, hidden_dim, top_k, expert_padding, dtype, verbose
-        {(uint32_t)(4 * world_size), 64,  256, 2, 16, TensorDType::BF16, verbose},
-        {(uint32_t)(4 * world_size), 128, 128, 1, 16, TensorDType::BF16, verbose},
-        {(uint32_t)(2 * world_size), 32,  256, 2, 16, TensorDType::BF16, verbose},
+        {(uint32_t)(4 * world_size), 64,  256, 2, 16, c10::ScalarType::BFloat16, verbose},
+        {(uint32_t)(4 * world_size), 128, 128, 1, 16, c10::ScalarType::BFloat16, verbose},
+        {(uint32_t)(2 * world_size), 32,  256, 2, 16, c10::ScalarType::BFloat16, verbose},
     };
 
     int passed = 0, failed = 0;

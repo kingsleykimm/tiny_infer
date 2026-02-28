@@ -299,11 +299,11 @@ static void __instantiate_kernel() {{
 // Helper function to get dtype string
 // ============================================================================
 
-inline std::string get_dtype_string(TensorDType dtype) {
+inline std::string get_dtype_string(c10::ScalarType dtype) {
     switch (dtype) {
-        case TensorDType::FP32: return "float";
-        case TensorDType::FP16: return "__half";
-        case TensorDType::BF16: return "__nv_bfloat16";
+        case c10::ScalarType::Float: return "float";
+        case c10::ScalarType::Half: return "__half";
+        case c10::ScalarType::BFloat16: return "__nv_bfloat16";
         default: HOST_ERROR("Unsupported dtype for conv1d");
     }
     return "";
@@ -313,13 +313,13 @@ inline std::string get_dtype_string(TensorDType dtype) {
 // API Functions
 // ============================================================================
 
-inline custom::Tensor causal_conv1d_channellast_fwd_jit(
-    custom::Tensor &input, 
-    custom::Tensor &weight,
-    std::optional<custom::Tensor> &bias,
-    std::optional<custom::Tensor> &initial_states,
-    std::optional<custom::Tensor> &final_states,
-    std::optional<custom::Tensor> &seq_idx, 
+inline at::Tensor causal_conv1d_channellast_fwd_jit(
+    at::Tensor &input, 
+    at::Tensor &weight,
+    std::optional<at::Tensor> &bias,
+    std::optional<at::Tensor> &initial_states,
+    std::optional<at::Tensor> &final_states,
+    std::optional<at::Tensor> &seq_idx, 
     int width,
     bool silu_activation, 
     cudaStream_t stream) 
@@ -327,9 +327,9 @@ inline custom::Tensor causal_conv1d_channellast_fwd_jit(
     // Input shape: (batch, seqlen, dim) - channel last
     // Weight shape: (dim, width)
     // Output shape: (batch, seqlen, dim)
-    custom::Tensor output = custom::empty_like(input);
-    HOST_ASSERT(input.ndim == 3, "conv1d.hpp: input must be 3D (batch, seqlen, dim)");
-    HOST_ASSERT(weight.ndim == 2, "conv1d.hpp: weight must be 2D (dim, width)");
+    at::Tensor output = custom::empty_like(input);
+    HOST_ASSERT(input.dim() == 3, "conv1d.hpp: input must be 3D (batch, seqlen, dim)");
+    HOST_ASSERT(weight.dim() == 2, "conv1d.hpp: weight must be 2D (dim, width)");
     HOST_ASSERT(width >= 2 && width <= 4, "conv1d.hpp: width must be 2, 3, or 4");
 
     const bool has_seq_idx = seq_idx.has_value();
@@ -339,12 +339,12 @@ inline custom::Tensor causal_conv1d_channellast_fwd_jit(
     // Calculate grid dimensions
     using Ktraits_temp = tiny_infer::kernels::conv1d_impl::Causal_conv1d_channellast_fwd_kernel_traits<128, 2, 64, true, float, float>;
     constexpr int kChunkSizeC = Ktraits_temp::kNEltsPerRow;
-    const int n_chunks_L = (input.shape[1] + kChunkSizeL - 1) / kChunkSizeL;
-    const int n_chunks_C = (input.shape[2] + kChunkSizeC - 1) / kChunkSizeC;
+    const int n_chunks_L = (input.size(1) + kChunkSizeL - 1) / kChunkSizeL;
+    const int n_chunks_C = (input.size(2) + kChunkSizeC - 1) / kChunkSizeC;
 
     LaunchConfig launch_config = {
         dim3(kNThreads, 1, 1),
-        dim3(input.shape[0], n_chunks_L, n_chunks_C),
+        dim3(input.size(0), n_chunks_L, n_chunks_C),
         stream,
         0,
         1
@@ -352,17 +352,17 @@ inline custom::Tensor causal_conv1d_channellast_fwd_jit(
 
     // Build Args struct
     Conv1d_Channellast_Fwd_Runtime::Args args;
-    args.x_ptr = input.data;
-    args.weight_ptr = weight.data;
-    args.bias_ptr = bias.has_value() ? reinterpret_cast<void*>(bias.value().data) : nullptr;
-    args.out_ptr = output.data;
-    args.initial_states_ptr = initial_states.has_value() ? reinterpret_cast<void*>(initial_states.value().data) : nullptr;
-    args.final_states_ptr = final_states.has_value() ? reinterpret_cast<void*>(final_states.value().data) : nullptr;
-    args.seq_idx_ptr = seq_idx.has_value() ? const_cast<int*>(seq_idx.value().get_data<int>()) : nullptr;
+    args.x_ptr = input.data_ptr();
+    args.weight_ptr = weight.data_ptr();
+    args.bias_ptr = bias.has_value() ? reinterpret_cast<void*>(bias.value().data_ptr()) : nullptr;
+    args.out_ptr = output.data_ptr();
+    args.initial_states_ptr = initial_states.has_value() ? reinterpret_cast<void*>(initial_states.value().data_ptr()) : nullptr;
+    args.final_states_ptr = final_states.has_value() ? reinterpret_cast<void*>(final_states.value().data_ptr()) : nullptr;
+    args.seq_idx_ptr = seq_idx.has_value() ? const_cast<int*>(seq_idx.value().data_ptr<int>()) : nullptr;
 
-    args.batch = input.shape[0];
-    args.dim = input.shape[2];
-    args.seqlen = input.shape[1];
+    args.batch = input.size(0);
+    args.dim = input.size(2);
+    args.seqlen = input.size(1);
     args.width = width;
 
     args.x_batch_stride = input.stride(0);
@@ -385,8 +385,8 @@ inline custom::Tensor causal_conv1d_channellast_fwd_jit(
     args.has_seq_idx = has_seq_idx;
     args.kNThreads = kNThreads;
     args.kWidth = width;
-    args.input_dtype = get_dtype_string(input.dtype);
-    args.weight_dtype = get_dtype_string(weight.dtype);
+    args.input_dtype = get_dtype_string(dtype_of(input));
+    args.weight_dtype = get_dtype_string(dtype_of(weight));
     args.launch_config = launch_config;
 
     // Generate, build, and launch kernel
@@ -399,35 +399,35 @@ inline custom::Tensor causal_conv1d_channellast_fwd_jit(
     return output;
 }
 
-inline custom::Tensor causal_conv1d_varlen_fwd_jit(
-    custom::Tensor &input,  // (total_tokens, dim) - packed
-    custom::Tensor &weight, // (dim, width)
-    std::optional<custom::Tensor> &bias,
-    custom::Tensor &cu_seqlens,                    // (num_seqs + 1,) int32
-    std::optional<custom::Tensor> &initial_states, // (num_seqs, width-1, dim) or nullopt
-    std::optional<custom::Tensor> &final_states,   // (num_seqs, width-1, dim) or nullopt
+inline at::Tensor causal_conv1d_varlen_fwd_jit(
+    at::Tensor &input,  // (total_tokens, dim) - packed
+    at::Tensor &weight, // (dim, width)
+    std::optional<at::Tensor> &bias,
+    at::Tensor &cu_seqlens,                    // (num_seqs + 1,) int32
+    std::optional<at::Tensor> &initial_states, // (num_seqs, width-1, dim) or nullopt
+    std::optional<at::Tensor> &final_states,   // (num_seqs, width-1, dim) or nullopt
     int width, 
     bool silu_activation, 
     cudaStream_t stream) 
 {
     // Varlen conv1d for packed sequences
-    custom::Tensor output = custom::empty_like(input);
+    at::Tensor output = custom::empty_like(input);
 
-    HOST_ASSERT(input.ndim == 2, "conv1d.hpp: varlen input must be 2D (total_tokens, dim)");
-    HOST_ASSERT(weight.ndim == 2, "conv1d.hpp: weight must be 2D (dim, width)");
-    HOST_ASSERT(cu_seqlens.ndim == 1, "conv1d.hpp: cu_seqlens must be 1D (num_seqs + 1)");
-    HOST_ASSERT(cu_seqlens.dtype == TensorDType::INT32, "conv1d.hpp: cu_seqlens must be INT32");
+    HOST_ASSERT(input.dim() == 2, "conv1d.hpp: varlen input must be 2D (total_tokens, dim)");
+    HOST_ASSERT(weight.dim() == 2, "conv1d.hpp: weight must be 2D (dim, width)");
+    HOST_ASSERT(cu_seqlens.dim() == 1, "conv1d.hpp: cu_seqlens must be 1D (num_seqs + 1)");
+    HOST_ASSERT(dtype_of(cu_seqlens) == c10::ScalarType::Int, "conv1d.hpp: cu_seqlens must be INT32");
     HOST_ASSERT(width >= 2 && width <= 4, "conv1d.hpp: width must be 2, 3, or 4");
 
-    const uint32_t total_tokens = input.shape[0];
-    const uint32_t dim = input.shape[1];
-    const uint32_t num_seqs = cu_seqlens.shape[0] - 1;
+    const uint32_t total_tokens = input.size(0);
+    const uint32_t dim = input.size(1);
+    const uint32_t num_seqs = cu_seqlens.size(0) - 1;
     constexpr int kChunkSizeL = 64;
     const int kNThreads = 128;
 
     // Copy cu_seqlens to host to compute chunk mapping
     std::vector<int> h_cu_seqlens(num_seqs + 1);
-    CUDA_CHECK(cudaMemcpyAsync(h_cu_seqlens.data(), cu_seqlens.data, (num_seqs + 1) * sizeof(int), 
+    CUDA_CHECK(cudaMemcpyAsync(h_cu_seqlens.data(), cu_seqlens.data_ptr(), (num_seqs + 1) * sizeof(int), 
                               cudaMemcpyDeviceToHost, stream));
     CUDA_CHECK(cudaStreamSynchronize(stream));
 
@@ -478,13 +478,13 @@ inline custom::Tensor causal_conv1d_varlen_fwd_jit(
 
     // Build Args struct
     Conv1d_Varlen_Fwd_Runtime::Args args;
-    args.x_ptr = input.data;
-    args.weight_ptr = weight.data;
-    args.bias_ptr = bias.has_value() ? reinterpret_cast<void*>(bias.value().data) : nullptr;
-    args.out_ptr = output.data;
-    args.initial_states_ptr = initial_states.has_value() ? reinterpret_cast<void*>(initial_states.value().data) : nullptr;
-    args.final_states_ptr = final_states.has_value() ? reinterpret_cast<void*>(final_states.value().data) : nullptr;
-    args.cu_seqlens = cu_seqlens.get_data<int>();
+    args.x_ptr = input.data_ptr();
+    args.weight_ptr = weight.data_ptr();
+    args.bias_ptr = bias.has_value() ? reinterpret_cast<void*>(bias.value().data_ptr()) : nullptr;
+    args.out_ptr = output.data_ptr();
+    args.initial_states_ptr = initial_states.has_value() ? reinterpret_cast<void*>(initial_states.value().data_ptr()) : nullptr;
+    args.final_states_ptr = final_states.has_value() ? reinterpret_cast<void*>(final_states.value().data_ptr()) : nullptr;
+    args.cu_seqlens = cu_seqlens.data_ptr<int>();
     args.chunk_indices = d_chunk_indices;
     args.chunk_offsets = d_chunk_offsets;
 
@@ -510,8 +510,8 @@ inline custom::Tensor causal_conv1d_varlen_fwd_jit(
     args.silu_activation = silu_activation;
     args.kNThreads = kNThreads;
     args.kWidth = width;
-    args.input_dtype = get_dtype_string(input.dtype);
-    args.weight_dtype = get_dtype_string(weight.dtype);
+    args.input_dtype = get_dtype_string(dtype_of(input));
+    args.weight_dtype = get_dtype_string(dtype_of(weight));
     args.total_L_chunks = total_L_chunks;
     args.launch_config = launch_config;
 
@@ -530,15 +530,15 @@ inline custom::Tensor causal_conv1d_varlen_fwd_jit(
 }
 
 inline void causal_conv1d_update_jit(
-    custom::Tensor &input, 
-    custom::Tensor &conv_state, 
-    custom::Tensor &output,
-    custom::Tensor &weight,
-    std::optional<custom::Tensor> &bias,
-    std::optional<custom::Tensor> &conv_state_indices,
-    std::optional<custom::Tensor> &cache_seqlens, 
-    std::optional<custom::Tensor> &num_accepted_tokens,
-    std::optional<custom::Tensor> & cu_seqlens,
+    at::Tensor &input, 
+    at::Tensor &conv_state, 
+    at::Tensor &output,
+    at::Tensor &weight,
+    std::optional<at::Tensor> &bias,
+    std::optional<at::Tensor> &conv_state_indices,
+    std::optional<at::Tensor> &cache_seqlens, 
+    std::optional<at::Tensor> &num_accepted_tokens,
+    std::optional<at::Tensor> & cu_seqlens,
     int width,
     bool silu_activation,
     cudaStream_t stream) 
@@ -553,12 +553,12 @@ inline void causal_conv1d_update_jit(
     // Weight: (dim, width)
     // Output: same as input, or (batch, 1, dim) for spec decoding
     if (is_varlen) {
-        HOST_ASSERT(input.ndim == 2, "conv1d.hpp: varlen input must be 2D (total_tokens, dim)");
+        HOST_ASSERT(input.dim() == 2, "conv1d.hpp: varlen input must be 2D (total_tokens, dim)");
     } else {
-        HOST_ASSERT(input.ndim == 3, "conv1d.hpp: input must be 3D (batch, seqlen, dim)");
+        HOST_ASSERT(input.dim() == 3, "conv1d.hpp: input must be 3D (batch, seqlen, dim)");
     }
-    HOST_ASSERT(conv_state.ndim == 3, "conv1d.hpp: conv_state must be 3D (batch, state_len, dim)");
-    HOST_ASSERT(weight.ndim == 2, "conv1d.hpp: weight must be 2D (dim, width)");
+    HOST_ASSERT(conv_state.dim() == 3, "conv1d.hpp: conv_state must be 3D (batch, state_len, dim)");
+    HOST_ASSERT(weight.dim() == 2, "conv1d.hpp: weight must be 2D (dim, width)");
     HOST_ASSERT(width >= 2 && width <= 4, "conv1d.hpp: width must be 2, 3, or 4");
 
 
@@ -568,18 +568,18 @@ inline void causal_conv1d_update_jit(
     Conv1d_Update_Runtime::Args args;
     args.is_varlen = cu_seqlens.has_value();
     HOST_ASSERT(!is_varlen, "conv1d.hpp : update does not support varlen yet");
-    args.cu_seqlens = cu_seqlens.has_value() ? const_cast<int*>(cu_seqlens.value().get_data<int>()) : nullptr;
-    args.x_ptr = input.data;
-    args.conv_state_ptr = conv_state.data;
-    args.weight_ptr = weight.data;
-    args.bias_ptr = bias.has_value() ? reinterpret_cast<void*>(bias.value().get_data<void*>()) : nullptr;
-    args.out_ptr = output.data;
-    args.conv_state_indices_ptr = conv_state_indices.has_value() ? const_cast<int*>(conv_state_indices.value().get_data<int>()) : nullptr;
-    args.cache_seqlens = cache_seqlens.has_value() ? const_cast<int*>(cache_seqlens.value().get_data<int>()) : nullptr;
-    args.num_accepted_tokens_ptr = num_accepted_tokens.has_value() ? const_cast<int*>(num_accepted_tokens.value().get_data<int>()) : nullptr;
+    args.cu_seqlens = cu_seqlens.has_value() ? const_cast<int*>(cu_seqlens.value().data_ptr<int>()) : nullptr;
+    args.x_ptr = input.data_ptr();
+    args.conv_state_ptr = conv_state.data_ptr();
+    args.weight_ptr = weight.data_ptr();
+    args.bias_ptr = bias.has_value() ? reinterpret_cast<void*>(bias.value().data_ptr<void*>()) : nullptr;
+    args.out_ptr = output.data_ptr();
+    args.conv_state_indices_ptr = conv_state_indices.has_value() ? const_cast<int*>(conv_state_indices.value().data_ptr<int>()) : nullptr;
+    args.cache_seqlens = cache_seqlens.has_value() ? const_cast<int*>(cache_seqlens.value().data_ptr<int>()) : nullptr;
+    args.num_accepted_tokens_ptr = num_accepted_tokens.has_value() ? const_cast<int*>(num_accepted_tokens.value().data_ptr<int>()) : nullptr;
     
     args.width = width;
-    args.conv_state_len = conv_state.shape[1]; // channel-last: (batch, state_len, dim)
+    args.conv_state_len = conv_state.size(1); // channel-last: (batch, state_len, dim)
     
     args.conv_state_batch_stride = conv_state.stride(0);
     args.conv_state_l_stride = conv_state.stride(1);
@@ -589,7 +589,7 @@ inline void causal_conv1d_update_jit(
     args.weight_width_stride = weight.stride(1);
     if (args.is_varlen) {
         args.batch = cu_seqlens->size(0) - 1;
-        args.dim = input.shape[1];
+        args.dim = input.size(1);
         args.seqlen = 1; // varlen update: 1 token per sequence. even though the input may have multiple tokens, we're only updating one
 
         args.x_batch_stride = 0;
@@ -601,9 +601,9 @@ inline void causal_conv1d_update_jit(
         args.out_c_stride = output.stride(1);
     }
     else {
-        args.batch = input.shape[0];
-        args.seqlen = is_spec_decoding ? 1 : input.shape[1]; // spec decoding - same as normal decode, but we're updating the state
-        args.dim = input.shape[2];
+        args.batch = input.size(0);
+        args.seqlen = is_spec_decoding ? 1 : input.size(1); // spec decoding - same as normal decode, but we're updating the state
+        args.dim = input.size(2);
 
         args.x_batch_stride = input.stride(0);
         args.x_l_stride = input.stride(1);
@@ -628,8 +628,8 @@ inline void causal_conv1d_update_jit(
     args.is_spec_decoding = is_spec_decoding;
     args.kNThreads = kNThreads;
     args.kWidth = width;
-    args.input_dtype = get_dtype_string(input.dtype);
-    args.weight_dtype = get_dtype_string(weight.dtype);
+    args.input_dtype = get_dtype_string(dtype_of(input));
+    args.weight_dtype = get_dtype_string(dtype_of(weight));
     args.launch_config = launch_config;
 
     // Generate, build, and launch kernel

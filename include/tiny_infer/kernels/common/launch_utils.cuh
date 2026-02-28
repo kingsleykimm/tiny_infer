@@ -121,9 +121,9 @@ private:
 #ifndef LAUNCH_ACT_TYPE
 #define LAUNCH_ACT_TYPE(dtype, var, ...)                                                                               \
   switch (dtype) {                                                                                                     \
-    _LAUNCH_TYPE(TensorDType::BF16, var, __nv_bfloat16, __VA_ARGS__)                                                   \
-    _LAUNCH_TYPE(TensorDType::FP32, var, float, __VA_ARGS__)                                                           \
-    _LAUNCH_TYPE(TensorDType::FP16, var, __half, __VA_ARGS__)                                                          \
+    _LAUNCH_TYPE(c10::ScalarType::BFloat16, var, __nv_bfloat16, __VA_ARGS__)                                                   \
+    _LAUNCH_TYPE(c10::ScalarType::Float, var, float, __VA_ARGS__)                                                           \
+    _LAUNCH_TYPE(c10::ScalarType::Half, var, __half, __VA_ARGS__)                                                          \
   default: {                                                                                                           \
     assert(false && "Unsupported dtype");                                                                              \
     break;                                                                                                             \
