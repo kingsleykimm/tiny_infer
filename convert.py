@@ -205,6 +205,14 @@ def dump_state_dict_regular(f, state_dict, no_convert_modules, ggml_type):
 
 
 
+def get_rope_theta(config):
+    # transformers 5 moved rope_theta into config.rope_parameters
+    rope_parameters = getattr(config, "rope_parameters", None)
+    if rope_parameters:
+        return rope_parameters["rope_theta"]
+    return config.rope_theta
+
+
 class QwenConverter:
     @classmethod
     def convert(cls, f, model, tokenizer, ggml_type):
@@ -226,7 +234,7 @@ class QwenConverter:
             generation_config.eos_token_id,
             generation_config.pad_token_id,
             generation_config.bos_token_id,
-            config.rope_theta,
+            get_rope_theta(config),
         ]
         f.write(struct.pack("i" * len(config_values), *config_values))
 
@@ -279,7 +287,7 @@ class Qwen2Converter:
             config.eos_token_id,  # eos 151645
             generation_config.pad_token_id,  # pad 151643
             generation_config.bos_token_id,  # im_start 151644
-            config.rope_theta,
+            get_rope_theta(config),
             config.rms_norm_eps,
         ]
         print(config_values)
